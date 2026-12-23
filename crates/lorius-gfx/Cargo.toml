@@ -1,0 +1,20 @@
+[package]
+name = "lorius-gfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "2D drawing on the GPU"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-io-surface.workspace = true
+objc2-metal = { workspace = true, features = ["objc2-io-surface"] }
+
+[dev-dependencies]
+png.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation.workspace = true

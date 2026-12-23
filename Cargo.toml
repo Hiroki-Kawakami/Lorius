@@ -1,7 +1,19 @@
-[package]
-name = "lorius"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.0.0"
 edition = "2024"
-description = "Crate name reserved for the Lorius project"
 license = "MIT"
 repository = "https://github.com/Hiroki-Kawakami/Lorius"
+
+[workspace.dependencies]
+block2 = "0.6.2"
+lorius-gfx = { path = "crates/lorius-gfx", version = "0.0.0" }
+objc2 = "0.6.5"
+objc2-core-foundation = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-io-surface = "0.3.2"
+objc2-metal = "0.3.2"
+png = "0.18.1"

@@ -1,0 +1,10 @@
+[package]
+name = "lorius"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Crate name reserved for the Lorius project"
+
+[dependencies]
+lorius-gfx.workspace = true

@@ -1,0 +1,98 @@
+# lorius-gfx
+
+2D drawing on the GPU, with the same result on every platform. It draws boxes, shadows, images and masks given a color. It knows nothing of windows, layout or text: glyphs come to it as masks, and what a control looks like is up to its user. Only macOS (Metal) is implemented.
+
+## Drawing
+
+```rust
+let device = Device::new()?;
+let renderer = Renderer::new(&device)?;
+let target = device.texture(640, 480, TextureFormat::Target)?;
+
+let mut canvas = Canvas::new(2.0);
+canvas.shape(
+    Rect::new(16.0, 16.0, 72.0, 24.0),
+    &Shape {
+        radius: Corners::all(5.0),
+        fill: Color::rgb(0x3d6daa).into(),
+        border: Some(Border {
+            width: 0.5,
+            fill: Color::rgb(0xffffff).alpha(0.3).into(),
+        }),
+    },
+);
+
+let mut commands = device.commands()?;
+renderer.draw(&mut commands, &target, Some(Color::rgb(0x1b1d1f)), &canvas)?;
+commands.commit_and_wait()?;
+```
+
+- A `Canvas` lists what to draw, back to front, and touches no GPU until `Renderer::draw`. Several canvases can be drawn in one `Commands`.
+- `Commands::commit_and_wait` blocks until the GPU is done. `commit_then` returns at once and calls a function when it is, on another thread. `commit` returns at once and tells nothing more, not even of a failure.
+- `os::macos::DeviceExt::texture_from_io_surface` makes a texture of an IOSurface without a copy, to draw into or as an image.
+
+### Coordinates
+
+Rects are in points, y downward, and `Canvas::new` takes the physical pixels per point. Edges of boxes, images and clips move to the nearest pixel, so they are sharp at any scale. Radii, blurs and shadow offsets are not rounded.
+
+### Colors
+
+Colors are sRGB-encoded and blend as encoded, as in browsers and design tools. Targets hold premultiplied colors, so an image that was drawn by a `Renderer` needs `Alpha::Premultiplied`.
+
+### Boxes
+
+- The border lies inside the edge and over the fill: a translucent border shows the fill under it.
+- Fills and borders are a color or a `LinearGradient` of up to 4 colors, whose angle is in degrees clockwise from upward, as in CSS. `LinearGradient::length` turns a distance in points into a stop.
+- Radii that do not fit are scaled down together, as in CSS.
+
+### Thin lines
+
+A border, or a side of a box, thinner than a pixel is drawn a whole pixel wide, so it looks the same on all sides wherever it lies, and its alpha is multiplied by `width ^ n`, with the width in pixels. `n` goes from 1 for black to 0.7 for white by the color's lightness. In proportion (`n = 1`), light lines would come out too faint, because encoded colors do not add up as light does. For half a pixel, black gets 0.5 and white 0.62.
+
+### Shadows
+
+- `shadow` is drawn under the box as well, so it shows through a box that is not opaque.
+- `inner_shadow` falls from the edge into the box.
+- `blur` means what it does in CSS: a Gaussian with a deviation of half of it. With a blur of 0 the shadow has a sharp edge.
+
+### Clips
+
+`Canvas::clip` takes a function and clips what it draws. Clips nest to any depth, and each can have rounded corners.
+
+### Masks
+
+`Canvas::mask` colors the first channel of a texture, such as an atlas of glyphs. At the size of its source, pixels are copied as they are. At any other size they are filtered, and neighbors in the atlas can bleed in unless there is a gap between them.
+
+## Shaders of one's own
+
+`gpu` is the layer the canvas is built on. `Device::pipeline` takes a `ShaderSource` with the source for each graphics API, and `Commands::render_pass` a target to draw into. What is bound has the same number in every API:
+
+| | Number |
+|---|---|
+| Constants, up to 4 KiB | 0 |
+| Buffers | 1 to 7 |
+| Textures | 8 to 15 |
+| Sampler, linear | 0 |
+| Sampler, nearest | 1 |
+
+In Slang these are `b0`, `t1` to `t7`, `t8` to `t15`, `s0` and `s1`. Buffers cannot start at `t0`: Metal numbers them together with the constants.
+
+## Changing the shaders
+
+The sources are in `crates/lorius-gfx/shaders`, and what is built is the generated code in `src/generated`, so building the crate does not need Slang. After a change, run this in the development shell:
+
+```
+tools/generate-shaders.sh
+```
+
+It also makes sure that the sources translate to HLSL (shader model 5.0), SPIR-V and WGSL, without keeping the result. `--check` only tells whether the generated code is up to date.
+
+## Checking
+
+```
+cargo test -p lorius-gfx
+```
+
+The tests need a GPU, but no window or permission. They compare drawings at scales of 1, 1.5 and 2 with the images in `tests/golden`, allowing each channel to be 2 off. A drawing that differs is saved to the path in the failure message. If the change is intended, look at the drawing, then replace the images with `LORIUS_UPDATE_GOLDEN=1`.
+
+`cargo run -p lorius-gfx --example reference -- <directory>` draws a few controls in dark and light at each scale. `1x-linear.png` has thin lines fading in proportion, to compare with `1x.png`.

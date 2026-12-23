@@ -1,0 +1,80 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use super::instance::{Plain, TargetConstants, bytes};
+use super::{BatchKind, Canvas};
+use crate::gpu::{Buffer, Commands, Device, Pipeline, ShaderSource, Texture};
+use crate::{Color, Result};
+
+const CLIPS: usize = 1;
+const SHAPES: usize = 2;
+const GRADIENTS: usize = 3;
+const SPRITES: usize = 4;
+const IMAGE: usize = 8;
+
+const SHADER: ShaderSource = ShaderSource::new().metal(include_str!("../generated/canvas.metal"));
+
+/// Draws canvases. Making one compiles its shaders, so keep it.
+pub struct Renderer {
+    device: Device,
+    shapes: Pipeline,
+    sprites: Pipeline,
+}
+
+impl Renderer {
+    pub fn new(device: &Device) -> Result<Self> {
+        Ok(Self {
+            device: device.clone(),
+            shapes: device.pipeline(&SHADER, "shape_vertex", "shape_fragment")?,
+            sprites: device.pipeline(&SHADER, "sprite_vertex", "sprite_fragment")?,
+        })
+    }
+
+    /// Adds drawing `canvas` to `commands`, its top left at that of `target`, over what is there
+    /// or, if given, over `clear`.
+    pub fn draw(
+        &self,
+        commands: &mut Commands,
+        target: &Texture,
+        clear: Option<Color>,
+        canvas: &Canvas,
+    ) -> Result<()> {
+        let clips = self.buffer(&canvas.clips)?;
+        let shapes = self.buffer(&canvas.shapes)?;
+        let gradients = self.buffer(&canvas.gradients)?;
+        let sprites = self.buffer(&canvas.sprites)?;
+
+        let mut pass = commands.render_pass(target, clear)?;
+        pass.set_buffer(CLIPS, &clips);
+        pass.set_buffer(SHAPES, &shapes);
+        pass.set_buffer(GRADIENTS, &gradients);
+        pass.set_buffer(SPRITES, &sprites);
+        for batch in &canvas.batches {
+            match &batch.kind {
+                BatchKind::Shapes => pass.set_pipeline(&self.shapes),
+                BatchKind::Sprites(texture) => {
+                    pass.set_pipeline(&self.sprites);
+                    pass.set_texture(IMAGE, texture);
+                }
+            }
+            pass.set_constants(bytes(&[TargetConstants {
+                size: [target.width() as f32, target.height() as f32],
+                first: batch.first as u32,
+                padding: 0,
+            }]));
+            pass.draw_triangle_strips(4, batch.count);
+        }
+        Ok(())
+    }
+
+    /// Shaders must have the buffer even if there is nothing in it.
+    fn buffer<T: Plain + Default>(&self, items: &[T]) -> Result<Buffer> {
+        if items.is_empty() {
+            self.device.buffer(bytes(&[T::default()]))
+        } else {
+            self.device.buffer(bytes(items))
+        }
+    }
+}

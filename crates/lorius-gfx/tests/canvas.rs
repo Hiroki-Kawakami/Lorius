@@ -1,0 +1,345 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+mod common;
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use common::{Gpu, assert_golden};
+use lorius_gfx::{
+    Alpha, Border, Canvas, Color, Corners, Fill, Filter, ImageStyle, LinearGradient, Point, Rect,
+    Shadow, Shape, Texture, TextureFormat,
+};
+
+const DARK: Color = Color::rgb(0x1b1d1f);
+const LIGHT: Color = Color::rgb(0xeaecee);
+const WHITE: Color = Color::rgb(0xffffff);
+const BLACK: Color = Color::rgb(0);
+const BLUE: Color = Color::rgb(0x3a6fb5);
+
+const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
+
+fn golden_at_scales(
+    name: &str,
+    width: f32,
+    height: f32,
+    clear: Color,
+    draw: impl Fn(&Gpu, &mut Canvas),
+) {
+    let gpu = Gpu::new();
+    for scale in SCALES {
+        let mut canvas = Canvas::new(scale);
+        draw(&gpu, &mut canvas);
+        let (width, height) = ((width * scale) as u32, (height * scale) as u32);
+        let image = gpu.draw(width, height, clear, &canvas);
+        assert_golden(&format!("{name}@{scale}x"), &image);
+    }
+}
+
+fn border(width: f32, fill: impl Into<Fill>) -> Option<Border> {
+    Some(Border {
+        width,
+        fill: fill.into(),
+    })
+}
+
+/// 8 by 8 pixels, a checkerboard of 2-pixel squares, opaque red and half transparent green.
+fn checkerboard(gpu: &Gpu) -> Texture {
+    let texture = gpu.device.texture(8, 8, TextureFormat::Rgba8).unwrap();
+    let pixels: Vec<u8> = (0..64)
+        .flat_map(|i| match (i % 8 / 2 + i / 16) % 2 {
+            0 => [255, 0, 0, 255],
+            _ => [0, 255, 0, 128],
+        })
+        .collect();
+    texture.write(0, 0, 8, 8, &pixels, 32);
+    texture
+}
+
+#[test]
+fn corners() {
+    golden_at_scales("corners", 120.0, 60.0, DARK, |_, canvas| {
+        let shape = |radius| Shape {
+            radius,
+            fill: BLUE.into(),
+            border: border(2.0, WHITE.alpha(0.6)),
+        };
+        canvas.shape(Rect::new(4.0, 4.0, 32.0, 24.0), &shape(Corners::SQUARE));
+        canvas.shape(Rect::new(44.0, 4.0, 32.0, 24.0), &shape(Corners::all(6.0)));
+        canvas.shape(
+            Rect::new(84.0, 4.0, 32.0, 24.0),
+            &shape(Corners::all(100.0)),
+        );
+        let each = Corners {
+            top_left: 0.0,
+            top_right: 4.0,
+            bottom_right: 8.0,
+            bottom_left: 12.0,
+        };
+        canvas.shape(Rect::new(4.0, 32.0, 112.0, 24.0), &shape(each));
+    });
+}
+
+#[test]
+fn gradients() {
+    golden_at_scales("gradients", 120.0, 60.0, DARK, |_, canvas| {
+        let mut show = |x: f32, y: f32, fill: LinearGradient| {
+            canvas.shape(
+                Rect::new(x, y, 32.0, 24.0),
+                &Shape {
+                    fill: fill.into(),
+                    ..Shape::default()
+                },
+            );
+        };
+        let two = [(0.0, BLACK), (1.0, WHITE)];
+        show(4.0, 4.0, LinearGradient::new(90.0, &two));
+        show(44.0, 4.0, LinearGradient::new(180.0, &two));
+        show(84.0, 4.0, LinearGradient::new(135.0, &two));
+        show(4.0, 32.0, LinearGradient::new(0.0, &two));
+        let three = [(0.0, BLUE), (0.5, WHITE), (1.0, BLUE)];
+        show(44.0, 32.0, LinearGradient::new(90.0, &three));
+        let sharp = [
+            (0.0, BLUE),
+            (0.5, BLUE),
+            (0.5, WHITE),
+            (1.0, WHITE.alpha(0.0)),
+        ];
+        show(84.0, 32.0, LinearGradient::new(90.0, &sharp));
+    });
+}
+
+#[test]
+fn borders_over_fills() {
+    golden_at_scales("borders", 120.0, 60.0, DARK, |_, canvas| {
+        let glint = |angle| {
+            LinearGradient::new(
+                angle,
+                &[
+                    (0.0, WHITE.alpha(0.9)),
+                    (0.4, WHITE.alpha(0.2)),
+                    (0.6, WHITE.alpha(0.2)),
+                    (1.0, WHITE.alpha(0.9)),
+                ],
+            )
+        };
+        let mut show = |x: f32, y: f32, fill: Color, border| {
+            canvas.shape(
+                Rect::new(x, y, 32.0, 24.0),
+                &Shape {
+                    radius: Corners::all(5.0),
+                    fill: fill.into(),
+                    border,
+                },
+            );
+        };
+        show(4.0, 4.0, BLUE, border(0.5, glint(135.0)));
+        show(44.0, 4.0, BLUE, border(1.0, glint(135.0)));
+        show(84.0, 4.0, BLUE, border(4.0, glint(135.0)));
+        show(4.0, 32.0, Color::TRANSPARENT, border(0.5, WHITE));
+        show(44.0, 32.0, WHITE, border(1.0, BLACK.alpha(0.4)));
+        show(84.0, 32.0, BLUE, border(40.0, WHITE.alpha(0.5)));
+    });
+}
+
+#[test]
+fn shadows() {
+    golden_at_scales("shadows", 160.0, 80.0, LIGHT, |_, canvas| {
+        let white = Shape {
+            radius: Corners::all(8.0),
+            fill: WHITE.into(),
+            border: None,
+        };
+        let shadow = |y, blur, a| Shadow {
+            offset: Point { x: 0.0, y },
+            blur,
+            color: BLACK.alpha(a),
+        };
+        let left = Rect::new(20.0, 16.0, 40.0, 40.0);
+        canvas.shadow(left, white.radius, &shadow(1.0, 3.0, 0.1));
+        canvas.shadow(left, white.radius, &shadow(8.0, 24.0, 0.5));
+        canvas.shape(left, &white);
+        let hard = Rect::new(76.0, 16.0, 20.0, 40.0);
+        canvas.shadow(hard, white.radius, &shadow(6.0, 0.0, 0.5));
+        canvas.shape(hard, &white);
+        let right = Rect::new(108.0, 16.0, 40.0, 40.0);
+        canvas.shape(right, &white);
+        canvas.inner_shadow(right, white.radius, &shadow(3.0, 10.0, 0.8));
+    });
+}
+
+#[test]
+fn clips_nest() {
+    golden_at_scales("clips", 80.0, 60.0, DARK, |_, canvas| {
+        let all = Rect::new(0.0, 0.0, 80.0, 60.0);
+        let fill = |color: Color| Shape {
+            fill: color.into(),
+            ..Shape::default()
+        };
+        let outer = Rect::new(4.0, 4.0, 48.0, 52.0);
+        canvas.clip(outer, Corners::all(16.0), |canvas| {
+            canvas.shape(all, &fill(BLUE));
+            let inner = Rect::new(4.0, 4.0, 72.0, 30.0);
+            canvas.clip(inner, Corners::all(4.0), |canvas| {
+                canvas.shape(all, &fill(WHITE));
+            });
+        });
+        canvas.shape(Rect::new(60.0, 40.0, 16.0, 16.0), &fill(WHITE));
+    });
+}
+
+#[test]
+fn images() {
+    golden_at_scales("images", 120.0, 40.0, DARK, |gpu, canvas| {
+        let texture = checkerboard(gpu);
+        let all = Rect::new(0.0, 0.0, 8.0, 8.0);
+        let mut show = |x: f32, src: Rect, style: ImageStyle| {
+            canvas.image(&texture, src, Rect::new(x, 4.0, 24.0, 32.0), &style);
+        };
+        let nearest = ImageStyle {
+            filter: Filter::Nearest,
+            ..ImageStyle::default()
+        };
+        show(4.0, all, nearest);
+        show(32.0, all, ImageStyle::default());
+        show(
+            60.0,
+            Rect::new(0.0, 0.0, 4.0, 4.0),
+            ImageStyle {
+                radius: Corners::all(8.0),
+                opacity: 0.5,
+                ..nearest
+            },
+        );
+        show(
+            88.0,
+            all,
+            ImageStyle {
+                alpha: Alpha::Premultiplied,
+                ..nearest
+            },
+        );
+    });
+}
+
+#[test]
+fn a_mask_is_copied_pixel_by_pixel() {
+    let gpu = Gpu::new();
+    let mask = gpu.device.texture(4, 2, TextureFormat::R8).unwrap();
+    mask.write(0, 0, 4, 2, &[0, 0, 255, 128, 0, 0, 0, 255], 4);
+    let mut canvas = Canvas::new(2.0);
+    let src = Rect::new(2.0, 0.0, 2.0, 2.0);
+    canvas.mask(&mask, src, Rect::new(1.0, 1.0, 1.0, 1.0), WHITE);
+    let image = gpu.draw(6, 6, BLACK, &canvas);
+    assert_eq!(image.at(2, 2), [255, 255, 255, 255]);
+    assert_eq!(image.at(3, 2), [128, 128, 128, 255]);
+    assert_eq!(image.at(2, 3), [0, 0, 0, 255]);
+    assert_eq!(image.at(3, 3), [255, 255, 255, 255]);
+    assert_eq!(image.at(4, 3), [0, 0, 0, 255]);
+}
+
+#[test]
+fn a_thin_border_is_even_on_all_sides() {
+    let gpu = Gpu::new();
+    for (scale, faint) in [(1.0, 0.616), (1.25, 0.72), (1.5, 0.818), (2.0, 1.0)] {
+        for offset in [0.0, 0.3, 0.5, 0.7] {
+            let mut canvas = Canvas::new(scale);
+            canvas.shape(
+                Rect::new(2.0 + offset, 2.0 + offset, 20.0, 16.0),
+                &Shape {
+                    border: border(0.5, WHITE),
+                    ..Shape::default()
+                },
+            );
+            let image = gpu.draw(50, 50, BLACK, &canvas);
+            let across: Vec<u8> = (0..50).map(|x| image.at(x, 14)[0]).collect();
+            let down: Vec<u8> = (0..50).map(|y| image.at(14, y)[0]).collect();
+            for line in [across, down] {
+                let lit: Vec<u8> = line.into_iter().filter(|v| *v > 0).collect();
+                let expected = (faint * 255.0f32).round() as i32;
+                assert_eq!(lit.len(), 2, "scale {scale}, offset {offset}: {lit:?}");
+                for value in lit {
+                    assert!(
+                        (i32::from(value) - expected).abs() <= 2,
+                        "scale {scale}, offset {offset}: {value} instead of {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn primitives_overlap_in_the_order_added() {
+    let gpu = Gpu::new();
+    let texture = checkerboard(&gpu);
+    let red = Rect::new(0.0, 0.0, 2.0, 2.0);
+    let all = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let blue = Shape {
+        fill: BLUE.into(),
+        ..Shape::default()
+    };
+    let mut canvas = Canvas::new(1.0);
+    canvas.shape(all, &blue);
+    canvas.image(
+        &texture,
+        red,
+        Rect::new(0.0, 0.0, 6.0, 6.0),
+        &ImageStyle {
+            filter: Filter::Nearest,
+            ..ImageStyle::default()
+        },
+    );
+    canvas.shape(Rect::new(0.0, 0.0, 3.0, 3.0), &blue);
+    let image = gpu.draw(10, 10, BLACK, &canvas);
+    assert_eq!(image.at(1, 1), [0x3a, 0x6f, 0xb5, 255]);
+    assert_eq!(image.at(4, 4), [255, 0, 0, 255]);
+    assert_eq!(image.at(8, 8), [0x3a, 0x6f, 0xb5, 255]);
+}
+
+#[test]
+fn what_was_drawn_is_there_when_told_so() {
+    let gpu = Gpu::new();
+    let target = gpu.device.texture(4, 4, TextureFormat::Target).unwrap();
+    let mut commands = gpu.device.commands().unwrap();
+    gpu.renderer
+        .draw(&mut commands, &target, Some(BLUE), &Canvas::new(1.0))
+        .unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let drawn = target.clone();
+    commands.commit_then(move |result| sender.send(result.map(|()| drawn.read())).unwrap());
+    let pixels = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let image = common::Image::from_bgra(4, 4, pixels);
+    assert_eq!(image.at(3, 3), [0x3a, 0x6f, 0xb5, 255]);
+}
+
+#[test]
+fn drawing_without_clearing_keeps_what_is_there() {
+    let gpu = Gpu::new();
+    let target = gpu.device.texture(4, 4, TextureFormat::Target).unwrap();
+    let mut commands = gpu.device.commands().unwrap();
+    let mut canvas = Canvas::new(1.0);
+    gpu.renderer
+        .draw(&mut commands, &target, Some(BLUE), &canvas)
+        .unwrap();
+    canvas.shape(
+        Rect::new(0.0, 0.0, 2.0, 4.0),
+        &Shape {
+            fill: WHITE.into(),
+            ..Shape::default()
+        },
+    );
+    gpu.renderer
+        .draw(&mut commands, &target, None, &canvas)
+        .unwrap();
+    commands.commit_and_wait().unwrap();
+    let image = common::Image::from_bgra(4, 4, target.read());
+    assert_eq!(image.at(0, 0), [255, 255, 255, 255]);
+    assert_eq!(image.at(3, 0), [0x3a, 0x6f, 0xb5, 255]);
+}

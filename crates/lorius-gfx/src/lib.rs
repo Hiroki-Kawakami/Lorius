@@ -1,0 +1,22 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! 2D drawing on the GPU: a [`Canvas`] lists shapes, shadows and images, and a [`Renderer`]
+//! draws it into a texture. The layer below it, for shaders of one's own, is [`gpu`].
+
+mod canvas;
+mod color;
+mod error;
+mod geometry;
+pub mod gpu;
+pub mod os;
+
+pub use canvas::{
+    Alpha, Border, Canvas, Fill, Filter, ImageStyle, LinearGradient, Renderer, Shadow, Shape,
+};
+pub use color::Color;
+pub use error::{Error, Result};
+pub use geometry::{Corners, Point, Rect, Size};
+pub use gpu::{Device, Texture, TextureFormat};
