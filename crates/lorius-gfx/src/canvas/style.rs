@@ -19,6 +19,20 @@ pub enum Fill {
     Linear(LinearGradient),
 }
 
+impl Fill {
+    /// The same fill with every alpha multiplied by `by`.
+    pub fn fade(self, by: f32) -> Self {
+        let fade = |color: Color| color.alpha(color.a * by);
+        match self {
+            Self::Solid(color) => Self::Solid(fade(color)),
+            Self::Linear(gradient) => Self::Linear(LinearGradient {
+                colors: gradient.colors.map(fade),
+                ..gradient
+            }),
+        }
+    }
+}
+
 impl Default for Fill {
     fn default() -> Self {
         Self::Solid(Color::TRANSPARENT)

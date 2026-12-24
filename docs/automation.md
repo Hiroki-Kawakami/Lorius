@@ -1,0 +1,86 @@
+# Automation
+
+Tests and tools can use an app as a person does, without permission to record the screen or to control the computer. There are two ways, with the same operations: in a test, without a window, and from outside, on an app that runs.
+
+Both need the feature `automation`, which releases leave out.
+
+## In a test
+
+```rust
+use lorius::automation;
+
+#[test]
+fn adding() {
+    let mut app = automation::open(Counter { step: 1 }, 480.0, 320.0);
+    app.find("button 'Add'").click();
+    assert_eq!(app.find("text").name(), "1");
+}
+```
+
+- Nothing is on the screen. Everything but the system's windows and input methods is what runs in an app.
+- Time stands still until `advance`, which also draws the frames in between.
+- What cannot be done panics and says what there is.
+- `open_window` takes window options, and `TestApp::start` what `run` takes.
+
+## From outside
+
+Start the app with the path of a socket to listen at. A `lorius` command connects to it.
+
+```
+export LORIUS_AUTOMATION=/tmp/counter.sock
+my-app &
+lorius wait "button 'Add'"
+lorius click "button 'Add'"
+lorius outline
+lorius snapshot counter.png
+```
+
+`cargo run -p lorius --features automation --bin lorius` builds and runs the command; without arguments it lists what it can do. It exits with 0 when it did what was asked, 1 when it could not, and 2 when it was called wrongly.
+
+An app that listens stays behind other windows and does not take the keyboard from them.
+
+Without the environment variable, the app does not listen, even with the feature. Only programs of the user that runs the app can connect.
+
+A program can do the same with `automation::Client`. Without this crate, write one JSON object on a line and read one back:
+
+```
+{"do":"click","target":"button 'Add'"}
+"done"
+{"do":"find","target":"text"}
+{"found":{"role":"text","name":"1","value":null,"states":[],"frame":[16.0,16.0,400.0,18.0]}}
+{"do":"click","target":"button 'Remove'"}
+{"failed":"nothing is button 'Remove'\n…"}
+```
+
+## The outline
+
+```
+window "Counter" 480x320
+  text "0"
+  button "Add" focusable
+```
+
+Each line is an element: its role, its name, its value after `=`, and which of `focusable`, `focused`, `selected` and `disabled` it is. Elements that say nothing are left out, and what is in them moves up.
+
+- The role is what `role` sets. Without it, it is `text`, `text-input`, `list`, `popover`, `dialog` or `window`, or `element` for something else that has a label or responds to the user.
+- The name is what `label` sets, else the text in it. A text field is named after its placeholder.
+- The value is what `value` sets, or the text of a field.
+
+A collection lists only the items it has built, those near what shows. Scroll to reach others.
+
+## Targets
+
+A target is a role, a name in quotes and states, in any order, each optional. ` > ` looks inside another element, at any depth.
+
+```
+button 'Add'
+dialog 'Rename' > text-input focused
+```
+
+It must mean exactly one element; otherwise the operation fails and lists what there is. Names must match as a whole.
+
+Before the pointer goes to an element, what it is in scrolls to show it. The operation fails if the element is disabled or if something covers it.
+
+## Pictures
+
+`snapshot` draws the window with its popovers and dialogs once more, and needs no permission. It shows what the app draws, not what the system adds, such as window buttons and the shadow of a dialog.

@@ -1,0 +1,540 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! What views build: elements describe nodes, and the tree keeps the nodes and changes only
+//! what differs.
+
+use std::any::{Any, TypeId};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+
+use lorius_gfx::Size;
+
+use crate::behavior::text_input::FieldSpec;
+use crate::core::arrange::Arrange;
+use crate::core::collection::CollectionSpec;
+use crate::core::component::{AnyComponent, EventCx, ViewCx};
+use crate::core::events::{Click, CloseRequest, Drag};
+use crate::core::focus::{Focusable, NodeHandle};
+use crate::core::geometry::{Insets, SafeArea, Sides};
+use crate::core::keymap::Action;
+use crate::core::popover::PopoverSpec;
+use crate::core::style::{Align, Condition, Direction, Edges, Justify, Layout, Look};
+use crate::render::Painter;
+
+pub type Element = Box<dyn Widget>;
+
+/// Something a view can place. Implement it for a part of a component library: keep what the
+/// view asked for in a [`Common`], and build the part out of other elements.
+pub trait Widget: 'static {
+    fn common_mut(&mut self) -> &mut Common;
+
+    /// What the element is made of. What the view set in [`Common`] goes to the element
+    /// returned, over what that one sets itself, so there is no need to pass it on.
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built;
+}
+
+/// An element that looks as [`PaintExt`](crate::PaintExt) says. A widget made of others passes
+/// its [`Look`] on with [`PaintExt::look`](crate::PaintExt::look).
+pub trait Paint: Widget {
+    fn look_mut(&mut self) -> &mut Look;
+}
+
+/// An element that responds as [`InteractExt`] says.
+pub trait Interact: Widget {
+    fn interaction_mut(&mut self) -> &mut Interaction;
+}
+
+/// What a view can set on any element, with [`ElementExt`].
+#[derive(Default)]
+pub struct Common {
+    pub(crate) key: Option<u64>,
+    pub(crate) layout: Layout,
+    pub(crate) role: Option<Rc<str>>,
+    pub(crate) label: Option<Rc<str>>,
+    pub(crate) value: Option<Rc<str>>,
+    pub(crate) tracked: Vec<NodeHandle>,
+    pub(crate) attached: Vec<Element>,
+}
+
+impl Common {
+    pub(crate) fn over(mut self, under: Self) -> Self {
+        self.tracked.extend(under.tracked);
+        self.attached.extend(under.attached);
+        Self {
+            key: self.key.or(under.key),
+            layout: self.layout.over(under.layout),
+            role: self.role.or(under.role),
+            label: self.label.or(under.label),
+            value: self.value.or(under.value),
+            tracked: self.tracked,
+            attached: self.attached,
+        }
+    }
+}
+
+/// What [`Widget::build`] returns: `row([…]).into()`.
+pub struct Built(pub(crate) BuiltKind);
+
+pub(crate) enum BuiltKind {
+    Element(Element),
+    Node(Box<Spec>),
+}
+
+impl Built {
+    pub(crate) fn node(kind: Kind) -> Self {
+        Self::spec(kind, Look::default(), Interaction::default())
+    }
+
+    pub(crate) fn spec(kind: Kind, look: Look, interaction: Interaction) -> Self {
+        Self(BuiltKind::Node(Box::new(Spec {
+            kind,
+            common: Common::default(),
+            look,
+            interaction,
+        })))
+    }
+}
+
+impl From<Element> for Built {
+    fn from(element: Element) -> Self {
+        Self(BuiltKind::Element(element))
+    }
+}
+
+impl<W: Widget> From<Box<W>> for Built {
+    fn from(element: Box<W>) -> Self {
+        Self(BuiltKind::Element(element))
+    }
+}
+
+/// A node as a view describes it.
+pub(crate) struct Spec {
+    pub(crate) kind: Kind,
+    pub(crate) common: Common,
+    pub(crate) look: Look,
+    pub(crate) interaction: Interaction,
+}
+
+pub(crate) type DrawFn = Rc<dyn Fn(&mut Painter, Size)>;
+
+pub(crate) enum Kind {
+    Empty,
+    Flex {
+        direction: Direction,
+        title_bar: bool,
+        children: Vec<Element>,
+    },
+    Text {
+        text: String,
+        max_lines: Option<usize>,
+        trim: bool,
+    },
+    Canvas(DrawFn),
+    Arranged {
+        arrange: Rc<dyn Arrange>,
+        children: Vec<Element>,
+    },
+    Component(Rc<dyn AnyComponent>),
+    Popover(PopoverSpec),
+    Scroll {
+        direction: Direction,
+        content: Element,
+    },
+    Collection(CollectionSpec),
+    TextInput(FieldSpec),
+}
+
+pub(crate) type ClickHandler = Rc<dyn Fn(&Click, &mut EventCx)>;
+pub(crate) type DragHandler = Rc<dyn Fn(&Drag, &mut EventCx)>;
+pub(crate) type EventHandler = Rc<dyn Fn(&mut EventCx)>;
+pub(crate) type ActionHandler = Rc<dyn Fn(&dyn Any, &mut EventCx)>;
+pub(crate) type CloseHandler = Rc<dyn Fn(CloseRequest, &mut EventCx) -> bool>;
+
+/// What an element responds to.
+#[derive(Default)]
+pub struct Interaction {
+    /// Of `SELECTED` and `DISABLED`.
+    pub(crate) condition: Condition,
+    pub(crate) on_click: Option<ClickHandler>,
+    pub(crate) on_secondary_click: Option<ClickHandler>,
+    pub(crate) on_drag: Option<DragHandler>,
+    pub(crate) on_focus: Option<EventHandler>,
+    pub(crate) on_blur: Option<EventHandler>,
+    pub(crate) on_close_request: Option<CloseHandler>,
+    pub(crate) key_context: Option<Rc<str>>,
+    pub(crate) actions: Vec<(TypeId, ActionHandler)>,
+    pub(crate) focusable: Focusable,
+    pub(crate) window_drag: bool,
+    pub(crate) state_source: bool,
+    pub(crate) inherit: Condition,
+}
+
+pub(crate) fn hash_of(key: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
+macro_rules! common_methods {
+    ($($(#[$meta:meta])* fn $name:ident($($arg:ident: $type:ty),*) => |$common:ident| $set:expr;)*) => {
+        /// What can be set on any element. A later call wins.
+        pub trait ElementExt: Sized {
+            $($(#[$meta])* fn $name(self, $($arg: $type),*) -> Self;)*
+
+            fn size(self, width: f32, height: f32) -> Self {
+                self.width(width).height(height)
+            }
+        }
+
+        impl<T: Widget + ?Sized> ElementExt for Box<T> {
+            $(fn $name(mut self, $($arg: $type),*) -> Self {
+                let $common = self.common_mut();
+                $set;
+                self
+            })*
+        }
+    };
+}
+
+common_methods! {
+    /// Among its siblings, the element of the last view with the same key is kept, and one with
+    /// another key is made anew.
+    fn key(key: impl Hash) => |c| c.key = Some(hash_of(key));
+    /// What the element is, in a word, such as `button`: for finding it in tests.
+    fn role(role: &str) => |c| c.role = Some(role.into());
+    /// What the element is called where its text does not say it, such as for a button with
+    /// only an icon.
+    fn label(label: &str) => |c| c.label = Some(label.into());
+    /// What the element is set to, in words.
+    fn value(value: &str) => |c| c.value = Some(value.into());
+    /// Makes `handle` name the element.
+    fn track(handle: &NodeHandle) => |c| c.tracked.push(handle.clone());
+    /// Places a [`popover`](crate::popover) with the element, for one that has no children.
+    fn attach(popover: Element) => |c| c.attached.push(popover);
+
+    fn width(width: f32) => |c| c.layout.width = Some(width);
+    fn height(height: f32) => |c| c.layout.height = Some(height);
+    fn min_width(width: f32) => |c| c.layout.min_width = Some(width);
+    fn min_height(height: f32) => |c| c.layout.min_height = Some(height);
+    fn max_width(width: f32) => |c| c.layout.max_width = Some(width);
+    fn max_height(height: f32) => |c| c.layout.max_height = Some(height);
+    /// Width over height, for the side nothing else sizes.
+    fn aspect_ratio(ratio: f32) => |c| c.layout.aspect_ratio = Some(ratio);
+    fn padding(padding: f32) => |c| c.layout.padding = Some(Insets::all(padding));
+    fn padding_xy(x: f32, y: f32) => |c| c.layout.padding = Some(Insets::xy(x, y));
+    fn padding_insets(insets: Insets) => |c| c.layout.padding = Some(insets);
+    /// Between children.
+    fn gap(gap: f32) => |c| c.layout.gap = Some(gap);
+    /// What `grow` and `shrink` start from along the parent's main axis, in place of the size
+    /// the element wants; 0 shares the room by weight alone.
+    fn basis(basis: f32) => |c| c.layout.basis = Some(basis);
+    /// The element's share of the room left along the parent's main axis.
+    fn grow(weight: f32) => |c| c.layout.grow = Some(weight);
+    /// The element's share of the room missing along the parent's main axis.
+    fn shrink(weight: f32) => |c| c.layout.shrink = Some(weight);
+    /// Where children go across the main axis.
+    fn align(align: Align) => |c| c.layout.align = Some(align);
+    fn align_self(align: Align) => |c| c.layout.align_self = Some(align);
+    /// Where children go along the main axis.
+    fn justify(justify: Justify) => |c| c.layout.justify = Some(justify);
+    /// Takes the element out of its parent's flow and places it over the parent's content box,
+    /// in from its edges. Between two edges the element spans; at one it keeps its size; at
+    /// neither it is centered.
+    fn absolute(edges: Edges) => |c| c.layout.absolute = Some(edges);
+    /// Room kept around the element when a scroller moves to show it, as for a focus ring.
+    fn scroll_margin(margin: f32) => |c| c.layout.scroll_margin = Some(margin);
+    /// Keeps what is in the element clear of what lies over the edges of the region it is in,
+    /// on the sides where it reaches them: adds what is hidden to its padding, which is at
+    /// least the margin asked for there. Elsewhere it changes nothing.
+    fn safe_area() => |c| c.layout.safe_area = Some(Sides::ALL);
+    /// [`safe_area`](Self::safe_area) for `sides` only.
+    fn safe_area_edges(sides: Sides) => |c| c.layout.safe_area = Some(sides);
+    /// Tells what is in the element that `area` lies over its edges, on top of what already
+    /// does.
+    fn covered_by(area: SafeArea) => |c| c.layout.cover = Some(area);
+}
+
+macro_rules! interact_methods {
+    ($($(#[$meta:meta])* fn $name:ident($($arg:ident: $type:ty),*) => |$on:ident| $set:expr;)*) => {
+        /// How an element responds to the user.
+        pub trait InteractExt: Sized {
+            $($(#[$meta])* fn $name(self, $($arg: $type),*) -> Self;)*
+
+            /// Handles action `A` while the focus is on the element or inside it, unless one
+            /// closer to the focus handles it.
+            fn on_action<A: Action>(self, handler: impl Fn(&A, &mut EventCx) + 'static) -> Self;
+        }
+
+        impl<T: Interact + ?Sized> InteractExt for Box<T> {
+            $(fn $name(mut self, $($arg: $type),*) -> Self {
+                let $on = self.interaction_mut();
+                $set;
+                self
+            })*
+
+            fn on_action<A: Action>(
+                mut self,
+                handler: impl Fn(&A, &mut EventCx) + 'static,
+            ) -> Self {
+                let handler: ActionHandler = Rc::new(move |action, cx| {
+                    if let Some(action) = action.downcast_ref() {
+                        handler(action, cx);
+                    }
+                });
+                self.interaction_mut().actions.push((TypeId::of::<A>(), handler));
+                self
+            }
+        }
+    };
+}
+
+interact_methods! {
+    fn selected(selected: bool) => |on| on.condition = on.condition.with(Condition::SELECTED, selected);
+    /// A disabled element takes neither the pointer nor the focus.
+    fn disabled(disabled: bool) => |on| on.condition = on.condition.with(Condition::DISABLED, disabled);
+    /// Runs when a button is pressed and released with the pointer on the element. For what the
+    /// keyboard should press too, see [`on_press`](crate::PressExt::on_press).
+    fn on_click(handler: impl Fn(&Click, &mut EventCx) + 'static) => |on| on.on_click = Some(Rc::new(handler));
+    /// Runs when the secondary button goes down on the element or inside it, where nothing
+    /// closer handles it, as for a context menu.
+    fn on_secondary_click(handler: impl Fn(&Click, &mut EventCx) + 'static) => |on| on.on_secondary_click = Some(Rc::new(handler));
+    /// Follows the pointer from the primary button going down on the element until it goes up,
+    /// in place of clicks.
+    fn on_drag(handler: impl Fn(&Drag, &mut EventCx) + 'static) => |on| on.on_drag = Some(Rc::new(handler));
+    fn on_focus(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_focus = Some(Rc::new(handler));
+    fn on_blur(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_blur = Some(Rc::new(handler));
+    /// Runs when the user asks to close the window or quit the app. Returning false keeps the
+    /// window, as to ask first; [`EventCx::close_window`] and [`EventCx::quit`] close it later.
+    fn on_close_request(handler: impl Fn(CloseRequest, &mut EventCx) -> bool + 'static) => |on| on.on_close_request = Some(Rc::new(handler));
+    fn focusable(focusable: Focusable) => |on| on.focusable = focusable;
+    /// Names a context of the keymap for while the focus is on the element or inside it.
+    fn key_context(context: &str) => |on| on.key_context = Some(context.into());
+    /// Dragging from the element moves the window, and a double click does what one on a title
+    /// bar does, where nothing inside takes the press.
+    fn window_drag() => |on| on.window_drag = true;
+    /// Makes the element the one whose conditions those inside take with
+    /// [`inherit_state`](Self::inherit_state).
+    fn state_source() => |on| on.state_source = true;
+    /// Looks as in `conditions` while the nearest [`state_source`](Self::state_source) around is
+    /// in them, as a thumb that changes while its slider is pressed.
+    fn inherit_state(conditions: Condition) => |on| on.inherit = conditions;
+}
+
+macro_rules! impl_widget {
+    ($type:ty) => {
+        impl $crate::core::element::Paint for $type {
+            fn look_mut(&mut self) -> &mut $crate::core::style::Look {
+                &mut self.look
+            }
+        }
+
+        impl $crate::core::element::Interact for $type {
+            fn interaction_mut(&mut self) -> &mut $crate::core::element::Interaction {
+                &mut self.interaction
+            }
+        }
+    };
+}
+pub(crate) use impl_widget;
+
+/// A box with children in a line.
+pub struct Flex {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    direction: Direction,
+    title_bar: bool,
+    children: Vec<Element>,
+}
+
+impl_widget!(Flex);
+
+fn flex<const N: usize>(direction: Direction, children: [Element; N]) -> Box<Flex> {
+    Box::new(Flex {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        direction,
+        title_bar: false,
+        children: children.into(),
+    })
+}
+
+/// Children side by side.
+pub fn row<const N: usize>(children: [Element; N]) -> Box<Flex> {
+    flex(Direction::Row, children)
+}
+
+/// Children one above another.
+pub fn column<const N: usize>(children: [Element; N]) -> Box<Flex> {
+    flex(Direction::Column, children)
+}
+
+/// An empty box that takes the room left along its parent's main axis.
+pub fn spacer() -> Box<Flex> {
+    column([]).grow(1.0)
+}
+
+/// A row that stands for the title bar of a window opened with
+/// [`content_title_bar`](crate::WindowOptions::content_title_bar): it is at least as high, its
+/// children keep clear of the system's buttons where it lies under them, and dragging it moves
+/// the window.
+pub fn title_bar<const N: usize>(children: [Element; N]) -> Box<Flex> {
+    let mut bar = row(children).align(Align::Center).window_drag();
+    bar.title_bar = true;
+    bar
+}
+
+/// What [`Flex::children`] takes: elements of any one type.
+pub trait IntoElement {
+    fn into_element(self) -> Element;
+}
+
+impl IntoElement for Element {
+    fn into_element(self) -> Element {
+        self
+    }
+}
+
+impl<W: Widget> IntoElement for Box<W> {
+    fn into_element(self) -> Element {
+        self
+    }
+}
+
+impl Flex {
+    /// Adds children after those there are. Give each a [`key`](ElementExt::key) where they come
+    /// and go.
+    pub fn children<E: IntoElement>(
+        mut self: Box<Self>,
+        children: impl IntoIterator<Item = E>,
+    ) -> Box<Self> {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_element));
+        self
+    }
+}
+
+impl Widget for Flex {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+        let kind = Kind::Flex {
+            direction: self.direction,
+            title_bar: self.title_bar,
+            children: self.children,
+        };
+        Built::spec(kind, self.look, self.interaction)
+    }
+}
+
+pub struct Text {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    text: String,
+    max_lines: Option<usize>,
+    trim: bool,
+}
+
+impl_widget!(Text);
+
+/// Text, wrapped into lines where it lacks room.
+pub fn text(text: impl Into<String>) -> Box<Text> {
+    Box::new(Text {
+        common: Common {
+            layout: Layout {
+                shrink: Some(1.0),
+                ..Layout::default()
+            },
+            ..Common::default()
+        },
+        look: Look::default(),
+        interaction: Interaction::default(),
+        text: text.into(),
+        max_lines: None,
+        trim: false,
+    })
+}
+
+impl Text {
+    /// Shows at most `lines` lines, the last ending with "…" where the text goes on.
+    pub fn max_lines(mut self: Box<Self>, lines: usize) -> Box<Self> {
+        self.max_lines = Some(lines.max(1));
+        self
+    }
+
+    /// Makes the box reach from the top of the first line's capitals to the last line's
+    /// baseline, to line letters up with what is beside them. What goes beyond is still drawn.
+    pub fn trim(mut self: Box<Self>) -> Box<Self> {
+        self.trim = true;
+        self
+    }
+}
+
+impl Widget for Text {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+        let kind = Kind::Text {
+            text: self.text,
+            max_lines: self.max_lines,
+            trim: self.trim,
+        };
+        Built::spec(kind, self.look, self.interaction)
+    }
+}
+
+pub struct Empty(Common);
+
+/// Shows nothing and takes no room, not even a gap, but keeps its place among its siblings.
+pub fn empty() -> Box<Empty> {
+    Box::new(Empty(Common::default()))
+}
+
+impl Widget for Empty {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.0
+    }
+
+    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+        Built::node(Kind::Empty)
+    }
+}
+
+pub struct Canvas {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    draw: DrawFn,
+}
+
+impl_widget!(Canvas);
+
+/// A box that `draw` draws in, given its size. It has no size of its own. It is drawn anew with
+/// each view that places it.
+pub fn canvas(draw: impl Fn(&mut Painter, Size) + 'static) -> Box<Canvas> {
+    Box::new(Canvas {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        draw: Rc::new(draw),
+    })
+}
+
+impl Widget for Canvas {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+        Built::spec(Kind::Canvas(self.draw), self.look, self.interaction)
+    }
+}

@@ -1,0 +1,376 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! The view that fills a window: takes the pointer and the keyboard, and is what input methods
+//! talk to.
+
+use std::ops::Range;
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
+use objc2_app_kit::{
+    NSEvent, NSEventModifierFlags, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRect, NSSize,
+    NSString,
+};
+use objc2_quartz_core::CADisplayLink;
+
+use super::keys::{edit_command, key_of, modifiers_of};
+use super::{KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, dispatch, window_changed};
+use crate::platform::{
+    Button, Event, KeyEvent, PointerButton, TextEvent, TextState, WindowEvent, WindowId,
+};
+use lorius_gfx::Point;
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements, and the class does not implement Drop.
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = WindowId]
+    pub(super) struct View;
+
+    unsafe impl NSObjectProtocol for View {}
+
+    impl View {
+        #[unsafe(method(tick:))]
+        fn tick(&self, _link: &CADisplayLink) {
+            self.send(WindowEvent::Frame);
+        }
+
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        // Animated resizes, such as a zoom, change the view step by step and tell the delegate
+        // only at the end.
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            window_changed(self.mtm(), *self.ivars());
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            window_changed(self.mtm(), *self.ivars());
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            // While an input method composes, the keys are its own.
+            if self.text_state(|s| s.marked.is_some()).unwrap_or(false) {
+                self.interpret(event);
+                return;
+            }
+            if let Some(key) = key_of(event) {
+                KEY_DOWN.with_borrow_mut(|down| *down = Some(event.retain()));
+                let modifiers = modifiers_of(event.modifierFlags());
+                self.send(WindowEvent::KeyDown(KeyEvent { key, modifiers }));
+                KEY_DOWN.with_borrow_mut(|down| *down = None);
+            } else {
+                self.interpret(event);
+            }
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerMoved(self.location(event)));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerMoved(self.location(event)));
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            MOUSE_DOWN.with_borrow_mut(|down| *down = Some(event.retain()));
+            self.send(WindowEvent::PointerDown(self.button(event)));
+            MOUSE_DOWN.with_borrow_mut(|down| *down = None);
+        }
+
+        // AppKit would otherwise move the window from presses under the title bar, which the
+        // content handles itself.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerUp(self.button(event)));
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerDown(self.button(event)));
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerUp(self.button(event)));
+        }
+
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerMoved(self.location(event)));
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerDown(self.button(event)));
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerUp(self.button(event)));
+        }
+
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, event: &NSEvent) {
+            self.send(WindowEvent::PointerMoved(self.location(event)));
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            // Wheels report lines, which AppKit scales by about this much.
+            let scale = if event.hasPreciseScrollingDeltas() {
+                1.0
+            } else {
+                10.0
+            };
+            let delta = Point {
+                x: (event.scrollingDeltaX() * scale) as f32,
+                y: (event.scrollingDeltaY() * scale) as f32,
+            };
+            self.send(WindowEvent::Scroll {
+                position: self.location(event),
+                delta,
+            });
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.send(WindowEvent::PointerLeft);
+        }
+    }
+
+    unsafe impl NSTextInputClient for View {
+        #[unsafe(method(insertText:replacementRange:))]
+        unsafe fn insert_text(&self, string: &AnyObject, _replacement: NSRange) {
+            self.text(TextEvent::Insert(string_of(string)));
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        unsafe fn do_command(&self, selector: Sel) {
+            if let Some(command) = edit_command(selector.name().to_str().unwrap_or("")) {
+                self.text(TextEvent::Command(command));
+            }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        unsafe fn set_marked_text(
+            &self,
+            string: &AnyObject,
+            selected: NSRange,
+            _replacement: NSRange,
+        ) {
+            let text = string_of(string);
+            let start = byte_offset(&text, selected.location);
+            let end = byte_offset(&text, selected.location.saturating_add(selected.length));
+            self.text(TextEvent::SetMarked {
+                text,
+                selected: start..end,
+            });
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {
+            self.text(TextEvent::Unmark);
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            self.text_state(|s| utf16_range(&s.text, &s.selection))
+                .unwrap_or(NOWHERE)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            self.text_state(|s| s.marked.as_ref().map(|m| utf16_range(&s.text, m)))
+                .flatten()
+                .unwrap_or(NOWHERE)
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            self.text_state(|s| s.marked.is_some()).unwrap_or(false)
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        unsafe fn attributed_substring(
+            &self,
+            _range: NSRange,
+            _actual: *mut NSRange,
+        ) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes(&self) -> Retained<NSArray<NSString>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        unsafe fn first_rect(&self, _range: NSRange, _actual: *mut NSRange) -> NSRect {
+            let Some(caret) = self.text_state(|s| s.caret) else {
+                return NSRect::ZERO;
+            };
+            let rect = NSRect::new(
+                NSPoint::new(f64::from(caret.x), f64::from(caret.y)),
+                NSSize::new(f64::from(caret.width), f64::from(caret.height)),
+            );
+            let in_window = self.convertRect_toView(rect, None);
+            match self.window() {
+                Some(window) => window.convertRectToScreen(in_window),
+                None => NSRect::ZERO,
+            }
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index(&self, _point: NSPoint) -> usize {
+            NSNotFound as usize
+        }
+    }
+);
+
+const NOWHERE: NSRange = NSRange {
+    location: NSNotFound as usize,
+    length: 0,
+};
+
+impl View {
+    pub(super) fn new(mtm: MainThreadMarker, id: WindowId, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(id);
+        let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited
+            | NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveAlways
+            | NSTrackingAreaOptions::InVisibleRect;
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                options,
+                Some(&view),
+                None,
+            )
+        };
+        view.addTrackingArea(&area);
+        view
+    }
+
+    fn location(&self, event: &NSEvent) -> Point {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        Point {
+            x: point.x as f32,
+            y: point.y as f32,
+        }
+    }
+
+    fn button(&self, event: &NSEvent) -> PointerButton {
+        let flags = event.modifierFlags();
+        // A control-click is how one-button mice ask for the secondary action.
+        let button = match event.buttonNumber() {
+            0 if flags.contains(NSEventModifierFlags::Control) => Button::Secondary,
+            0 => Button::Primary,
+            1 => Button::Secondary,
+            2 => Button::Middle,
+            n => Button::Other(n.clamp(0, u8::MAX as isize) as u8),
+        };
+        PointerButton {
+            position: self.location(event),
+            button,
+            modifiers: modifiers_of(flags),
+            count: event.clickCount().max(1) as u32,
+        }
+    }
+
+    fn send(&self, event: WindowEvent) {
+        let window = *self.ivars();
+        dispatch(self.mtm(), Event::Window { window, event });
+    }
+
+    /// Has the system's text input, and through it input methods, take the key.
+    pub(super) fn interpret(&self, event: &NSEvent) {
+        let events = NSArray::from_retained_slice(&[event.retain()]);
+        self.interpretKeyEvents(&events);
+    }
+
+    fn text(&self, event: TextEvent) {
+        let outer = TEXT_FROM_SYSTEM.replace(true);
+        self.send(WindowEvent::Text(event));
+        TEXT_FROM_SYSTEM.set(outer);
+    }
+
+    fn text_state<T>(&self, read: impl FnOnce(&TextState) -> T) -> Option<T> {
+        TEXT_STATES.with_borrow(|states| states.get(self.ivars()).map(read))
+    }
+}
+
+/// The range of `bytes` in `text`, as AppKit counts.
+fn utf16_range(text: &str, bytes: &Range<usize>) -> NSRange {
+    let start = text[..bytes.start].encode_utf16().count();
+    let length = text[bytes.start..bytes.end].encode_utf16().count();
+    NSRange::new(start, length)
+}
+
+/// The byte offset in `text` of UTF-16 offset `units`.
+fn byte_offset(text: &str, units: usize) -> usize {
+    let mut count = 0;
+    for (at, c) in text.char_indices() {
+        if count >= units {
+            return at;
+        }
+        count += c.len_utf16();
+    }
+    text.len()
+}
+
+/// The text in what AppKit hands a text input client: a string, plain or attributed.
+fn string_of(object: &AnyObject) -> String {
+    if let Some(attributed) = object.downcast_ref::<NSAttributedString>() {
+        return attributed.string().to_string();
+    }
+    let plain = object.downcast_ref::<NSString>();
+    plain.map(|s| s.to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_convert_between_encodings() {
+        let text = "a日👍b";
+        assert_eq!(utf16_range(text, &(1..8)), NSRange::new(1, 3));
+        assert_eq!(byte_offset(text, 2), 4);
+        assert_eq!(byte_offset(text, 4), 8);
+        assert_eq!(byte_offset(text, 99), text.len());
+    }
+}

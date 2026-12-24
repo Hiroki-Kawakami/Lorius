@@ -1,0 +1,986 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! The nodes and components a window keeps between views. A new view is matched against them,
+//! and only what differs is laid out or painted again.
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use lorius_gfx::{Point, Rect};
+
+use crate::behavior::text_input::Field;
+use crate::core::arrange::Arrange;
+use crate::core::collection::CollectionNode;
+use crate::core::component::{AnyComponent, EventCx, InitCx, ViewCx, WindowInfo};
+use crate::core::element::{
+    BuiltKind, CloseHandler, Common, DrawFn, Element, Interaction, Kind, Spec,
+};
+use crate::core::events::CloseRequest;
+use crate::core::focus::{Focusable, NodeHandle, Requests, detach};
+use crate::core::geometry::{Insets, RectExt};
+use crate::core::layout::Measured;
+use crate::core::popover::{Anchor, Form, PopoverNode};
+use crate::core::scroll::ScrollState;
+use crate::core::state::{ComponentId, Dirty, Subscriber, state};
+use crate::core::style::{Condition, Direction, Layout, Look, TextStyle, Visual};
+use crate::platform::{Controls, Metrics};
+use crate::text::Paragraph;
+
+pub(crate) enum NodeKind {
+    Empty,
+    Flex {
+        direction: Direction,
+        title_bar: bool,
+    },
+    Text(TextNode),
+    Canvas(DrawFn),
+    Arranged(Rc<dyn Arrange>),
+    /// Holds the root of the component's view as its only child, and lays out as that child.
+    Component(ComponentId),
+    Popover(PopoverNode),
+    /// Holds its content as its only child, moved by the scroll offset.
+    Scroll {
+        direction: Direction,
+    },
+    Collection(Box<CollectionNode>),
+    TextInput(Box<Field>),
+}
+
+pub(crate) struct TextNode {
+    pub(crate) text: String,
+    pub(crate) max_lines: Option<usize>,
+    pub(crate) trim: bool,
+    /// Laid out in lines for the widths asked for since the text last changed.
+    pub(crate) paragraphs: Vec<(Option<f32>, Rc<Paragraph>)>,
+    /// For the width it is placed in.
+    pub(crate) shown: Option<Rc<Paragraph>>,
+}
+
+pub(crate) struct Node {
+    pub(crate) kind: NodeKind,
+    key: Option<u64>,
+    pub(crate) parent: Option<usize>,
+    pub(crate) children: Vec<usize>,
+    /// Popovers placed with the node.
+    pub(crate) attached: Vec<usize>,
+    pub(crate) layout: Layout,
+    pub(crate) look: Look,
+    pub(crate) text_style: TextStyle,
+    pub(crate) on: Interaction,
+    /// From the view, the pointer and the focus.
+    pub(crate) condition: Condition,
+    pub(crate) role: Option<Rc<str>>,
+    pub(crate) label: Option<Rc<str>>,
+    pub(crate) value: Option<Rc<str>>,
+    pub(crate) tracked: Vec<NodeHandle>,
+    pub(crate) scroll: ScrollState,
+    /// In the window, set by layout.
+    pub(crate) frame: Rect,
+    /// With the safe area, set by layout.
+    pub(crate) padding: Insets,
+    pub(crate) measured: Measured,
+}
+
+/// The conditions the view decides.
+const FROM_VIEW: [Condition; 2] = [Condition::SELECTED, Condition::DISABLED];
+
+impl Node {
+    fn new(kind: NodeKind, key: Option<u64>, text_style: TextStyle) -> Self {
+        Self {
+            kind,
+            key,
+            parent: None,
+            children: Vec::new(),
+            attached: Vec::new(),
+            layout: Layout::default(),
+            look: Look::default(),
+            text_style,
+            on: Interaction::default(),
+            condition: Condition::NONE,
+            role: None,
+            label: None,
+            value: None,
+            tracked: Vec::new(),
+            scroll: ScrollState::default(),
+            frame: Rect::default(),
+            padding: Insets::ZERO,
+            measured: Measured::default(),
+        }
+    }
+
+    pub(crate) fn scrolls(&self) -> bool {
+        matches!(self.kind, NodeKind::Scroll { .. } | NodeKind::Collection(_))
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.condition.contains(Condition::DISABLED)
+    }
+
+    /// The conditions its look follows, `source` being those of the nearest state source.
+    pub(crate) fn look_condition(&self, source: Condition) -> Condition {
+        self.condition | (source & self.on.inherit)
+    }
+
+    /// The box and radius outside which what is inside the node does not show.
+    pub(crate) fn clip_shape(&self, visual: &Visual) -> Option<(Rect, lorius_gfx::Corners)> {
+        if !visual.clip.unwrap_or(false) && !self.scrolls() {
+            return None;
+        }
+        // Inside the border, which what is clipped would cover.
+        let border = visual.border.map_or(0.0, |border| border.width);
+        let radius = visual.radius.unwrap_or_default();
+        let inside = |radius: f32| (radius - border).max(0.0);
+        let radius = lorius_gfx::Corners {
+            top_left: inside(radius.top_left),
+            top_right: inside(radius.top_right),
+            bottom_right: inside(radius.bottom_right),
+            bottom_left: inside(radius.bottom_left),
+        };
+        Some((self.frame.inset(Insets::all(border)), radius))
+    }
+
+    fn clips_out(&self, point: Point) -> bool {
+        self.clip_shape(&self.look.at(self.condition))
+            .is_some_and(|(rect, radius)| {
+                let radius = radius
+                    .top_left
+                    .min(radius.top_right)
+                    .min(radius.bottom_right)
+                    .min(radius.bottom_left);
+                !rect.contains_rounded(point, radius)
+            })
+    }
+
+    fn takes_pointer(&self) -> bool {
+        (self.on.on_click.is_some()
+            || self.on.on_drag.is_some()
+            || !self.look.when.is_empty()
+            || matches!(self.kind, NodeKind::TextInput(_)))
+            && !self.is_disabled()
+    }
+}
+
+struct Inbox {
+    drain: Box<dyn FnMut()>,
+    close: Option<Box<dyn FnOnce()>>,
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        if let Some(close) = self.close.take() {
+            close();
+        }
+    }
+}
+
+struct Interval {
+    period: Duration,
+    next: Duration,
+    run: Box<dyn FnMut()>,
+}
+
+/// What [`Common`] holds for a component's node, for the root of each of its views.
+#[derive(Default)]
+struct Given {
+    layout: Layout,
+    role: Option<Rc<str>>,
+    label: Option<Rc<str>>,
+    value: Option<Rc<str>>,
+    tracked: Vec<NodeHandle>,
+}
+
+impl Given {
+    fn common(&self) -> Common {
+        Common {
+            layout: self.layout.clone(),
+            role: self.role.clone(),
+            label: self.label.clone(),
+            value: self.value.clone(),
+            tracked: self.tracked.clone(),
+            ..Common::default()
+        }
+    }
+}
+
+struct Provided {
+    value: Box<dyn Any>,
+    by_view: bool,
+}
+
+struct Slot {
+    component: Rc<dyn AnyComponent>,
+    /// `None` while `init` runs.
+    state: Option<Rc<dyn Any>>,
+    given: Given,
+    node: usize,
+    parent: Option<ComponentId>,
+    depth: usize,
+    text_style: TextStyle,
+    /// Each ends a subscription of the last view.
+    reads: Vec<Box<dyn FnOnce()>>,
+    provided: HashMap<TypeId, Provided>,
+    inboxes: Vec<Inbox>,
+    intervals: Vec<Interval>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        for end in std::mem::take(&mut self.reads) {
+            end();
+        }
+    }
+}
+
+pub(crate) struct Tree {
+    pub(crate) nodes: Vec<Option<Node>>,
+    free: Vec<usize>,
+    pub(crate) root: Option<usize>,
+    pub(crate) layout_dirty: bool,
+    pub(crate) paint_dirty: bool,
+    components: HashMap<ComponentId, Slot>,
+    next_component: ComponentId,
+    pub(crate) dirty: Rc<Dirty>,
+    pub(crate) requests: Rc<Requests>,
+    pub(crate) window: WindowInfo,
+    pub(crate) metrics: Metrics,
+    pub(crate) dialog_title_bar: (f32, Controls),
+    /// Where popovers may go, in the window. Without it, the window.
+    pub(crate) screen: Option<Rect>,
+    pub(crate) now: Duration,
+    /// Counts layouts, for what nodes remember of one.
+    pub(crate) layouts: u64,
+    pub(crate) focus: Option<usize>,
+    /// Whether the keyboard came last of the keyboard and the pointer, which decides whether a
+    /// focus moved by code shows.
+    pub(crate) keyboard_last: bool,
+    /// A popover that appeared, to move the focus into.
+    pub(crate) popover_opened: Option<usize>,
+    /// The anchor of a popover that went away, to give the focus back to.
+    pub(crate) focus_return: Option<NodeHandle>,
+    /// A collection and the index of its item to focus once layout has built it.
+    pub(crate) focus_item: Option<(usize, usize)>,
+    /// A node the scrollers around it move to show, such as one the focus moved to.
+    pub(crate) reveal: Option<usize>,
+    /// When the caret last moved, which its blinking starts from.
+    pub(crate) caret_since: Duration,
+}
+
+impl Tree {
+    pub(crate) fn new() -> Self {
+        Self {
+            nodes: Vec::new(),
+            free: Vec::new(),
+            root: None,
+            layout_dirty: true,
+            paint_dirty: true,
+            components: HashMap::new(),
+            next_component: 0,
+            dirty: Rc::default(),
+            requests: Rc::default(),
+            window: WindowInfo {
+                appearance: state(Default::default()),
+                safe_area: state(Default::default()),
+            },
+            metrics: Metrics::default(),
+            dialog_title_bar: Default::default(),
+            screen: None,
+            now: Duration::ZERO,
+            layouts: 0,
+            focus: None,
+            keyboard_last: false,
+            popover_opened: None,
+            focus_return: None,
+            focus_item: None,
+            reveal: None,
+            caret_since: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn node(&self, index: usize) -> &Node {
+        self.nodes[index].as_ref().expect("live node")
+    }
+
+    pub(crate) fn node_mut(&mut self, index: usize) -> &mut Node {
+        self.nodes[index].as_mut().expect("live node")
+    }
+
+    pub(crate) fn is_live(&self, index: usize) -> bool {
+        self.nodes.get(index).is_some_and(Option::is_some)
+    }
+
+    /// Shows `component` as the whole window.
+    pub(crate) fn show(&mut self, component: Rc<dyn AnyComponent>) {
+        let spec = Spec {
+            kind: Kind::Component(component),
+            common: Common::default(),
+            look: Look::default(),
+            interaction: Interaction::default(),
+        };
+        let root = self.reconcile_spec(spec, self.root, TextStyle::default(), None);
+        self.root = Some(root);
+        self.check_focus();
+    }
+
+    pub(crate) fn drain_inboxes(&mut self) {
+        for inbox in self.components.values_mut().flat_map(|s| &mut s.inboxes) {
+            (inbox.drain)();
+        }
+    }
+
+    /// Runs the intervals whose time has come.
+    pub(crate) fn run_intervals(&mut self) {
+        let now = self.now;
+        for interval in self.components.values_mut().flat_map(|s| &mut s.intervals) {
+            if now >= interval.next {
+                interval.next = now + interval.period;
+                (interval.run)();
+            }
+        }
+    }
+
+    /// Runs again the views of components whose read state changed, parents first, each at most
+    /// once.
+    pub(crate) fn rebuild_dirty(&mut self) {
+        if self.dirty.is_empty() {
+            return;
+        }
+        let mut ids = self.dirty.ids();
+        ids.sort_by_key(|id| self.components.get(id).map(|slot| slot.depth));
+        for id in ids {
+            if !self.components.contains_key(&id) {
+                self.dirty.remove(id);
+            } else if self.dirty.contains(id) {
+                self.rebuild(id);
+            }
+        }
+        self.check_focus();
+    }
+
+    pub(crate) fn find<T: Clone + 'static>(&self, id: ComponentId) -> Option<T> {
+        let mut current = Some(id);
+        while let Some(slot) = current.and_then(|id| self.components.get(&id)) {
+            if let Some(provided) = slot.provided.get(&TypeId::of::<T>()) {
+                return provided.value.downcast_ref::<T>().cloned();
+            }
+            current = slot.parent;
+        }
+        None
+    }
+
+    pub(crate) fn provide<T: 'static>(&mut self, id: ComponentId, value: T) {
+        if let Some(slot) = self.components.get_mut(&id) {
+            let provided = Provided {
+                value: Box::new(value),
+                by_view: slot.state.is_some(),
+            };
+            slot.provided.insert(TypeId::of::<T>(), provided);
+        }
+    }
+
+    pub(crate) fn add_read(&mut self, id: ComponentId, end: Box<dyn FnOnce()>) {
+        if let Some(slot) = self.components.get_mut(&id) {
+            slot.reads.push(end);
+        }
+    }
+
+    pub(crate) fn add_interval(
+        &mut self,
+        id: ComponentId,
+        period: Duration,
+        run: Box<dyn FnMut()>,
+    ) {
+        let next = self.now + period;
+        if let Some(slot) = self.components.get_mut(&id) {
+            slot.intervals.push(Interval { period, next, run });
+        }
+    }
+
+    pub(crate) fn add_inbox(
+        &mut self,
+        id: ComponentId,
+        drain: Box<dyn FnMut()>,
+        close: Box<dyn FnOnce()>,
+    ) {
+        if let Some(slot) = self.components.get_mut(&id) {
+            slot.inboxes.push(Inbox {
+                drain,
+                close: Some(close),
+            });
+        }
+    }
+
+    fn insert(&mut self, node: Node) -> usize {
+        match self.free.pop() {
+            Some(index) => {
+                self.nodes[index] = Some(node);
+                index
+            }
+            None => {
+                self.nodes.push(Some(node));
+                self.nodes.len() - 1
+            }
+        }
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) {
+        let node = self.nodes[index].take().expect("live node");
+        self.free.push(index);
+        self.layout_dirty = true;
+        if self.focus == Some(index) {
+            self.focus = None;
+        }
+        for handle in &node.tracked {
+            detach(handle, index);
+        }
+        match node.kind {
+            NodeKind::Component(id) => {
+                self.components.remove(&id);
+                self.dirty.remove(id);
+            }
+            NodeKind::Popover(popover) => {
+                if self.popover_opened == Some(index) {
+                    self.popover_opened = None;
+                }
+                if let Form::Popover {
+                    anchor: Anchor::Node(anchor),
+                    ..
+                } = popover.form
+                {
+                    self.focus_return = Some(anchor);
+                }
+            }
+            _ => {}
+        }
+        for child in node.children.into_iter().chain(node.attached) {
+            self.remove(child);
+        }
+    }
+
+    /// Has widgets made of others say what they are made of, down to a node.
+    fn expand(&mut self, mut element: Element, owner: ComponentId) -> Spec {
+        let mut common = Common::default();
+        loop {
+            common = common.over(std::mem::take(element.common_mut()));
+            let mut cx = ViewCx {
+                tree: self,
+                id: owner,
+            };
+            match element.build(&mut cx).0 {
+                BuiltKind::Element(inner) => element = inner,
+                BuiltKind::Node(mut spec) => {
+                    spec.common = common;
+                    return *spec;
+                }
+            }
+        }
+    }
+
+    /// Makes node `existing` what `element` says, or replaces it. Returns the node.
+    pub(crate) fn reconcile(
+        &mut self,
+        element: Element,
+        existing: Option<usize>,
+        inherited: TextStyle,
+        owner: ComponentId,
+    ) -> usize {
+        let spec = self.expand(element, owner);
+        self.reconcile_spec(spec, existing, inherited, Some(owner))
+    }
+
+    fn reconcile_spec(
+        &mut self,
+        spec: Spec,
+        existing: Option<usize>,
+        inherited: TextStyle,
+        owner: Option<ComponentId>,
+    ) -> usize {
+        let Spec {
+            kind,
+            common,
+            look,
+            interaction,
+        } = spec;
+        if let Kind::Component(component) = kind {
+            return self.reconcile_component(component, common, existing, inherited, owner);
+        }
+        let owner = owner.expect("only the root component has no owner");
+        let text_style = look.text_style.unwrap_or(inherited);
+        let (kind, child_elements) = match kind {
+            Kind::Empty => (NodeKind::Empty, Vec::new()),
+            Kind::Flex {
+                direction,
+                title_bar,
+                children,
+            } => (
+                NodeKind::Flex {
+                    direction,
+                    title_bar,
+                },
+                children,
+            ),
+            Kind::Text {
+                text,
+                max_lines,
+                trim,
+            } => {
+                let node = TextNode {
+                    text,
+                    max_lines,
+                    trim,
+                    paragraphs: Vec::new(),
+                    shown: None,
+                };
+                (NodeKind::Text(node), Vec::new())
+            }
+            Kind::Canvas(draw) => (NodeKind::Canvas(draw), Vec::new()),
+            Kind::Arranged { arrange, children } => (NodeKind::Arranged(arrange), children),
+            Kind::Popover(spec) => {
+                let node = PopoverNode {
+                    form: spec.form,
+                    on_dismiss: spec.on_dismiss,
+                    moved: Point::default(),
+                };
+                (NodeKind::Popover(node), vec![spec.content])
+            }
+            Kind::Scroll { direction, content } => (NodeKind::Scroll { direction }, vec![content]),
+            Kind::Collection(spec) => {
+                let node = CollectionNode::new(spec, owner);
+                (NodeKind::Collection(Box::new(node)), Vec::new())
+            }
+            Kind::TextInput(spec) => (NodeKind::TextInput(Box::new(Field::new(spec))), Vec::new()),
+            Kind::Component(_) => unreachable!("handled above"),
+        };
+
+        let kept = existing.filter(|&index| {
+            let node = self.node(index);
+            node.key == common.key && same_kind(&node.kind, &kind)
+        });
+        let is_collection = matches!(kind, NodeKind::Collection(_));
+        let index = match kept {
+            Some(index) => {
+                let node = self.node_mut(index);
+                let restyled = std::mem::replace(&mut node.text_style, text_style) != text_style;
+                let relayout = update_kind(&mut node.kind, kind, restyled);
+                self.layout_dirty |= relayout || restyled;
+                // A canvas may draw anything new, and laying out paints.
+                self.paint_dirty |= matches!(self.node(index).kind, NodeKind::Canvas(_));
+                index
+            }
+            None => {
+                if let Some(old) = existing {
+                    self.remove(old);
+                }
+                let is_popover = matches!(kind, NodeKind::Popover(_));
+                let index = self.insert(Node::new(kind, common.key, text_style));
+                self.layout_dirty = true;
+                if is_popover {
+                    self.popover_opened = Some(index);
+                }
+                index
+            }
+        };
+        let attached = self.dress(index, common, look, interaction);
+        self.reconcile_attached(index, attached, text_style, owner);
+        if !is_collection {
+            self.reconcile_children(index, child_elements, text_style, owner);
+        }
+        index
+    }
+
+    /// Gives node `index` what a view set. Returns what the view attached to it.
+    fn dress(
+        &mut self,
+        index: usize,
+        common: Common,
+        look: Look,
+        mut on: Interaction,
+    ) -> Vec<Element> {
+        let node = self.node_mut(index);
+        let context = match node.kind {
+            NodeKind::Popover(_) => Some("Popover"),
+            NodeKind::Collection(_) => Some("Collection"),
+            NodeKind::TextInput(_) => Some("TextInput"),
+            _ => None,
+        };
+        if let Some(context) = context {
+            on.key_context = Some(context.into());
+        }
+        if let NodeKind::TextInput(_) = node.kind {
+            on.focusable = Focusable::TabAndClick;
+        }
+        let mut condition = node.condition;
+        for from_view in FROM_VIEW {
+            condition = condition.with(from_view, on.condition.contains(from_view));
+        }
+        if on.condition.contains(Condition::DISABLED) {
+            condition = condition.with(Condition::HOVERED | Condition::PRESSED, false);
+        }
+        let relayout = node.layout != common.layout;
+        let repaint = node.look != look
+            || node.condition != condition
+            || node.on.state_source != on.state_source
+            || node.on.inherit != on.inherit;
+        node.layout = common.layout;
+        node.look = look;
+        node.condition = condition;
+        node.on = on;
+        node.role = common.role;
+        node.label = common.label;
+        node.value = common.value;
+        self.layout_dirty |= relayout;
+        self.paint_dirty |= repaint;
+        self.track(index, common.tracked);
+        common.attached
+    }
+
+    fn reconcile_attached(
+        &mut self,
+        index: usize,
+        elements: Vec<Element>,
+        text_style: TextStyle,
+        owner: ComponentId,
+    ) {
+        let mut previous = std::mem::take(&mut self.node_mut(index).attached).into_iter();
+        let mut attached = Vec::with_capacity(elements.len());
+        for element in elements {
+            let node = self.reconcile(element, previous.next(), text_style, owner);
+            self.node_mut(node).parent = Some(index);
+            attached.push(node);
+        }
+        for old in previous {
+            self.remove(old);
+        }
+        self.node_mut(index).attached = attached;
+    }
+
+    /// Matches children by key, or by position among those without.
+    fn reconcile_children(
+        &mut self,
+        index: usize,
+        elements: Vec<Element>,
+        text_style: TextStyle,
+        owner: ComponentId,
+    ) {
+        let previous = std::mem::take(&mut self.node_mut(index).children);
+        let mut left: Vec<Option<usize>> = previous.iter().copied().map(Some).collect();
+        let mut children = Vec::with_capacity(elements.len());
+        for (position, element) in elements.into_iter().enumerate() {
+            let spec = self.expand(element, owner);
+            let matches = |slot: &&mut Option<usize>| {
+                slot.is_some_and(|child| self.node(child).key == spec.common.key)
+            };
+            let matched = match spec.common.key {
+                Some(_) => left.iter_mut().find(matches),
+                None => left.get_mut(position).filter(matches),
+            };
+            let matched = matched.and_then(Option::take);
+            let child = self.reconcile_spec(spec, matched, text_style, Some(owner));
+            self.node_mut(child).parent = Some(index);
+            children.push(child);
+        }
+        for old in left.into_iter().flatten() {
+            self.remove(old);
+        }
+        self.layout_dirty |= children != previous;
+        self.node_mut(index).children = children;
+    }
+
+    fn reconcile_component(
+        &mut self,
+        component: Rc<dyn AnyComponent>,
+        mut common: Common,
+        existing: Option<usize>,
+        inherited: TextStyle,
+        owner: Option<ComponentId>,
+    ) -> usize {
+        let attached = std::mem::take(&mut common.attached);
+        let given = Given {
+            layout: common.layout,
+            role: common.role,
+            label: common.label,
+            value: common.value,
+            tracked: common.tracked,
+        };
+        let kept = existing.and_then(|index| {
+            let node = self.node(index);
+            let NodeKind::Component(id) = node.kind else {
+                return None;
+            };
+            let same_type =
+                self.components[&id].component.component_type() == component.component_type();
+            (node.key == common.key && same_type).then_some((index, id))
+        });
+        let index = match kept {
+            Some((index, id)) => {
+                let dirty = self.dirty.contains(id);
+                let slot = self.components.get_mut(&id).expect("live component");
+                let rebuild = dirty
+                    || slot.text_style != inherited
+                    || slot.given.layout != given.layout
+                    || slot.given.role != given.role
+                    || slot.given.label != given.label
+                    || slot.given.value != given.value
+                    || slot.given.tracked != given.tracked
+                    || !component.same(&*slot.component);
+                slot.component = component;
+                slot.given = given;
+                slot.text_style = inherited;
+                if rebuild {
+                    self.rebuild(id);
+                }
+                index
+            }
+            None => {
+                if let Some(old) = existing {
+                    self.remove(old);
+                }
+                self.layout_dirty = true;
+                let id = self.next_component;
+                self.next_component += 1;
+                let node = Node::new(NodeKind::Component(id), common.key, inherited);
+                let index = self.insert(node);
+                let slot = Slot {
+                    component: Rc::clone(&component),
+                    state: None,
+                    given,
+                    node: index,
+                    parent: owner,
+                    depth: owner.map_or(0, |owner| self.components[&owner].depth + 1),
+                    text_style: inherited,
+                    reads: Vec::new(),
+                    provided: HashMap::new(),
+                    inboxes: Vec::new(),
+                    intervals: Vec::new(),
+                };
+                self.components.insert(id, slot);
+                let state = component.init(&mut InitCx { tree: self, id });
+                if let Some(slot) = self.components.get_mut(&id) {
+                    slot.state = Some(state);
+                }
+                self.rebuild(id);
+                index
+            }
+        };
+        if let Some(owner) = owner {
+            self.reconcile_attached(index, attached, inherited, owner);
+        }
+        index
+    }
+
+    /// Runs the component's view and matches it against what its last view left.
+    fn rebuild(&mut self, id: ComponentId) {
+        let slot = self.components.get_mut(&id).expect("live component");
+        for end in std::mem::take(&mut slot.reads) {
+            end();
+        }
+        slot.provided.retain(|_, provided| !provided.by_view);
+        let component = Rc::clone(&slot.component);
+        let state = slot.state.clone().expect("component made");
+        let (node, text_style, given) = (slot.node, slot.text_style, slot.given.common());
+        self.dirty.remove(id);
+        let element = component.view(&*state, &mut ViewCx { tree: self, id });
+
+        let mut spec = self.expand(element, id);
+        spec.common = given.over(spec.common);
+        let existing = self.node(node).children.first().copied();
+        let child = self.reconcile_spec(spec, existing, text_style, Some(id));
+        self.node_mut(child).parent = Some(node);
+        self.layout_dirty |= Some(child) != existing;
+        self.node_mut(node).children = vec![child];
+        // A component around this one lays out as what this one lays out as.
+        let layout = self.node(child).layout.clone();
+        let mut around = Some(node);
+        while let Some(index) = around
+            && let NodeKind::Component(_) = self.node(index).kind
+        {
+            let node = self.node_mut(index);
+            node.layout = layout.clone();
+            around = node.parent;
+        }
+    }
+
+    pub(crate) fn subscriber(&self, id: ComponentId) -> Subscriber {
+        Subscriber {
+            dirty: Rc::downgrade(&self.dirty),
+            id,
+        }
+    }
+
+    /// Whether node `index` takes no part in its parent's flow.
+    pub(crate) fn out_of_flow(&self, index: usize) -> bool {
+        let node = self.node(index);
+        match node.kind {
+            NodeKind::Empty | NodeKind::Popover(_) => true,
+            NodeKind::Component(_) => node.children.first().is_none_or(|&c| self.out_of_flow(c)),
+            _ => node.layout.absolute.is_some(),
+        }
+    }
+
+    /// What the pointer at `point` reaches into: the popover there, else the topmost dialog,
+    /// else the root.
+    pub(crate) fn pointer_root(&self, point: Point) -> Option<usize> {
+        let popover = self
+            .active_popovers()
+            .into_iter()
+            .rfind(|&p| self.node(p).frame.contains(point));
+        popover.or_else(|| self.modal()).or(self.root)
+    }
+
+    /// The nodes at `point`, each inside the one before, the topmost where siblings overlap. A
+    /// child in front that takes no input does not hide the one behind it that does.
+    pub(crate) fn path_at(&self, point: Point) -> Vec<usize> {
+        fn visit(tree: &Tree, index: usize, point: Point, path: &mut Vec<usize>) -> bool {
+            let node = tree.node(index);
+            if let NodeKind::Empty = node.kind {
+                return false;
+            }
+            if !node.frame.contains(point) {
+                return false;
+            }
+            path.push(index);
+            let mut taken = node.takes_pointer() || node.on.window_drag || node.scrolls();
+            if node.clips_out(point) {
+                return taken;
+            }
+            let depth = path.len();
+            let mut fallback = None;
+            for &child in node.children.iter().rev() {
+                if tree.is_popover(child) {
+                    continue;
+                }
+                if visit(tree, child, point, path) {
+                    taken = true;
+                    fallback = None;
+                    break;
+                }
+                if path.len() > depth {
+                    let passed = path.split_off(depth);
+                    fallback.get_or_insert(passed);
+                }
+            }
+            path.extend(fallback.into_iter().flatten());
+            taken
+        }
+        let mut path = Vec::new();
+        if let Some(root) = self.pointer_root(point) {
+            visit(self, root, point, &mut path);
+        }
+        path
+    }
+
+    /// The innermost node at `point` that takes clicks or changes with the pointer.
+    pub(crate) fn hit(&self, point: Point) -> Option<usize> {
+        let path = self.path_at(point);
+        path.into_iter().rfind(|&i| self.node(i).takes_pointer())
+    }
+
+    pub(crate) fn secondary_at(&self, point: Point) -> Option<usize> {
+        self.path_at(point).into_iter().rfind(|&i| {
+            let node = self.node(i);
+            node.on.on_secondary_click.is_some() && !node.is_disabled()
+        })
+    }
+
+    /// Whether a press at `point` moves the window it is in.
+    pub(crate) fn drags_window(&self, point: Point) -> bool {
+        let path = self.path_at(point);
+        path.into_iter()
+            .rfind(|&i| self.node(i).takes_pointer() || self.node(i).on.window_drag)
+            .is_some_and(|i| !self.node(i).takes_pointer())
+    }
+
+    pub(crate) fn set_condition(&mut self, index: usize, condition: Condition, on: bool) {
+        let Some(node) = self.nodes.get_mut(index).and_then(Option::as_mut) else {
+            return;
+        };
+        if on && node.is_disabled() {
+            return;
+        }
+        let new = node.condition.with(condition, on);
+        if new != node.condition {
+            node.condition = new;
+            self.paint_dirty = true;
+        }
+    }
+
+    /// Asks every [`on_close_request`](crate::InteractExt::on_close_request) whether the window
+    /// may close; any can refuse.
+    pub(crate) fn may_close(&mut self, request: CloseRequest) -> bool {
+        let handlers: Vec<CloseHandler> = self
+            .nodes
+            .iter()
+            .flatten()
+            .filter_map(|node| node.on.on_close_request.clone())
+            .collect();
+        let mut cx = EventCx::default();
+        let mut allowed = true;
+        for handler in handlers {
+            allowed &= handler(request, &mut cx);
+        }
+        self.apply_focus_request(true);
+        allowed || cx.close
+    }
+}
+
+fn same_kind(a: &NodeKind, b: &NodeKind) -> bool {
+    match (a, b) {
+        (NodeKind::Scroll { direction: a }, NodeKind::Scroll { direction: b }) => a == b,
+        (NodeKind::Popover(a), NodeKind::Popover(b)) => {
+            std::mem::discriminant(&a.form) == std::mem::discriminant(&b.form)
+        }
+        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
+/// Makes `old` what `new` says, keeping what the user did to it. Returns whether layout changes.
+fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
+    match (old, new) {
+        (NodeKind::Text(old), NodeKind::Text(new)) => {
+            let same = old.text == new.text
+                && old.max_lines == new.max_lines
+                && old.trim == new.trim
+                && !restyled;
+            if !same {
+                *old = new;
+            }
+            !same
+        }
+        (NodeKind::Popover(old), NodeKind::Popover(new)) => {
+            let changed = old.form != new.form;
+            let moved = old.moved;
+            *old = PopoverNode { moved, ..new };
+            changed
+        }
+        (NodeKind::Collection(old), NodeKind::Collection(mut new)) => {
+            new.built = std::mem::take(&mut old.built);
+            new.cursor = old.cursor;
+            *old = new;
+            true
+        }
+        (NodeKind::TextInput(old), NodeKind::TextInput(new)) => old.update(*new, restyled),
+        (old @ NodeKind::Flex { .. }, new) => {
+            let same = matches!(
+                (&*old, &new),
+                (
+                    NodeKind::Flex { direction: a, title_bar: b },
+                    NodeKind::Flex { direction: c, title_bar: d },
+                ) if a == c && b == d
+            );
+            *old = new;
+            !same
+        }
+        (old @ NodeKind::Arranged(_), new) => {
+            *old = new;
+            true
+        }
+        (old, new) => {
+            *old = new;
+            false
+        }
+    }
+}

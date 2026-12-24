@@ -1,0 +1,315 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! What elements do when used: presses, keys, the focus, text fields and time.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use lorius_ui::automation::{TestApp, open, open_window};
+use lorius_ui::*;
+
+struct Counter {
+    step: i32,
+}
+
+impl Component for Counter {
+    type State = State<i32>;
+
+    fn init(&self, _: &mut InitCx) -> State<i32> {
+        state(0)
+    }
+
+    fn view(&self, count: &State<i32>, cx: &mut ViewCx) -> Element {
+        let (value, count, step) = (cx.read(count), count.clone(), self.step);
+        row([
+            text(value.to_string()).grow(1.0),
+            button("Add", move |_| count.update(|n| *n += step)),
+        ])
+        .gap(8.0)
+        .padding(16.0)
+        .safe_area()
+    }
+}
+
+fn button(name: &str, press: impl Fn(&mut EventCx) + 'static) -> Element {
+    row([text(name)]).padding(4.0).on_press(press)
+}
+
+/// Shows what `view` returns, with a state of its own.
+struct Shown<T, F> {
+    initial: T,
+    view: F,
+}
+
+impl<T, F> Component for Shown<T, F>
+where
+    T: Clone + PartialEq + 'static,
+    F: Fn(&State<T>, &[NodeHandle; 2], &mut ViewCx) -> Element + 'static,
+{
+    type State = (State<T>, [NodeHandle; 2]);
+
+    fn init(&self, cx: &mut InitCx) -> Self::State {
+        let handles = [cx.node_handle(), cx.node_handle()];
+        (state(self.initial.clone()), handles)
+    }
+
+    fn view(&self, (state, handles): &Self::State, cx: &mut ViewCx) -> Element {
+        (self.view)(state, handles, cx)
+    }
+}
+
+fn show<T: Clone + PartialEq + 'static>(
+    initial: T,
+    view: impl Fn(&State<T>, &[NodeHandle; 2], &mut ViewCx) -> Element + 'static,
+) -> TestApp {
+    open(Shown { initial, view }, 300.0, 200.0)
+}
+
+#[test]
+fn pressing_changes_what_shows() {
+    let mut app = open(Counter { step: 2 }, 480.0, 320.0);
+    assert_eq!(
+        app.outline(),
+        "window \"Test\" 480x320\n  text \"0\"\n  button \"Add\" focusable\n"
+    );
+    app.find("button 'Add'").click();
+    assert_eq!(app.find("text").name(), "2");
+    app.key("tab");
+    assert!(app.find("button").is("focused"));
+    app.key("space");
+    app.key("enter");
+    assert_eq!(app.find("text").name(), "6");
+}
+
+#[test]
+fn targets_must_mean_one_that_can_be_pressed() {
+    let mut app = show((), |_, _, _| {
+        column([
+            button("A", |_| {}),
+            button("B", |_| {}),
+            row([text("Off")]).on_press(|_| {}).disabled(true),
+            row([])
+                .label("cover")
+                .background(gray())
+                .absolute(Edges {
+                    left: Some(0.0),
+                    top: Some(0.0),
+                    right: Some(0.0),
+                    ..Edges::default()
+                })
+                .height(20.0)
+                .on_click(|_, _| {}),
+        ])
+    });
+    let mut why = |target: &str| {
+        let click = automation::Operation::Click {
+            target: target.into(),
+            secondary: false,
+            count: 1,
+        };
+        app.try_run(&click).unwrap_err()
+    };
+    assert!(why("button").starts_with("3 elements are button"));
+    assert!(why("slider").starts_with("nothing is slider\nwindow \"Test\""));
+    assert!(why("button 'Off'").ends_with("is disabled"));
+    assert!(why("button 'A'").ends_with("is covered by cover"));
+}
+
+fn gray() -> lorius_gfx::Color {
+    lorius_gfx::Color::rgb(0x808080)
+}
+
+#[test]
+fn tab_goes_around_and_skips_what_is_disabled() {
+    let mut app = show((), |_, _, _| {
+        column([
+            button("A", |_| {}),
+            row([text("Off")]).on_press(|_| {}).disabled(true),
+            button("B", |_| {}),
+        ])
+    });
+    for name in ["A", "B", "A"] {
+        app.key("tab");
+        assert_eq!(app.find("focused").name(), name);
+    }
+    app.key("shift-tab");
+    assert_eq!(app.find("focused").name(), "B");
+    app.key("escape");
+    assert_eq!(app.count("focused"), 0);
+}
+
+actions![Save];
+
+#[test]
+fn actions_go_to_the_innermost_that_handles_them() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let given = Rc::clone(&log);
+    let component = Shown {
+        initial: (),
+        view: move |_: &State<()>, _: &[NodeHandle; 2], _: &mut ViewCx| {
+            let (outer, inner) = (Rc::clone(&given), Rc::clone(&given));
+            let inside: Element = row([text("In")])
+                .on_press(|_| {})
+                .on_action(move |_: &Save, _| inner.borrow_mut().push("inner"));
+            let element: Element =
+                column([inside]).on_action(move |_: &Save, _| outer.borrow_mut().push("outer"));
+            element
+        },
+    };
+    let mut app = TestApp::start(move |app| {
+        app.set_keymap(keymap().bind("mod-s", Save, ""));
+        app.open(window("Test"), component);
+    });
+    app.key("mod-s");
+    app.key("tab");
+    app.key("mod-s");
+    assert_eq!(*log.borrow(), ["outer", "inner"]);
+}
+
+fn field_app() -> TestApp {
+    show(String::new(), |value, _, cx| {
+        let (typed, submitted) = (value.clone(), value.clone());
+        column([
+            text_input(cx.read(value))
+                .placeholder("Name")
+                .on_change(move |text, _| typed.set(text.into()))
+                .on_submit(move |_| submitted.set("sent".into())),
+            text("").label("told").value(&cx.read(value)),
+        ])
+    })
+}
+
+#[test]
+fn fields_take_typing_and_editing_keys() {
+    let mut app = field_app();
+    app.find("text-input 'Name'").click();
+    app.type_text("Hello 日本");
+    assert_eq!(app.find("text-input").value().unwrap(), "Hello 日本");
+    app.key("backspace");
+    app.key("alt-left");
+    app.key("alt-backspace");
+    assert_eq!(app.find("text-input").value().unwrap(), "日");
+    app.key("mod-z");
+    assert_eq!(app.find("text-input").value().unwrap(), "Hello 日");
+    app.key("mod-a");
+    app.key("mod-x");
+    assert_eq!(app.clipboard().unwrap(), "Hello 日");
+    assert_eq!(app.find("text-input").value().unwrap(), "");
+    app.set_clipboard("two\nlines");
+    app.key("mod-v");
+    assert_eq!(app.find("text-input").value().unwrap(), "two lines");
+    app.key("enter");
+    assert_eq!(app.find("text-input").value().unwrap(), "sent");
+}
+
+#[test]
+fn composing_is_not_told_until_it_ends() {
+    let mut app = field_app();
+    app.find("text-input").click();
+    app.compose("にほん");
+    assert_eq!(app.find("text-input").value().unwrap(), "にほん");
+    assert_eq!(app.find("'told'").value().unwrap(), "");
+    app.type_text("日本");
+    assert_eq!(app.find("text-input").value().unwrap(), "日本");
+    assert_eq!(app.find("'told'").value().unwrap(), "日本");
+    app.compose("ご");
+    app.key("tab");
+    assert_eq!(app.find("text-input").value().unwrap(), "日本ご");
+}
+
+#[test]
+fn drags_follow_the_pointer() {
+    let mut app = show(0.0f32, |value, _, cx| {
+        let slid = value.clone();
+        column([row([])
+            .role("slider")
+            .value(&format!("{:.2}", cx.read(value)))
+            .size(200.0, 20.0)
+            .on_drag(move |drag, _| slid.set(drag.position.x / drag.size.width))])
+    });
+    app.find("slider").drag(50.0, 0.0);
+    assert_eq!(app.find("slider").value().unwrap(), "0.75");
+}
+
+struct Clock;
+
+impl Component for Clock {
+    type State = State<u32>;
+
+    fn init(&self, cx: &mut InitCx) -> State<u32> {
+        let ticks = state(0);
+        let (ticking, received) = (ticks.clone(), ticks.clone());
+        cx.interval(Duration::from_millis(100), move || {
+            ticking.update(|n| *n += 1);
+        });
+        let sender = cx.inbox(move |n| received.set(n));
+        std::thread::spawn(move || sender.send(100)).join().unwrap();
+        ticks
+    }
+
+    fn view(&self, ticks: &State<u32>, cx: &mut ViewCx) -> Element {
+        text(cx.read(ticks).to_string())
+    }
+}
+
+#[test]
+fn intervals_and_inboxes_run_before_frames() {
+    let mut app = open(Clock, 100.0, 100.0);
+    assert_eq!(app.find("text").name(), "100");
+    app.advance(Duration::from_millis(550));
+    assert_eq!(app.find("text").name(), "105");
+}
+
+#[test]
+fn title_bars_keep_clear_of_the_systems_buttons() {
+    struct Titled;
+    impl Component for Titled {
+        type State = ();
+        fn init(&self, _: &mut InitCx) {}
+        fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+            column([
+                title_bar([text("Title")]).label("bar").padding_xy(8.0, 0.0),
+                row([]).label("body").grow(1.0).safe_area(),
+            ])
+        }
+    }
+    let options = window("Titled").size(300.0, 200.0).content_title_bar(40.0);
+    let mut app = open_window(options, Titled);
+    assert_eq!(app.find("'body'").frame().y, 40.0);
+    assert!(app.find("'Title'").frame().x > 60.0);
+}
+
+#[test]
+fn windows_open_close_and_may_refuse() {
+    let mut app = show(false, |unsaved, _, _| {
+        let refusing = unsaved.clone();
+        column([
+            button("Open", |cx| {
+                cx.open(window("Second"), Counter { step: 1 });
+            }),
+            button("Close", |cx| cx.close_window()),
+        ])
+        .on_close_request(move |_, _| !refusing.get())
+    });
+    app.find("button 'Open'").click();
+    assert_eq!(app.windows(), 2);
+    app.find("window 'Second' > button").click();
+    assert_eq!(app.find("window 'Second' > text").name(), "1");
+    app.find("button 'Close'").click();
+    assert_eq!(app.windows(), 1);
+}
+
+#[test]
+fn the_appearance_reaches_views() {
+    let mut app = show((), |_, _, cx| {
+        let appearance = cx.window().appearance;
+        text(format!("{:?}", cx.read(&appearance)))
+    });
+    assert_eq!(app.find("text").name(), "Light");
+    app.set_appearance(Appearance::Dark);
+    assert_eq!(app.find("text").name(), "Dark");
+}

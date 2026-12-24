@@ -1,0 +1,204 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! A system without a screen, for tests: windows are only sizes, and time passes when told.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use lorius_gfx::{Device, Rect, Result, Size};
+
+use super::{
+    Appearance, Controls, Event, Frame, KeyEvent, Metrics, Panel, Platform, TextEvent, TextState,
+    Waker, WindowEvent, WindowId, WindowOptions,
+};
+use crate::core::geometry::{Insets, SafeArea};
+
+const SCREEN: Size = Size {
+    width: 1600.0,
+    height: 1000.0,
+};
+
+struct Opened {
+    /// Of a panel, in its parent; of a window, at the origin.
+    frame: Rect,
+    metrics: Option<Metrics>,
+}
+
+#[derive(Default)]
+pub(crate) struct Headless {
+    now: Cell<Duration>,
+    windows: RefCell<BTreeMap<WindowId, Opened>>,
+    next: Cell<u64>,
+    events: RefCell<VecDeque<Event>>,
+    clipboard: RefCell<Option<String>>,
+}
+
+impl Headless {
+    /// Hands events that wait to `handle`, with those it brings about in turn.
+    pub(crate) fn deliver(&self, mut handle: impl FnMut(&dyn Platform, Event)) {
+        while let Some(event) = self.next_event() {
+            handle(self, event);
+        }
+    }
+
+    fn next_event(&self) -> Option<Event> {
+        self.events.borrow_mut().pop_front()
+    }
+
+    pub(crate) fn send(&self, event: Event) {
+        self.events.borrow_mut().push_back(event);
+    }
+
+    /// Lets `by` pass, then has every window draw.
+    pub(crate) fn advance(&self, by: Duration) {
+        self.now.set(self.now.get() + by);
+        for (&window, opened) in self.windows.borrow().iter() {
+            if opened.metrics.is_some() {
+                self.send(Event::Window {
+                    window,
+                    event: WindowEvent::Frame,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn change(&self, window: WindowId, change: impl FnOnce(&mut Metrics)) {
+        let mut windows = self.windows.borrow_mut();
+        let opened = windows.get_mut(&window);
+        if let Some(metrics) = opened.and_then(|opened| opened.metrics.as_mut()) {
+            change(metrics);
+            self.send(Event::Window {
+                window,
+                event: WindowEvent::Changed(*metrics),
+            });
+        }
+    }
+
+    fn add(&self, frame: Rect, metrics: Option<Metrics>) -> WindowId {
+        let id = WindowId(self.next.get());
+        self.next.set(id.0 + 1);
+        self.windows
+            .borrow_mut()
+            .insert(id, Opened { frame, metrics });
+        id
+    }
+}
+
+impl Platform for Headless {
+    fn now(&self) -> Duration {
+        self.now.get()
+    }
+
+    fn waker(&self) -> Waker {
+        Arc::new(|| {})
+    }
+
+    fn open_window(&self, options: &WindowOptions) -> WindowId {
+        let Size { width, height } = options.size;
+        let hidden = Insets {
+            top: options.title_bar.unwrap_or(0.0),
+            ..Insets::ZERO
+        };
+        let metrics = Metrics {
+            size: options.size,
+            scale: 2.0,
+            safe_area: SafeArea {
+                hidden,
+                margin: Insets::ZERO,
+            },
+            controls: Controls {
+                leading: if options.title_bar.is_some() {
+                    72.0
+                } else {
+                    0.0
+                },
+                trailing: 0.0,
+            },
+            appearance: Appearance::Light,
+        };
+        let id = self.add(Rect::new(0.0, 0.0, width, height), Some(metrics));
+        self.change(id, |_| {});
+        id
+    }
+
+    fn open_panel(&self, _: WindowId, frame: Rect, _: Panel) -> WindowId {
+        self.add(frame, None)
+    }
+
+    fn panel_frame(&self, _: WindowId, panel: WindowId) -> Option<Rect> {
+        self.windows.borrow().get(&panel).map(|panel| panel.frame)
+    }
+
+    fn set_panel_frame(&self, _: WindowId, panel: WindowId, frame: Rect) {
+        if let Some(panel) = self.windows.borrow_mut().get_mut(&panel) {
+            panel.frame = frame;
+        }
+    }
+
+    fn dialog_title_bar(&self) -> (f32, Controls) {
+        let controls = Controls {
+            leading: 28.0,
+            trailing: 0.0,
+        };
+        (28.0, controls)
+    }
+
+    fn screen_area(&self, window: WindowId) -> Option<Rect> {
+        let windows = self.windows.borrow();
+        let Size { width, height } = windows.get(&window)?.metrics?.size;
+        Some(Rect::new(
+            (width - SCREEN.width) / 2.0,
+            (height - SCREEN.height) / 2.0,
+            SCREEN.width,
+            SCREEN.height,
+        ))
+    }
+
+    fn has_screen(&self) -> bool {
+        false
+    }
+
+    fn draw(&self, _: WindowId, _: &Device, _: Frame) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn interpret_key(&self, window: WindowId, key: &KeyEvent) {
+        if let Some(text) = TextEvent::of(key) {
+            self.send(Event::Window {
+                window,
+                event: WindowEvent::Text(text),
+            });
+        }
+    }
+
+    fn set_text_state(&self, _: WindowId, _: Option<TextState>) {}
+
+    fn is_key(&self, _: WindowId) -> bool {
+        true
+    }
+
+    fn close_window(&self, window: WindowId) {
+        self.windows.borrow_mut().remove(&window);
+    }
+
+    fn activate_window(&self, _: WindowId) {}
+
+    fn drag_window(&self, _: WindowId) {}
+
+    fn title_bar_double_click(&self, _: WindowId) {}
+
+    fn read_clipboard(&self) -> Option<String> {
+        self.clipboard.borrow().clone()
+    }
+
+    fn write_clipboard(&self, text: &str) {
+        *self.clipboard.borrow_mut() = Some(text.into());
+    }
+
+    fn quit(&self) {}
+}

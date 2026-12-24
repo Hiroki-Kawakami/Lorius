@@ -1,0 +1,375 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Layout, state and the safe area, with text of a fixed width.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use lorius_gfx::{Rect, Size};
+
+use crate::core::tree::Tree;
+use crate::text::FixedShaper;
+use crate::*;
+
+/// Shows what `view` returns, reading `state`.
+struct Shown<F> {
+    state: State<i32>,
+    view: F,
+}
+
+impl<F: Fn(i32, &mut ViewCx) -> Element + 'static> Component for Shown<F> {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let value = cx.read(&self.state);
+        (self.view)(value, cx)
+    }
+}
+
+struct Test {
+    tree: Tree,
+    state: State<i32>,
+}
+
+impl Test {
+    fn new(width: f32, height: f32, view: impl Fn(i32, &mut ViewCx) -> Element + 'static) -> Self {
+        let state = state(0);
+        let mut tree = Tree::new();
+        tree.metrics.size = Size { width, height };
+        tree.show(Rc::new(Shown {
+            state: state.clone(),
+            view,
+        }));
+        let mut test = Self { tree, state };
+        test.settle();
+        test
+    }
+
+    fn settle(&mut self) {
+        self.tree.rebuild_dirty();
+        self.tree.lay_out(&mut FixedShaper);
+    }
+
+    fn set(&mut self, value: i32) {
+        self.state.set(value);
+        self.settle();
+    }
+
+    fn cover(&mut self, area: SafeArea) {
+        self.tree.metrics.safe_area = area;
+        self.settle();
+    }
+
+    /// Of the element labeled `label`.
+    fn frame(&self, label: &str) -> Rect {
+        self.node(label).frame
+    }
+
+    fn node(&self, label: &str) -> &crate::core::tree::Node {
+        let mut nodes = self.tree.nodes.iter().flatten();
+        let found = nodes.find(|node| node.label.as_deref() == Some(label));
+        found.unwrap_or_else(|| panic!("no {label}"))
+    }
+}
+
+/// Text 5 points a character wide and 12 high.
+fn words(text: &str) -> Box<Text> {
+    crate::text(text).label(text).text_style(TextStyle {
+        size: 10.0,
+        line_height: 12.0,
+        ..TextStyle::default()
+    })
+}
+
+fn boxed(label: &str, width: f32, height: f32) -> Box<Flex> {
+    row([]).label(label).size(width, height)
+}
+
+#[test]
+fn room_left_goes_to_those_that_grow() {
+    let test = Test::new(100.0, 20.0, |_, _| {
+        row([
+            boxed("a", 10.0, 10.0),
+            row([]).label("b").grow(1.0),
+            row([]).label("c").grow(3.0),
+        ])
+        .gap(5.0)
+        .padding(5.0)
+    });
+    assert_eq!(test.frame("a"), Rect::new(5.0, 5.0, 10.0, 10.0));
+    assert_eq!(test.frame("b"), Rect::new(20.0, 5.0, 17.5, 10.0));
+    assert_eq!(test.frame("c"), Rect::new(42.5, 5.0, 52.5, 10.0));
+}
+
+#[test]
+fn children_align_and_justify() {
+    let test = Test::new(100.0, 40.0, |_, _| {
+        row([
+            boxed("a", 10.0, 10.0),
+            boxed("b", 10.0, 20.0).align_self(Align::End),
+        ])
+        .align(Align::Center)
+        .justify(Justify::SpaceBetween)
+    });
+    assert_eq!(test.frame("a"), Rect::new(0.0, 15.0, 10.0, 10.0));
+    assert_eq!(test.frame("b"), Rect::new(90.0, 20.0, 10.0, 20.0));
+}
+
+#[test]
+fn text_wraps_where_it_lacks_room_and_pushes_what_follows() {
+    let test = Test::new(45.0, 100.0, |_, _| {
+        column([words("one two three"), words("four")])
+    });
+    assert_eq!(test.frame("one two three").height, 24.0);
+    assert_eq!(test.frame("four").y, 24.0);
+    let test = Test::new(60.0, 100.0, |_, _| {
+        row([words("one two three"), boxed("end", 20.0, 10.0)]).align(Align::Start)
+    });
+    assert_eq!(test.frame("one two three"), Rect::new(0.0, 0.0, 40.0, 24.0));
+    assert_eq!(test.frame("end").x, 40.0);
+}
+
+#[test]
+fn absolute_children_and_ratios() {
+    let test = Test::new(100.0, 60.0, |_, _| {
+        column([
+            row([]).label("wide").aspect_ratio(2.0),
+            boxed("corner", 10.0, 10.0).absolute(Edges {
+                right: Some(2.0),
+                bottom: Some(3.0),
+                ..Edges::default()
+            }),
+        ])
+        .align(Align::Center)
+    });
+    assert_eq!(test.frame("corner"), Rect::new(88.0, 47.0, 10.0, 10.0));
+    let wide = test.frame("wide");
+    assert_eq!(wide.width, wide.height * 2.0);
+}
+
+#[test]
+fn empty_and_popovers_take_no_gap() {
+    let test = Test::new(100.0, 20.0, |_, _| {
+        row([
+            boxed("a", 10.0, 10.0),
+            empty(),
+            popover_at(Default::default(), boxed("over", 5.0, 5.0)),
+            boxed("b", 10.0, 10.0),
+        ])
+        .gap(4.0)
+    });
+    assert_eq!(test.frame("b").x, 14.0);
+}
+
+struct Halves;
+
+impl Arrange for Halves {
+    fn measure(&self, width: Option<f32>, height: Option<f32>, _: &mut Children) -> Size {
+        Size {
+            width: width.unwrap_or(0.0),
+            height: height.unwrap_or(0.0),
+        }
+    }
+
+    fn place(&self, size: Size, children: &mut Children) {
+        let half = size.width / 2.0;
+        for i in 0..children.len() {
+            children.place(i, Rect::new(i as f32 * half, 0.0, half, size.height));
+        }
+    }
+
+    fn reaches(&self, index: usize, _: usize) -> Sides {
+        Sides::VERTICAL | [Sides::LEFT, Sides::RIGHT][index]
+    }
+}
+
+#[test]
+fn layouts_of_ones_own_place_children_and_reach_edges() {
+    let mut test = Test::new(100.0, 20.0, |_, _| {
+        arranged(
+            Halves,
+            [boxed("a", 1.0, 1.0), row([]).label("b").safe_area()],
+        )
+    });
+    assert_eq!(test.frame("b"), Rect::new(50.0, 0.0, 50.0, 20.0));
+    test.cover(SafeArea {
+        hidden: Insets::all(3.0),
+        margin: Insets::ZERO,
+    });
+    assert_eq!(
+        test.node("b").padding,
+        Insets {
+            left: 0.0,
+            ..Insets::all(3.0)
+        }
+    );
+}
+
+#[test]
+fn the_safe_area_pads_only_where_it_is_reached() {
+    let views = Rc::new(Cell::new(0));
+    let count = Rc::clone(&views);
+    let mut test = Test::new(100.0, 100.0, move |_, _| {
+        count.set(count.get() + 1);
+        column([
+            row([]).label("top").height(20.0).padding(4.0).safe_area(),
+            row([
+                row([]).label("side").width(30.0).safe_area(),
+                row([]).label("main").grow(1.0).padding(4.0).safe_area(),
+            ])
+            .grow(1.0),
+        ])
+    });
+    test.cover(SafeArea {
+        hidden: Insets {
+            top: 10.0,
+            left: 7.0,
+            ..Insets::ZERO
+        },
+        margin: Insets::all(6.0),
+    });
+    let padding = |top, right, bottom, left| Insets {
+        top,
+        right,
+        bottom,
+        left,
+    };
+    assert_eq!(test.node("top").padding, padding(16.0, 6.0, 4.0, 13.0));
+    assert_eq!(test.node("side").padding, padding(0.0, 0.0, 6.0, 13.0));
+    assert_eq!(test.node("main").padding, padding(4.0, 6.0, 6.0, 4.0));
+    assert_eq!(views.get(), 1, "layout alone follows the safe area");
+}
+
+#[test]
+fn padding_keeps_the_safe_area_from_those_inside() {
+    let mut test = Test::new(100.0, 100.0, |_, _| {
+        column([row([]).label("in").grow(1.0).safe_area()]).padding_xy(5.0, 0.0)
+    });
+    test.cover(SafeArea {
+        hidden: Insets::all(8.0),
+        margin: Insets::ZERO,
+    });
+    assert_eq!(test.node("in").padding, Insets::xy(0.0, 8.0));
+}
+
+/// Counts how often each is made and viewed.
+struct Counted {
+    name: &'static str,
+    value: i32,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Component for Counted {
+    type State = State<i32>;
+
+    fn init(&self, _: &mut InitCx) -> State<i32> {
+        self.log.borrow_mut().push(format!("init {}", self.name));
+        state(self.value)
+    }
+
+    fn view(&self, made_with: &State<i32>, cx: &mut ViewCx) -> Element {
+        self.log.borrow_mut().push(format!("view {}", self.name));
+        words(&format!("{} {}", self.name, cx.read(made_with)))
+    }
+
+    fn same(&self, before: &Self) -> bool {
+        self.value == before.value
+    }
+}
+
+#[test]
+fn components_keep_their_state_by_key() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let given = Rc::clone(&log);
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        let counted = |name| {
+            component(Counted {
+                name,
+                value,
+                log: Rc::clone(&given),
+            })
+            .key(name)
+        };
+        if value == 0 {
+            column([counted("a"), counted("b")])
+        } else {
+            column([counted("b"), counted("c")])
+        }
+    });
+    log.borrow_mut().clear();
+    test.set(1);
+    assert_eq!(*log.borrow(), ["view b", "init c", "view c"]);
+    assert_eq!(test.frame("b 0").y, 0.0, "b was made with 0");
+    assert_eq!(test.frame("c 1").y, 12.0);
+}
+
+#[test]
+fn components_given_the_same_do_not_run_again() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let given = Rc::clone(&log);
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        let counted = component(Counted {
+            name: "a",
+            value: 0,
+            log: Rc::clone(&given),
+        });
+        column([counted]).padding(value as f32)
+    });
+    log.borrow_mut().clear();
+    test.set(5);
+    assert!(log.borrow().is_empty());
+    assert_eq!(test.frame("a 0").y, 5.0);
+}
+
+#[test]
+fn what_is_set_on_a_component_goes_to_what_it_shows() {
+    let log = Rc::default();
+    let test = Test::new(100.0, 100.0, move |_, _| {
+        let counted = Counted {
+            name: "a",
+            value: 0,
+            log: Rc::clone(&log),
+        };
+        column([component(counted)
+            .label("outer")
+            .height(40.0)
+            .min_width(70.0)])
+        .align(Align::Start)
+    });
+    assert_eq!(test.frame("outer"), Rect::new(0.0, 0.0, 70.0, 40.0));
+}
+
+struct Reader;
+
+impl Component for Reader {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        words(
+            &cx.find::<Rc<str>>()
+                .map_or("none".into(), |s| s.to_string()),
+        )
+    }
+}
+
+#[test]
+fn provided_values_reach_those_below() {
+    let mut test = Test::new(100.0, 100.0, |value, cx| {
+        if value < 2 {
+            cx.provide::<Rc<str>>(format!("given {value}").into());
+        }
+        column([component(Reader)])
+    });
+    test.frame("given 0");
+    test.set(1);
+    test.frame("given 1");
+    test.set(2);
+    test.frame("none");
+}

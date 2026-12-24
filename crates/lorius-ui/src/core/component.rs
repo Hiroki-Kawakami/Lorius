@@ -1,0 +1,248 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use std::any::{Any, TypeId};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::core::app::{self, WindowHandle};
+use crate::core::element::{Built, Common, Element, Kind, Widget};
+use crate::core::focus::NodeHandle;
+use crate::core::geometry::SafeArea;
+use crate::core::state::{ComponentId, State};
+use crate::core::tree::Tree;
+use crate::platform::{Appearance, WindowOptions};
+
+/// A part of a window with state of its own. Its fields are what its parent gives it; place it
+/// with [`component`].
+pub trait Component: 'static {
+    /// What it keeps for as long as it is there.
+    type State: 'static;
+
+    /// Runs once, when the component appears.
+    fn init(&self, cx: &mut InitCx) -> Self::State;
+
+    /// Runs when the component appears, when its parent places it again, and when state it read
+    /// the last time changes.
+    fn view(&self, state: &Self::State, cx: &mut ViewCx) -> Element;
+
+    /// Whether the view would come out the same as `before`'s, so that it need not run again
+    /// when the parent places the component again.
+    fn same(&self, before: &Self) -> bool
+    where
+        Self: Sized,
+    {
+        let _ = before;
+        false
+    }
+}
+
+pub(crate) trait AnyComponent {
+    fn init(&self, cx: &mut InitCx) -> Rc<dyn Any>;
+    fn view(&self, state: &dyn Any, cx: &mut ViewCx) -> Element;
+    fn same(&self, before: &dyn AnyComponent) -> bool;
+    fn as_any(&self) -> &dyn Any;
+    fn component_type(&self) -> TypeId;
+}
+
+impl<C: Component> AnyComponent for C {
+    fn init(&self, cx: &mut InitCx) -> Rc<dyn Any> {
+        Rc::new(Component::init(self, cx))
+    }
+
+    fn view(&self, state: &dyn Any, cx: &mut ViewCx) -> Element {
+        let state = state.downcast_ref().expect("state of the component");
+        Component::view(self, state, cx)
+    }
+
+    fn same(&self, before: &dyn AnyComponent) -> bool {
+        before
+            .as_any()
+            .downcast_ref::<C>()
+            .is_some_and(|before| Component::same(self, before))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn component_type(&self) -> TypeId {
+        TypeId::of::<C>()
+    }
+}
+
+pub struct ComponentElement {
+    common: Common,
+    component: Rc<dyn AnyComponent>,
+}
+
+/// Places a component. Among its siblings it keeps its state by its position, or by its
+/// [`key`](crate::ElementExt::key).
+pub fn component(component: impl Component) -> Box<ComponentElement> {
+    Box::new(ComponentElement {
+        common: Common::default(),
+        component: Rc::new(component),
+    })
+}
+
+impl Widget for ComponentElement {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+        Built::node(Kind::Component(self.component))
+    }
+}
+
+/// Given to [`Component::init`].
+pub struct InitCx<'a> {
+    pub(crate) tree: &'a mut Tree,
+    pub(crate) id: ComponentId,
+}
+
+impl InitCx<'_> {
+    /// The value of type `T` the nearest component above provides.
+    pub fn find<T: Clone + 'static>(&self) -> Option<T> {
+        self.tree.find(self.id)
+    }
+
+    /// Makes `value` the one the components below find for its type.
+    pub fn provide<T: Clone + 'static>(&mut self, value: T) {
+        self.tree.provide(self.id, value);
+    }
+
+    /// Runs `run` every `period`, first after one, before a frame of the window. A late frame
+    /// runs it once.
+    pub fn interval(&mut self, period: Duration, run: impl FnMut() + 'static) {
+        self.tree.add_interval(self.id, period, Box::new(run));
+    }
+
+    /// A handle that names no element until a view [`track`](crate::ElementExt::track)s it.
+    pub fn node_handle(&self) -> NodeHandle {
+        NodeHandle::new(&self.tree.requests)
+    }
+
+    pub fn window(&self) -> WindowInfo {
+        self.tree.window.clone()
+    }
+
+    /// Runs `receive` before the window's next frame for each value sent from any thread.
+    pub fn inbox<T: Send + 'static>(&mut self, mut receive: impl FnMut(T) + 'static) -> Sender<T> {
+        let queue = Arc::new(Mutex::new(Some(VecDeque::new())));
+        let (drained, closed) = (Arc::clone(&queue), Arc::clone(&queue));
+        let drain = move || {
+            let mut queue = drained.lock().expect("inbox");
+            let values = queue.as_mut().map(std::mem::take).unwrap_or_default();
+            drop(queue);
+            values.into_iter().for_each(&mut receive);
+        };
+        let close = move || *closed.lock().expect("inbox") = None;
+        self.tree
+            .add_inbox(self.id, Box::new(drain), Box::new(close));
+        Sender { queue }
+    }
+}
+
+/// Sends values to a component from any thread.
+pub struct Sender<T> {
+    queue: Arc<Mutex<Option<VecDeque<T>>>>,
+}
+
+impl<T> Clone for Sender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            queue: Arc::clone(&self.queue),
+        }
+    }
+}
+
+impl<T> Sender<T> {
+    /// Returns false once the component is gone.
+    pub fn send(&self, value: T) -> bool {
+        match self.queue.lock().expect("inbox").as_mut() {
+            Some(queue) => {
+                queue.push_back(value);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Given to [`Component::view`] and [`Widget::build`].
+pub struct ViewCx<'a> {
+    pub(crate) tree: &'a mut Tree,
+    pub(crate) id: ComponentId,
+}
+
+impl ViewCx<'_> {
+    /// The value of `state`; the view runs again when it changes.
+    pub fn read<T: 'static>(&mut self, state: &State<T>) -> T {
+        let end = state.subscribe(self.tree.subscriber(self.id));
+        self.tree.add_read(self.id, end);
+        state.get()
+    }
+
+    /// Whether the element `handle` names has the focus; the view runs again when that changes.
+    pub fn read_focus(&mut self, handle: &NodeHandle) -> bool {
+        self.read(&handle.0.focused)
+    }
+
+    /// The value of type `T` this component or the nearest one above provides.
+    pub fn find<T: Clone + 'static>(&self) -> Option<T> {
+        self.tree.find(self.id)
+    }
+
+    /// Makes `value` the one this component and those below find for its type.
+    pub fn provide<T: Clone + 'static>(&mut self, value: T) {
+        self.tree.provide(self.id, value);
+    }
+
+    pub fn window(&self) -> WindowInfo {
+        self.tree.window.clone()
+    }
+}
+
+/// What a component can know of its window, as state to [`read`](ViewCx::read).
+#[derive(Clone)]
+pub struct WindowInfo {
+    pub appearance: State<Appearance>,
+    /// Layout keeps clear of it with [`safe_area`](crate::ElementExt::safe_area) without
+    /// running views again.
+    pub safe_area: State<SafeArea>,
+}
+
+/// Given to event handlers.
+#[derive(Default)]
+pub struct EventCx {
+    pub(crate) close: bool,
+    pub(crate) end_drag: bool,
+}
+
+impl EventCx {
+    /// Closes the window once the handler returns, without asking it.
+    pub fn close_window(&mut self) {
+        self.close = true;
+    }
+
+    /// Closes every window and ends the app once the handler returns, without asking them.
+    pub fn quit(&mut self) {
+        app::request_quit(false);
+    }
+
+    /// Opens a window showing `component` once the handler returns.
+    pub fn open(&mut self, options: WindowOptions, component: impl Component) -> WindowHandle {
+        app::request_open(options, Rc::new(component))
+    }
+
+    /// In a drag handler: ends the drag though the button is still down. The element gets
+    /// nothing more of it.
+    pub fn end_drag(&mut self) {
+        self.end_drag = true;
+    }
+}

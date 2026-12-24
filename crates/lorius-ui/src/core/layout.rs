@@ -1,0 +1,604 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Flex layout, as in CSS: a box offers each child what it has, the child says what it wants,
+//! room left goes to `grow` children and room missing comes out of `shrink` ones.
+
+use std::rc::Rc;
+
+use lorius_gfx::{Rect, Size};
+
+use crate::core::arrange::Children;
+use crate::core::focus::ScrollTarget;
+use crate::core::geometry::RectExt;
+use crate::core::safe_area::Reach;
+use crate::core::style::{Align, Direction, Justify, Layout};
+use crate::core::tree::{NodeKind, Tree};
+use crate::text::{Paragraph, Shaper, paragraph};
+
+/// The room a node is offered; `None` is no limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Offer {
+    pub(crate) width: Option<f32>,
+    pub(crate) height: Option<f32>,
+}
+
+impl Offer {
+    pub(crate) fn within(size: Size) -> Self {
+        Self {
+            width: Some(size.width),
+            height: Some(size.height),
+        }
+    }
+
+    fn along(direction: Direction, main: Option<f32>, cross: Option<f32>) -> Self {
+        match direction {
+            Direction::Row => Self {
+                width: main,
+                height: cross,
+            },
+            Direction::Column => Self {
+                width: cross,
+                height: main,
+            },
+        }
+    }
+}
+
+/// The sizes a node was measured at in one layout. Without them, each level of nesting would
+/// double the work.
+#[derive(Default)]
+pub(crate) struct Measured {
+    layout: u64,
+    sizes: Vec<(Offer, Reach, Size)>,
+}
+
+fn clamp(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
+    max.map_or(value, |max| value.min(max))
+        .max(min.unwrap_or(0.0))
+}
+
+fn axes(direction: Direction, size: Size) -> (f32, f32) {
+    match direction {
+        Direction::Row => (size.width, size.height),
+        Direction::Column => (size.height, size.width),
+    }
+}
+
+fn size_of(direction: Direction, main: f32, cross: f32) -> Size {
+    match direction {
+        Direction::Row => Size {
+            width: main,
+            height: cross,
+        },
+        Direction::Column => Size {
+            width: cross,
+            height: main,
+        },
+    }
+}
+
+fn fixed(direction: Direction, layout: &Layout) -> (Option<f32>, Option<f32>) {
+    match direction {
+        Direction::Row => (layout.width, layout.height),
+        Direction::Column => (layout.height, layout.width),
+    }
+}
+
+pub(crate) struct Pass<'a> {
+    pub(crate) tree: &'a mut Tree,
+    pub(crate) shaper: &'a mut dyn Shaper,
+}
+
+impl Tree {
+    pub(crate) fn lay_out(&mut self, shaper: &mut dyn Shaper) {
+        self.layouts += 1;
+        let size = self.metrics.size;
+        let reach = Reach {
+            area: self.metrics.safe_area,
+            controls: self.metrics.controls,
+        };
+        let mut pass = Pass { tree: self, shaper };
+        if let Some(root) = pass.tree.root {
+            let frame = Rect::new(0.0, 0.0, size.width, size.height);
+            pass.place(root, frame, reach);
+        }
+        for popover in pass.tree.popovers() {
+            pass.place_popover(popover, size);
+        }
+        pass.follow_requests();
+        self.layout_dirty = false;
+        self.paint_dirty = true;
+    }
+}
+
+impl<'p> Pass<'p> {
+    /// Moves scrollers and the focus as handles and keys asked, now that everything is placed.
+    fn follow_requests(&mut self) {
+        let requests = std::mem::take(&mut *self.tree.requests.scroll.borrow_mut());
+        for (handle, target) in requests {
+            if let Some(index) = handle.index() {
+                self.scroll_to(index, target);
+            }
+        }
+        if let Some((collection, item)) = self.tree.focus_item.take()
+            && self.tree.is_live(collection)
+        {
+            self.scroll_to(collection, ScrollTarget::Index(item));
+            if let NodeKind::Collection(node) = &self.tree.node(collection).kind
+                && let Some(&(_, built)) = node.built.get(&node.key(item))
+            {
+                let target = self.tree.item_focus_target(built);
+                self.tree.set_focus(Some(target), true);
+            }
+        }
+        let reveal = self.tree.reveal.take();
+        if let Some(index) = reveal.filter(|&index| self.tree.is_live(index)) {
+            self.reveal(index);
+        }
+    }
+
+    pub(crate) fn measure(&mut self, index: usize, offer: Offer, reach: Reach) -> Size {
+        if let NodeKind::Component(_) = self.tree.node(index).kind {
+            let child = self.tree.node(index).children.first().copied();
+            return child.map_or_else(Size::default, |child| self.measure(child, offer, reach));
+        }
+        let layouts = self.tree.layouts;
+        let measured = &mut self.tree.node_mut(index).measured;
+        if measured.layout != layouts {
+            measured.layout = layouts;
+            measured.sizes.clear();
+        }
+        let known = measured
+            .sizes
+            .iter()
+            .find(|(o, r, _)| *o == offer && *r == reach);
+        if let Some(&(_, _, size)) = known {
+            return size;
+        }
+        let size = self.measure_anew(index, offer, reach);
+        let measured = &mut self.tree.node_mut(index).measured;
+        measured.sizes.push((offer, reach, size));
+        size
+    }
+
+    fn measure_anew(&mut self, index: usize, offer: Offer, reach: Reach) -> Size {
+        let layout = self.tree.node(index).layout.clone();
+        let (padding, inner) = self.tree.insets(index, reach);
+        let offer_w = layout
+            .width
+            .or(offer.width)
+            .map(|w| clamp(w, None, layout.max_width));
+        let offer_h = layout
+            .height
+            .or(offer.height)
+            .map(|h| clamp(h, None, layout.max_height));
+        let room = Offer {
+            width: offer_w.map(|w| (w - padding.horizontal()).max(0.0)),
+            height: offer_h.map(|h| (h - padding.vertical()).max(0.0)),
+        };
+        let mut min_height = layout.min_height;
+        let content = match &self.tree.node(index).kind {
+            NodeKind::Text(_) => {
+                let paragraph = self.paragraph(index, room.width);
+                let node = self.tree.node(index);
+                Size {
+                    width: paragraph.width,
+                    height: match &node.kind {
+                        NodeKind::Text(text) if text.trim => {
+                            paragraph.trimmed_height(&node.text_style)
+                        }
+                        _ => paragraph.height(&node.text_style),
+                    },
+                }
+            }
+            NodeKind::TextInput(_) => self.measure_field(index),
+            &NodeKind::Flex {
+                direction,
+                title_bar,
+            } => {
+                if title_bar {
+                    let height = reach.area.hidden.top;
+                    min_height = Some(min_height.unwrap_or(0.0).max(height));
+                }
+                self.measure_children(index, direction, room, inner)
+            }
+            NodeKind::Arranged(arrange) => {
+                let arrange = Rc::clone(arrange);
+                let mut children = self.arranged_children(index, inner, Rect::default());
+                arrange.measure(room.width, room.height, &mut children)
+            }
+            &NodeKind::Scroll { direction } => {
+                let wanted = self.scrolled_size(index, direction, room);
+                let within =
+                    |wanted: f32, room: Option<f32>| room.map_or(wanted, |r| wanted.min(r));
+                match direction {
+                    Direction::Column => Size {
+                        height: within(wanted.height, room.height),
+                        ..wanted
+                    },
+                    Direction::Row => Size {
+                        width: within(wanted.width, room.width),
+                        ..wanted
+                    },
+                }
+            }
+            NodeKind::Collection(_) => Size {
+                width: room.width.unwrap_or(0.0),
+                height: room.height.unwrap_or(0.0),
+            },
+            NodeKind::Empty | NodeKind::Popover(_) => return Size::default(),
+            NodeKind::Canvas(_) | NodeKind::Component(_) => Size::default(),
+        };
+        let mut width = layout.width.unwrap_or(content.width + padding.horizontal());
+        let mut height = layout.height.unwrap_or(content.height + padding.vertical());
+        if let Some(ratio) = layout.aspect_ratio {
+            (width, height) = match (layout.width, layout.height) {
+                (Some(w), None) => (w, w / ratio),
+                (None, Some(h)) => (h * ratio, h),
+                (Some(w), Some(h)) => (w, h),
+                // As large as fits what is offered.
+                (None, None) => match (offer_w, offer_h) {
+                    (Some(w), Some(h)) => {
+                        let w = w.min(h * ratio);
+                        (w, w / ratio)
+                    }
+                    (Some(w), None) => (w, w / ratio),
+                    (None, Some(h)) => (h * ratio, h),
+                    (None, None) => (height * ratio, height),
+                },
+            };
+        }
+        Size {
+            width: clamp(width, layout.min_width, layout.max_width),
+            height: clamp(height, min_height, layout.max_height),
+        }
+    }
+
+    fn paragraph(&mut self, index: usize, width: Option<f32>) -> Rc<Paragraph> {
+        let node = self.tree.node_mut(index);
+        let style = node.text_style;
+        let NodeKind::Text(text) = &mut node.kind else {
+            unreachable!("text node");
+        };
+        // What fits as it is needs no lines of its own for each width.
+        let natural = match text.paragraphs.first() {
+            Some((None, natural)) => Rc::clone(natural),
+            _ => {
+                let natural = paragraph(self.shaper, &text.text, &style, None, text.max_lines);
+                let natural = Rc::new(natural);
+                text.paragraphs.insert(0, (None, Rc::clone(&natural)));
+                natural
+            }
+        };
+        let Some(width) = width.filter(|&w| natural.width > w + 0.5) else {
+            return natural;
+        };
+        if let Some((_, known)) = text.paragraphs.iter().find(|(w, _)| *w == Some(width)) {
+            return Rc::clone(known);
+        }
+        let wrapped = paragraph(self.shaper, &text.text, &style, Some(width), text.max_lines);
+        let wrapped = Rc::new(wrapped);
+        // Resizing asks for a new width each time.
+        text.paragraphs.truncate(4);
+        text.paragraphs.push((Some(width), Rc::clone(&wrapped)));
+        wrapped
+    }
+
+    fn arranged_children<'s>(
+        &'s mut self,
+        index: usize,
+        inner: Reach,
+        content: Rect,
+    ) -> Children<'s, 'p> {
+        let NodeKind::Arranged(arrange) = &self.tree.node(index).kind else {
+            unreachable!("arranged node");
+        };
+        let arrange = Rc::clone(arrange);
+        let flow = self.flow_children(index);
+        let count = flow.len();
+        let nodes = flow
+            .into_iter()
+            .enumerate()
+            .map(|(i, node)| (node, inner.only(arrange.reaches(i, count))))
+            .collect();
+        Children {
+            pass: self,
+            nodes,
+            content,
+        }
+    }
+
+    /// The size of the children together, taking what they want, shrunk to fit.
+    fn measure_children(
+        &mut self,
+        index: usize,
+        direction: Direction,
+        room: Offer,
+        inner: Reach,
+    ) -> Size {
+        let children = self.flow_children(index);
+        let reaches = self.tree.child_reaches(index, direction, &children, inner);
+        let (main_room, cross_room) = match direction {
+            Direction::Row => (room.width, room.height),
+            Direction::Column => (room.height, room.width),
+        };
+        let line = Line {
+            index,
+            direction,
+            main_room,
+            cross_room,
+        };
+        let (mains, _) = self.main_sizes(&line, &children, &reaches, false);
+        let (mut main, mut cross) = (0.0f32, 0.0f32);
+        for ((&child, &reach), &wanted) in children.iter().zip(&reaches).zip(&mains) {
+            let (child_main, child_cross) = self.cross_size(&line, child, reach, wanted);
+            main += child_main;
+            cross = cross.max(child_cross);
+        }
+        let gap = self.tree.node(index).layout.gap.unwrap_or(0.0);
+        main += gap * children.len().saturating_sub(1) as f32;
+        size_of(direction, main, cross)
+    }
+
+    /// The main sizes of children, as in CSS flex: what each wants, then room left shared by
+    /// `grow` (if `grow`) and room missing taken by `shrink`, down to their minimums. Also the
+    /// room left over.
+    fn main_sizes(
+        &mut self,
+        line: &Line,
+        children: &[usize],
+        reaches: &[Reach],
+        grow: bool,
+    ) -> (Vec<f32>, f32) {
+        let direction = line.direction;
+        let (align, gap) = {
+            let layout = &self.tree.node(line.index).layout;
+            (layout.align.unwrap_or_default(), layout.gap.unwrap_or(0.0))
+        };
+        let mut mains = Vec::with_capacity(children.len());
+        for (&child, &reach) in children.iter().zip(reaches) {
+            let layout = &self.tree.node(child).layout;
+            if let Some(basis) = layout.basis {
+                mains.push(basis);
+                continue;
+            }
+            // An aspect ratio takes its main size from the cross size only once that is
+            // settled, which stretching does; otherwise it starts from its content.
+            let stretched = layout.align_self.unwrap_or(align) == Align::Stretch;
+            let cross = if layout.aspect_ratio.is_some() && !stretched {
+                None
+            } else {
+                line.cross_room
+            };
+            let size = self.measure(child, Offer::along(direction, None, cross), reach);
+            mains.push(axes(direction, size).0);
+        }
+        let Some(room) = line.main_room else {
+            return (mains, 0.0);
+        };
+        let gaps = gap * children.len().saturating_sub(1) as f32;
+        let mut free = room - mains.iter().sum::<f32>() - gaps;
+        let of = |child: usize| &self.tree.node(child).layout;
+        let grows: f32 = children.iter().map(|&c| of(c).grow.unwrap_or(0.0)).sum();
+        if free > 0.0 && grow && grows > 0.0 {
+            for (main, &child) in mains.iter_mut().zip(children) {
+                *main += free * of(child).grow.unwrap_or(0.0) / grows;
+            }
+            free = 0.0;
+        } else if free < 0.0 {
+            let shrink = |child: usize| of(child).shrink.unwrap_or(0.0);
+            let shrinks: f32 = children
+                .iter()
+                .zip(&mains)
+                .map(|(&c, main)| shrink(c) * main)
+                .sum();
+            if shrinks > 0.0 {
+                for (main, &child) in mains.iter_mut().zip(children) {
+                    let min = match direction {
+                        Direction::Row => of(child).min_width,
+                        Direction::Column => of(child).min_height,
+                    };
+                    let cut = -free * shrink(child) * *main / shrinks;
+                    *main = clamp(*main - cut, min, None);
+                }
+                free = 0.0;
+            }
+        }
+        (mains, free)
+    }
+
+    /// The main and cross size of `child` once its main size is `main`. An aspect ratio that
+    /// would exceed the cross room narrows the main size too.
+    fn cross_size(&mut self, line: &Line, child: usize, reach: Reach, main: f32) -> (f32, f32) {
+        let direction = line.direction;
+        let layout = &self.tree.node(child).layout;
+        let (fixed_main, fixed_cross) = fixed(direction, layout);
+        if let Some(cross) = fixed_cross {
+            return (main, cross);
+        }
+        if let Some(ratio) = layout.aspect_ratio.filter(|_| fixed_main.is_none()) {
+            let to_cross = match direction {
+                Direction::Row => 1.0 / ratio,
+                Direction::Column => ratio,
+            };
+            let cross = main * to_cross;
+            return match line.cross_room {
+                Some(room) if cross > room => (room / to_cross, room),
+                _ => (main, cross),
+            };
+        }
+        let offer = Offer::along(direction, Some(main), line.cross_room);
+        let size = self.measure(child, offer, reach);
+        (main, axes(direction, size).1)
+    }
+
+    pub(crate) fn place(&mut self, index: usize, frame: Rect, reach: Reach) {
+        let (padding, inner) = self.tree.insets(index, reach);
+        let node = self.tree.node_mut(index);
+        node.frame = frame;
+        node.padding = padding;
+        let content = frame.inset(padding);
+        match &node.kind {
+            NodeKind::Component(_) => {
+                if let Some(&child) = node.children.first() {
+                    self.place(child, frame, reach);
+                    self.tree.node_mut(index).padding = padding;
+                }
+            }
+            NodeKind::Text(_) => {
+                let shown = self.paragraph(index, Some(content.width));
+                if let NodeKind::Text(text) = &mut self.tree.node_mut(index).kind {
+                    text.shown = Some(shown);
+                }
+            }
+            NodeKind::Arranged(arrange) => {
+                let arrange = Rc::clone(arrange);
+                self.place_absolute(index, content, inner);
+                let mut children = self.arranged_children(index, inner, content);
+                arrange.place(content.size(), &mut children);
+            }
+            &NodeKind::Scroll { direction } => self.place_scroll(index, direction, frame),
+            NodeKind::Collection(_) => self.place_collection(index, frame),
+            NodeKind::TextInput(_) => self.scroll_field(index, content.width),
+            &NodeKind::Flex { direction, .. } => {
+                self.place_absolute(index, content, inner);
+                self.place_children(index, direction, content, inner);
+            }
+            NodeKind::Empty | NodeKind::Canvas(_) | NodeKind::Popover(_) => {}
+        }
+    }
+
+    /// Places a scroller again where it is, after its offset changed.
+    pub(crate) fn place_again(&mut self, index: usize) {
+        let frame = self.tree.node(index).frame;
+        match self.tree.node(index).kind {
+            NodeKind::Scroll { direction } => self.place_scroll(index, direction, frame),
+            NodeKind::Collection(_) => self.place_collection(index, frame),
+            _ => {}
+        }
+    }
+
+    fn place_children(&mut self, index: usize, direction: Direction, content: Rect, inner: Reach) {
+        let children = self.flow_children(index);
+        if children.is_empty() {
+            return;
+        }
+        let reaches = self.tree.child_reaches(index, direction, &children, inner);
+        let (content_main, content_cross) = axes(direction, content.size());
+        let line = Line {
+            index,
+            direction,
+            main_room: Some(content_main),
+            cross_room: Some(content_cross),
+        };
+        let (align, justify, gap) = {
+            let layout = &self.tree.node(index).layout;
+            (
+                layout.align.unwrap_or_default(),
+                layout.justify.unwrap_or_default(),
+                layout.gap.unwrap_or(0.0),
+            )
+        };
+        let (mut mains, mut free) = self.main_sizes(&line, &children, &reaches, true);
+        let mut crosses = Vec::with_capacity(children.len());
+        for ((&child, &reach), main) in children.iter().zip(&reaches).zip(mains.iter_mut()) {
+            let layout = &self.tree.node(child).layout;
+            let (fixed_main, fixed_cross) = fixed(direction, layout);
+            let sized =
+                fixed_cross.is_some() || (layout.aspect_ratio.is_some() && fixed_main.is_none());
+            let align = layout.align_self.unwrap_or(align);
+            let (min, max) = match direction {
+                Direction::Row => (layout.min_height, layout.max_height),
+                Direction::Column => (layout.min_width, layout.max_width),
+            };
+            let cross = if align == Align::Stretch && !sized {
+                content_cross
+            } else {
+                let (fitted, cross) = self.cross_size(&line, child, reach, *main);
+                free += *main - fitted;
+                *main = fitted;
+                cross.min(content_cross)
+            };
+            crosses.push((clamp(cross, min, max), align));
+        }
+
+        let free = free.max(0.0);
+        let between = children.len() - 1;
+        let (mut position, spacing) = match justify {
+            Justify::Start => (0.0, gap),
+            Justify::Center => (free / 2.0, gap),
+            Justify::End => (free, gap),
+            Justify::SpaceBetween if between > 0 => (0.0, gap + free / between as f32),
+            Justify::SpaceBetween => (0.0, gap),
+        };
+        for (i, &child) in children.iter().enumerate() {
+            let (main, (cross, align)) = (mains[i], crosses[i]);
+            let offset = match align {
+                Align::Start | Align::Stretch => 0.0,
+                Align::Center => (content_cross - cross) / 2.0,
+                Align::End => content_cross - cross,
+            };
+            let size = size_of(direction, main, cross);
+            let (x, y) = match direction {
+                Direction::Row => (position, offset),
+                Direction::Column => (offset, position),
+            };
+            let frame = Rect::new(content.x + x, content.y + y, size.width, size.height);
+            self.place(child, frame, reaches[i]);
+            position += main + spacing;
+        }
+    }
+
+    fn flow_children(&self, index: usize) -> Vec<usize> {
+        let children = self.tree.node(index).children.iter().copied();
+        children.filter(|&c| !self.tree.out_of_flow(c)).collect()
+    }
+
+    fn place_absolute(&mut self, index: usize, content: Rect, inner: Reach) {
+        let children = self.tree.node(index).children.clone();
+        for child in children {
+            let layout = &self.tree.node(child).layout;
+            let Some(edges) = layout.absolute else {
+                continue;
+            };
+            let (fixed_width, fixed_height) = (layout.width, layout.height);
+            let reach = self.tree.absolute_reach(child, inner);
+            let between = |start: Option<f32>, end: Option<f32>, room: f32| {
+                start.zip(end).map(|(s, e)| (room - s - e).max(0.0))
+            };
+            let width = between(edges.left, edges.right, content.width).or(fixed_width);
+            let height = between(edges.top, edges.bottom, content.height).or(fixed_height);
+            let offer = Offer {
+                width: width.or(Some(content.width)),
+                height: height.or(Some(content.height)),
+            };
+            let wanted = self.measure(child, offer, reach);
+            let width = width.unwrap_or(wanted.width);
+            let height = height.unwrap_or(wanted.height);
+            let at = |start: Option<f32>, end: Option<f32>, room: f32, size: f32| match (start, end)
+            {
+                (Some(start), _) => start,
+                (None, Some(end)) => room - end - size,
+                (None, None) => (room - size) / 2.0,
+            };
+            let frame = Rect::new(
+                content.x + at(edges.left, edges.right, content.width, width),
+                content.y + at(edges.top, edges.bottom, content.height, height),
+                width,
+                height,
+            );
+            self.place(child, frame, reach);
+        }
+    }
+}
+
+/// The line the children of `index` are laid out in.
+struct Line {
+    index: usize,
+    direction: Direction,
+    main_room: Option<f32>,
+    cross_room: Option<f32>,
+}

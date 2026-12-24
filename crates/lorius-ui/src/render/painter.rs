@@ -1,0 +1,163 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use lorius_gfx::{
+    Border, Canvas, Color, Corners, Device, ImageStyle, Point, Rect, Shadow, Shape, Size, Texture,
+};
+
+use crate::core::style::TextStyle;
+use crate::text::{ShapedText, TextSystem, paragraph};
+
+/// Draws in an element, in points from its top left.
+pub struct Painter<'a> {
+    pub(super) canvas: &'a mut Canvas,
+    pub(super) text: &'a mut TextSystem,
+    pub(super) device: &'a Device,
+    /// Of what is drawn, in the picture.
+    pub(super) origin: Point,
+    pub(super) opacity: f32,
+}
+
+impl Painter<'_> {
+    /// Physical pixels per point.
+    pub fn scale(&self) -> f32 {
+        self.canvas.scale()
+    }
+
+    fn moved(&self, rect: Rect) -> Rect {
+        Rect {
+            x: rect.x + self.origin.x,
+            y: rect.y + self.origin.y,
+            ..rect
+        }
+    }
+
+    fn faded(&self, color: Color) -> Color {
+        color.alpha(color.a * self.opacity)
+    }
+
+    pub fn shape(&mut self, rect: Rect, shape: &Shape) {
+        let shape = Shape {
+            radius: shape.radius,
+            fill: shape.fill.fade(self.opacity),
+            border: shape.border.map(|border| Border {
+                fill: border.fill.fade(self.opacity),
+                ..border
+            }),
+        };
+        self.canvas.shape(self.moved(rect), &shape);
+    }
+
+    /// The shadow a box casts on what is behind it, drawn under the box too.
+    pub fn shadow(&mut self, rect: Rect, radius: Corners, shadow: &Shadow) {
+        let shadow = Shadow {
+            color: self.faded(shadow.color),
+            ..*shadow
+        };
+        self.canvas.shadow(self.moved(rect), radius, &shadow);
+    }
+
+    /// The shadow the edge of a box casts into it.
+    pub fn inner_shadow(&mut self, rect: Rect, radius: Corners, shadow: &Shadow) {
+        let shadow = Shadow {
+            color: self.faded(shadow.color),
+            ..*shadow
+        };
+        self.canvas.inner_shadow(self.moved(rect), radius, &shadow);
+    }
+
+    /// The part `src` of `texture`, in its pixels, stretched over `dst`.
+    pub fn image(&mut self, texture: &Texture, src: Rect, dst: Rect, style: &ImageStyle) {
+        let style = ImageStyle {
+            opacity: style.opacity * self.opacity,
+            ..*style
+        };
+        self.canvas.image(texture, src, self.moved(dst), &style);
+    }
+
+    /// `color` where the first channel of the part `src` of `texture`, in its pixels, is high,
+    /// over `dst`.
+    pub fn mask(&mut self, texture: &Texture, src: Rect, dst: Rect, color: Color) {
+        self.canvas
+            .mask(texture, src, self.moved(dst), self.faded(color));
+    }
+
+    /// Shows what `draw` draws only inside the box.
+    pub fn clip<R>(
+        &mut self,
+        rect: Rect,
+        radius: Corners,
+        draw: impl FnOnce(&mut Painter) -> R,
+    ) -> R {
+        let rect = self.moved(rect);
+        let (text, device) = (&mut *self.text, self.device);
+        let (origin, opacity) = (self.origin, self.opacity);
+        self.canvas.clip(rect, radius, |canvas| {
+            draw(&mut Painter {
+                canvas,
+                text,
+                device,
+                origin,
+                opacity,
+            })
+        })
+    }
+
+    /// Text in one line for each of its own, the first with its top left at `at`.
+    pub fn text(&mut self, text: &str, style: &TextStyle, at: Point, color: Color) {
+        let lines = paragraph(self.text, text, style, None, None).lines;
+        for (i, line) in lines.iter().enumerate() {
+            let top = at.y + i as f32 * style.line_height;
+            let baseline = Point {
+                x: at.x,
+                y: top + line.baseline(style.line_height),
+            };
+            self.line(line, baseline, color);
+        }
+    }
+
+    /// The size [`text`](Self::text) takes.
+    pub fn text_size(&mut self, text: &str, style: &TextStyle) -> Size {
+        let paragraph = paragraph(self.text, text, style, None, None);
+        Size {
+            width: paragraph.width,
+            height: paragraph.height(style),
+        }
+    }
+
+    /// `line` from `start` on, which is on its baseline.
+    pub(super) fn line(&mut self, line: &ShapedText, start: Point, color: Color) {
+        let scale = self.scale();
+        let color = self.faded(color);
+        let x = self.origin.x + start.x;
+        let baseline = ((self.origin.y + start.y) * scale).round();
+        for glyph in &line.glyphs {
+            let Some(image) = self.text.glyph(self.device, glyph.font, glyph.glyph, scale) else {
+                continue;
+            };
+            // On whole pixels, which the glyph was rasterized for.
+            let left = ((x + glyph.x) * scale).round() + image.left;
+            let top = baseline + (glyph.y * scale).round() + image.top;
+            let rect = Rect::new(
+                left / scale,
+                top / scale,
+                image.source.width / scale,
+                image.source.height / scale,
+            );
+            if image.colored {
+                let style = ImageStyle {
+                    opacity: color.a,
+                    alpha: lorius_gfx::Alpha::Premultiplied,
+                    filter: lorius_gfx::Filter::Nearest,
+                    ..ImageStyle::default()
+                };
+                self.canvas
+                    .image(&image.texture, image.source, rect, &style);
+            } else {
+                self.canvas.mask(&image.texture, image.source, rect, color);
+            }
+        }
+    }
+}

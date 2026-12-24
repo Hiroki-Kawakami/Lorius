@@ -1,0 +1,131 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Drives a running app from the command line. See `docs/automation.md`.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use lorius::automation::{Client, Operation, Reply};
+
+const USAGE: &str = "\
+usage: lorius COMMAND
+  outline                    list what every window shows
+  find TARGET                tell of one element
+  count TARGET               tell how many elements there are
+  wait TARGET [SECONDS]      wait until there is one such element, 5 seconds by default
+  click TARGET               also double-click and secondary-click
+  hover TARGET
+  drag TARGET X Y            hold the button from its middle on, moving by X and Y
+  scroll TARGET X Y          show what is X further right and Y further down
+  key KEY                    such as mod-shift-s or enter
+  type TEXT                  into the field with the focus
+  compose TEXT               as an input method does before it is typed
+  snapshot PATH [WINDOW]     write a picture as PNG
+
+TARGET is role 'name' state..., each optional, inside others with >:
+  \"button 'Add'\"   \"dialog > text-input focused\"
+
+The app is the one listening at the path in LORIUS_AUTOMATION.";
+
+/// How long an app may take to start.
+const START: Duration = Duration::from_secs(5);
+
+enum Command {
+    Run(Operation),
+    Wait(String, Duration),
+}
+
+fn parse(args: &[String]) -> Option<Command> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let click = |target: &str, secondary, count| Operation::Click {
+        target: target.into(),
+        secondary,
+        count,
+    };
+    let operation = match args[..] {
+        ["wait", target] => return Some(Command::Wait(target.into(), Duration::from_secs(5))),
+        ["wait", target, seconds] => {
+            let timeout = Duration::try_from_secs_f64(seconds.parse().ok()?).ok()?;
+            return Some(Command::Wait(target.into(), timeout));
+        }
+        ["outline"] => Operation::Outline,
+        ["find", target] => Operation::Find {
+            target: target.into(),
+        },
+        ["count", target] => Operation::Count {
+            target: target.into(),
+        },
+        ["click", target] => click(target, false, 1),
+        ["double-click", target] => click(target, false, 2),
+        ["secondary-click", target] => click(target, true, 1),
+        ["hover", target] => Operation::Hover {
+            target: target.into(),
+        },
+        ["drag", target, x, y] => Operation::Drag {
+            target: target.into(),
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+        },
+        ["scroll", target, x, y] => Operation::Scroll {
+            target: target.into(),
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+        },
+        ["key", key] => Operation::Key { key: key.into() },
+        ["type", text] => Operation::Type { text: text.into() },
+        ["compose", text] => Operation::Compose { text: text.into() },
+        ["snapshot", path] => snapshot(path, None)?,
+        ["snapshot", path, window] => snapshot(path, Some(window.into()))?,
+        _ => return None,
+    };
+    Some(Command::Run(operation))
+}
+
+/// The app writes the picture, and may run in another directory.
+fn snapshot(path: &str, target: Option<String>) -> Option<Operation> {
+    let path = std::path::absolute(path).ok()?;
+    Some(Operation::Snapshot { path, target })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(command) = parse(&args) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let Some(path) = std::env::var_os("LORIUS_AUTOMATION").map(PathBuf::from) else {
+        eprintln!("lorius: LORIUS_AUTOMATION is not set");
+        return ExitCode::from(2);
+    };
+    let reply = Client::connect(&path, START).and_then(|mut client| match &command {
+        Command::Run(operation) => client.run(operation),
+        Command::Wait(target, timeout) => client.wait(target, *timeout),
+    });
+    match reply {
+        Ok(Reply::Done) => {}
+        Ok(Reply::Outline(outline)) => print!("{outline}"),
+        Ok(Reply::Count(count)) => println!("{count}"),
+        Ok(Reply::Found(found)) => {
+            let value = found.value.map_or(String::new(), |v| format!(" = {v:?}"));
+            let states: String = found.states.iter().map(|s| format!(" {s}")).collect();
+            let [x, y, width, height] = found.frame;
+            println!(
+                "{} {:?}{value}{states} at {x},{y} {width}x{height}",
+                found.role, found.name
+            );
+        }
+        Ok(Reply::Failed(why)) => {
+            eprintln!("lorius: {}", why.trim_end());
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("lorius: {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}

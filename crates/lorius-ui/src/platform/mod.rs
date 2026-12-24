@@ -1,0 +1,335 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! The boundary to the system: windows, their events, time and the clipboard. Everything above
+//! it is the same everywhere. All of it runs on one thread.
+
+#[cfg(feature = "automation")]
+pub(crate) mod headless;
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::run;
+
+use std::ops::Range;
+use std::time::Duration;
+
+use lorius_gfx::gpu::Commands;
+use lorius_gfx::{Device, Point, Rect, Result, Size, Texture};
+
+use crate::behavior::text_edit::EditCommand;
+use crate::core::geometry::SafeArea;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct WindowId(pub(crate) u64);
+
+/// How a window opens; made by [`window`].
+#[derive(Debug, Clone)]
+pub struct WindowOptions {
+    pub(crate) title: String,
+    pub(crate) size: Size,
+    pub(crate) min_size: Size,
+    pub(crate) resizable: bool,
+    pub(crate) title_bar: Option<f32>,
+}
+
+/// A window titled `title`, to open with [`App::open`](crate::App::open).
+pub fn window(title: impl Into<String>) -> WindowOptions {
+    WindowOptions {
+        title: title.into(),
+        size: Size {
+            width: 640.0,
+            height: 480.0,
+        },
+        min_size: Size::default(),
+        resizable: true,
+        title_bar: None,
+    }
+}
+
+impl WindowOptions {
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.size = Size { width, height };
+        self
+    }
+
+    pub fn min_size(mut self, width: f32, height: f32) -> Self {
+        self.min_size = Size { width, height };
+        self
+    }
+
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    /// Fills the window with its content up to the top, where a band of `height` stands for the
+    /// title bar: the system's buttons lie over it, and it counts to the safe area. The title
+    /// is not shown. See [`title_bar`](crate::title_bar).
+    pub fn content_title_bar(mut self, height: f32) -> Self {
+        self.title_bar = Some(height);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// How far the system's window buttons reach into a title bar from its start and its end, with
+/// the room around them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Controls {
+    pub(crate) leading: f32,
+    pub(crate) trailing: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Metrics {
+    pub(crate) size: Size,
+    /// Physical pixels per point.
+    pub(crate) scale: f32,
+    pub(crate) safe_area: SafeArea,
+    pub(crate) controls: Controls,
+    pub(crate) appearance: Appearance,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Panel {
+    /// Drawn by the app alone, and never taking the keyboard.
+    Popover,
+    /// In the system's frame, taking the keyboard.
+    Dialog { title: String, closable: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Primary,
+    Secondary,
+    Middle,
+    Other(u8),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    /// The key with the system's symbol on it, or Command.
+    pub meta: bool,
+}
+
+impl Modifiers {
+    /// The one shortcuts use on this system.
+    pub(crate) const SHORTCUT: Self = Self {
+        shift: false,
+        control: !cfg!(target_os = "macos"),
+        alt: false,
+        meta: cfg!(target_os = "macos"),
+    };
+}
+
+/// A button going down or up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PointerButton {
+    pub(crate) position: Point,
+    pub(crate) button: Button,
+    pub(crate) modifiers: Modifiers,
+    /// 2 for the second press of a double click, and so on.
+    pub(crate) count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// What the key types with Shift applied and other modifiers ignored, such as `a`, `A` or
+    /// `!`, in the keyboard layout in use.
+    Character(String),
+    Enter,
+    Escape,
+    Tab,
+    Backspace,
+    /// Forward delete.
+    Delete,
+    Space,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// F1 to F12.
+    F(u8),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct KeyEvent {
+    pub(crate) key: Key,
+    pub(crate) modifiers: Modifiers,
+}
+
+/// Positions are in points from the top left of the window's content.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum WindowEvent {
+    /// Sent when the window opens and whenever something of it changes. What is drawn before
+    /// the handler returns shows together with the change.
+    Changed(Metrics),
+    /// Time to draw, once per refresh of the display.
+    Frame,
+    /// The user asked to close the window, which stays until the app closes it.
+    CloseRequested,
+    /// The window moved on the screen, by itself or with its parent.
+    Moved,
+    PointerMoved(Point),
+    PointerDown(PointerButton),
+    PointerUp(PointerButton),
+    PointerLeft,
+    KeyDown(KeyEvent),
+    /// The system's text input interpreted keys, after [`Platform::interpret_key`] or while an
+    /// input method composes.
+    Text(TextEvent),
+    /// `delta` is how far the content should move, positive to the right and down.
+    Scroll {
+        position: Point,
+        delta: Point,
+    },
+}
+
+/// What text input asks the field with the focus to do. Ranges are bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TextEvent {
+    Insert(String),
+    /// What an input method composes, with the part it marks as selected.
+    SetMarked {
+        text: String,
+        selected: Range<usize>,
+    },
+    Unmark,
+    Command(EditCommand),
+}
+
+#[cfg(feature = "automation")]
+impl TextEvent {
+    /// What `key` does to a field, for keys that did not come from the system.
+    pub(crate) fn of(key: &KeyEvent) -> Option<Self> {
+        let modifiers = key.modifiers;
+        if let Some(command) = EditCommand::of(key) {
+            return Some(Self::Command(command));
+        }
+        let types = !modifiers.control && !modifiers.meta;
+        match &key.key {
+            Key::Character(c) if types => Some(Self::Insert(c.clone())),
+            Key::Space if types => Some(Self::Insert(" ".into())),
+            _ => None,
+        }
+    }
+}
+
+/// What text input knows of the field with the focus. Ranges are bytes of `text`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TextState {
+    pub(crate) text: String,
+    pub(crate) selection: Range<usize>,
+    pub(crate) marked: Option<Range<usize>>,
+    /// The caret, or the start of the composed text, in the window it is told for.
+    pub(crate) caret: Rect,
+}
+
+pub(crate) enum Event {
+    /// The app has started and may open windows.
+    Started,
+    /// With `ask`, the windows may refuse.
+    QuitRequested { ask: bool },
+    /// A button went down in one of the app's windows but outside the content it draws.
+    PressOutsideContent,
+    /// The user asked for the app again while it runs.
+    Reopen,
+    /// A [`Waker`] was called.
+    #[cfg(feature = "automation")]
+    Woken,
+    Window {
+        window: WindowId,
+        event: WindowEvent,
+    },
+}
+
+/// Has the handler get [`Event::Woken`] soon. Any thread may call it.
+#[cfg(feature = "automation")]
+pub(crate) type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// How [`Platform::draw`] puts a picture on a window.
+pub(crate) struct Frame<'a> {
+    /// The picture must show together with the change of the window being handled.
+    pub(crate) with_window: bool,
+    /// Runs on any thread once the GPU is done with the picture.
+    pub(crate) finished: Box<dyn FnOnce() + Send>,
+    pub(crate) record: &'a mut dyn FnMut(&mut Commands, &Texture) -> Result<()>,
+}
+
+/// What the system does for the app. Windows are named by the ids it hands out; one that is
+/// closed does nothing.
+pub(crate) trait Platform {
+    /// Since some moment before the app started. It never goes back.
+    fn now(&self) -> Duration;
+
+    #[cfg(feature = "automation")]
+    fn waker(&self) -> Waker;
+
+    fn open_window(&self, options: &WindowOptions) -> WindowId;
+
+    /// A window over `parent`, moving with it, at `frame` in the parent's coordinates. Its
+    /// events come as its own, in its coordinates.
+    fn open_panel(&self, parent: WindowId, frame: Rect, panel: Panel) -> WindowId;
+
+    fn panel_frame(&self, parent: WindowId, panel: WindowId) -> Option<Rect>;
+
+    fn set_panel_frame(&self, parent: WindowId, panel: WindowId, frame: Rect);
+
+    /// The height of the title bar of a closable dialog, and its buttons.
+    fn dialog_title_bar(&self) -> (f32, Controls);
+
+    /// The part of the screen under `window` that windows may use, in its coordinates.
+    fn screen_area(&self, window: WindowId) -> Option<Rect>;
+
+    /// Whether what is drawn goes anywhere; without a screen, nothing needs drawing.
+    fn has_screen(&self) -> bool;
+
+    /// Draws the content of `window`. Returns false when it cannot take a picture now; try
+    /// again at the next frame.
+    fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool>;
+
+    /// Lets the system's text input interpret `key`, which just went down in `window`, once the
+    /// handler returns.
+    fn interpret_key(&self, window: WindowId, key: &KeyEvent);
+
+    /// Tells text input what the field with the focus in `window` holds, or that none has it.
+    fn set_text_state(&self, window: WindowId, state: Option<TextState>);
+
+    /// Whether `window` has the keyboard.
+    fn is_key(&self, window: WindowId) -> bool;
+
+    fn close_window(&self, window: WindowId);
+
+    /// Brings `window` to the front with the keyboard, and the app with it.
+    fn activate_window(&self, window: WindowId);
+
+    /// Moves the window with the pointer, for a button that just went down on it.
+    fn drag_window(&self, window: WindowId);
+
+    /// Does what a double click on a title bar does on this system.
+    fn title_bar_double_click(&self, window: WindowId);
+
+    fn read_clipboard(&self) -> Option<String>;
+
+    fn write_clipboard(&self, text: &str);
+
+    /// Ends the app once the handler returns.
+    fn quit(&self);
+}

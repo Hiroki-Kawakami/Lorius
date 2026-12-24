@@ -1,0 +1,395 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use lorius_gfx::{Rect, Size};
+use objc2::rc::Retained;
+use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType,
+    NSColor, NSWindow, NSWindowButton, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowTitleVisibility,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
+    NSRunLoopCommonModes, NSSize, NSString,
+};
+use objc2_quartz_core::{CAAutoresizingMask, CADisplayLink};
+
+use super::stage::Stage;
+use super::view::View;
+use super::{KEY_PANELS, WINDOWS, dispatch};
+use crate::core::geometry::{Insets, SafeArea};
+use crate::platform::{
+    Appearance, Controls, Event, Metrics, Panel, WindowEvent, WindowId, WindowOptions,
+};
+
+pub(super) struct OpenWindow {
+    pub(super) window: Retained<NSWindow>,
+    pub(super) view: Retained<View>,
+    pub(super) stage: Stage,
+    _delegate: Retained<WindowDelegate>,
+    /// Only of a window; it draws its panels too.
+    display_link: Option<Retained<CADisplayLink>>,
+    /// The height of the title bar where the content reaches under it.
+    title_bar: Option<f32>,
+    closable_panel: bool,
+}
+
+impl OpenWindow {
+    pub(super) fn new(mtm: MainThreadMarker, id: WindowId, options: &WindowOptions) -> Self {
+        let mut style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable;
+        if options.resizable {
+            style |= NSWindowStyleMask::Resizable;
+        }
+        if options.title_bar.is_some() {
+            style |= NSWindowStyleMask::FullSizeContentView;
+        }
+        let mut open = Self::with_style(mtm, id, options.size, style, true);
+        open.title_bar = options.title_bar;
+        let window = &open.window;
+        window.setTitle(&NSString::from_str(&options.title));
+        if options.title_bar.is_some() {
+            window.setTitlebarAppearsTransparent(true);
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        }
+        window.setContentMinSize(NSSize::new(
+            f64::from(options.min_size.width),
+            f64::from(options.min_size.height),
+        ));
+        let link = unsafe {
+            let view = &open.view;
+            let link = view.displayLinkWithTarget_selector(view, sel!(tick:));
+            link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
+            link
+        };
+        open.display_link = Some(link);
+        open
+    }
+
+    pub(super) fn new_panel(
+        mtm: MainThreadMarker,
+        id: WindowId,
+        parent: &NSWindow,
+        frame: Rect,
+        panel: Panel,
+    ) -> Self {
+        let mut open = match panel {
+            Panel::Popover => {
+                let style = NSWindowStyleMask::Borderless;
+                let open = Self::with_style(mtm, id, frame.size(), style, false);
+                open.window.setOpaque(false);
+                open.window.setBackgroundColor(Some(&NSColor::clearColor()));
+                open.window.setHasShadow(false);
+                open
+            }
+            Panel::Dialog { title, closable } => {
+                let style = NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::FullSizeContentView;
+                let mut open = Self::with_style(mtm, id, frame.size(), style, true);
+                let window = &open.window;
+                window.setTitle(&NSString::from_str(&title));
+                window.setTitlebarAppearsTransparent(true);
+                window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+                for (button, shown) in [
+                    (NSWindowButton::CloseButton, closable),
+                    (NSWindowButton::MiniaturizeButton, false),
+                    (NSWindowButton::ZoomButton, false),
+                ] {
+                    if let Some(button) = window.standardWindowButton(button) {
+                        button.setHidden(!shown);
+                    }
+                }
+                open.closable_panel = closable;
+                open
+            }
+        };
+        open.stage
+            .layer
+            .setContentsScale(parent.backingScaleFactor());
+        if let Some(frame) = to_screen(parent, frame) {
+            open.window.setFrame_display(frame, false);
+        }
+        unsafe { parent.addChildWindow_ordered(&open.window, NSWindowOrderingMode::Above) };
+        open.title_bar = None;
+        open
+    }
+
+    fn with_style(
+        mtm: MainThreadMarker,
+        id: WindowId,
+        size: Size,
+        style: NSWindowStyleMask,
+        opaque: bool,
+    ) -> Self {
+        let rect = NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(f64::from(size.width), f64::from(size.height)),
+        );
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // Kept alive by `WINDOWS` instead, as there is no window controller.
+        unsafe { window.setReleasedWhenClosed(false) };
+        let view = View::new(mtm, id, rect);
+        let stage = Stage::new(opaque);
+        stage.layer.setAutoresizingMask(
+            CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable,
+        );
+        // Setting the layer before asking for one makes the view host it as it is.
+        view.setLayer(Some(&stage.layer));
+        view.setWantsLayer(true);
+        window.setContentView(Some(&view));
+        window.makeFirstResponder(Some(&view));
+        let delegate = WindowDelegate::new(mtm, id);
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        Self {
+            window,
+            view,
+            stage,
+            _delegate: delegate,
+            display_link: None,
+            title_bar: None,
+            closable_panel: false,
+        }
+    }
+
+    pub(super) fn pixels(&self) -> (u32, u32) {
+        let size = self.view.bounds().size;
+        let scale = self.window.backingScaleFactor();
+        let pixels = |length: f64| (length * scale).round().max(1.0) as u32;
+        (pixels(size.width), pixels(size.height))
+    }
+
+    pub(super) fn close(&self) {
+        if let Some(link) = &self.display_link {
+            link.invalidate();
+        }
+        if let Some(parent) = self.window.parentWindow() {
+            parent.removeChildWindow(&self.window);
+        }
+        self.window.setDelegate(None);
+        self.window.close();
+    }
+
+    fn metrics(&self) -> Metrics {
+        let size = self.view.bounds().size;
+        let mut safe_area = SafeArea::default();
+        let mut controls = Controls::default();
+        if let Some(height) = self.title_bar {
+            safe_area.hidden = Insets {
+                top: height,
+                ..Insets::ZERO
+            };
+            controls.leading = place_window_controls(&self.window, f64::from(height)) as f32;
+        }
+        let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
+        let appearance = self
+            .view
+            .effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&names));
+        let dark = appearance.is_some_and(|name| *name == *unsafe { NSAppearanceNameDarkAqua });
+        Metrics {
+            size: Size {
+                width: size.width as f32,
+                height: size.height as f32,
+            },
+            scale: self.window.backingScaleFactor() as f32,
+            safe_area,
+            controls,
+            appearance: if dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            },
+        }
+    }
+}
+
+pub(super) fn native(id: WindowId) -> Option<Retained<NSWindow>> {
+    WINDOWS.with_borrow(|windows| windows.get(&id).map(|open| open.window.clone()))
+}
+
+pub(super) fn rect_of(rect: NSRect) -> Rect {
+    Rect::new(
+        rect.origin.x as f32,
+        rect.origin.y as f32,
+        rect.size.width as f32,
+        rect.size.height as f32,
+    )
+}
+
+/// `frame` in the content of `window`, on the screen.
+pub(super) fn to_screen(window: &NSWindow, frame: Rect) -> Option<NSRect> {
+    let rect = NSRect::new(
+        NSPoint::new(f64::from(frame.x), f64::from(frame.y)),
+        NSSize::new(f64::from(frame.width), f64::from(frame.height)),
+    );
+    let in_window = window.contentView()?.convertRect_toView(rect, None);
+    Some(window.convertRectToScreen(in_window))
+}
+
+pub(super) fn window_changed(mtm: MainThreadMarker, id: WindowId) {
+    // AppKit may call while the windows are being drawn or opened, and then calls again.
+    let metrics = WINDOWS.with(|windows| {
+        let windows = windows.try_borrow().ok()?;
+        let open = windows.get(&id)?;
+        let metrics = open.metrics();
+        open.stage.layer.setContentsScale(f64::from(metrics.scale));
+        if open.closable_panel {
+            place_close_button(&open.window);
+        }
+        open.window.parentWindow().is_none().then_some(metrics)
+    });
+    if let Some(metrics) = metrics {
+        let event = WindowEvent::Changed(metrics);
+        dispatch(mtm, Event::Window { window: id, event });
+    }
+}
+
+/// Where AppKit has the window's buttons in from the top and the left under a toolbar.
+const CONTROLS_MARGIN_MAX: f64 = 19.0;
+
+/// Centers the window's buttons in the top `band` points, as far in from the left as from the
+/// top, and returns how far they reach with as much room after them. AppKit lays them out anew
+/// as the window changes.
+fn place_window_controls(window: &NSWindow, band: f64) -> f64 {
+    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return 0.0;
+    }
+    let buttons = [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ]
+    .map(|button| window.standardWindowButton(button));
+    let [Some(close), Some(minimize), Some(zoom)] = buttons else {
+        return 0.0;
+    };
+    let Some(container) = (unsafe { close.superview() }) else {
+        return 0.0;
+    };
+    let height = close.frame().size.height;
+    let margin = ((band - height) / 2.0).clamp(0.0, CONTROLS_MARGIN_MAX);
+    let y = if container.isFlipped() {
+        margin
+    } else {
+        container.frame().size.height - margin - height
+    };
+    let shift = margin - close.frame().origin.x;
+    for button in [&close, &minimize, &zoom] {
+        let x = button.frame().origin.x + shift;
+        button.setFrameOrigin(NSPoint::new(x, y));
+    }
+    zoom.frame().origin.x + zoom.frame().size.width + margin
+}
+
+const CLOSE_MARGIN: f64 = 8.0;
+
+fn place_close_button(window: &NSWindow) {
+    let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else {
+        return;
+    };
+    let Some(container) = (unsafe { close.superview() }) else {
+        return;
+    };
+    let y = if container.isFlipped() {
+        CLOSE_MARGIN
+    } else {
+        container.frame().size.height - CLOSE_MARGIN - close.frame().size.height
+    };
+    close.setFrameOrigin(NSPoint::new(CLOSE_MARGIN, y));
+}
+
+pub(super) fn dialog_title_bar(mtm: MainThreadMarker) -> (f32, Controls) {
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
+    let button =
+        NSWindow::standardWindowButton_forStyleMask(NSWindowButton::CloseButton, style, mtm);
+    let size = button.map_or(NSSize::new(14.0, 14.0), |button| button.frame().size);
+    let controls = Controls {
+        leading: (size.width + 2.0 * CLOSE_MARGIN) as f32,
+        trailing: 0.0,
+    };
+    ((size.height + 2.0 * CLOSE_MARGIN) as f32, controls)
+}
+
+/// The panel that should have the keyboard instead of `id`, when `id` is a window with panels
+/// that take it, or one of those under the topmost.
+fn key_panel_over(id: WindowId) -> Option<WindowId> {
+    KEY_PANELS.with_borrow(|panels| {
+        panels.iter().find_map(|(&parent, stack)| {
+            let top = *stack.last()?;
+            (top != id && (parent == id || stack.contains(&id))).then_some(top)
+        })
+    })
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and the class does not implement Drop.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = WindowId]
+    struct WindowDelegate;
+
+    unsafe impl NSObjectProtocol for WindowDelegate {}
+
+    unsafe impl NSWindowDelegate for WindowDelegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _sender: &NSWindow) -> bool {
+            self.send(WindowEvent::CloseRequested);
+            false
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _notification: &NSNotification) {
+            window_changed(self.mtm(), *self.ivars());
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn window_did_move(&self, _notification: &NSNotification) {
+            self.send(WindowEvent::Moved);
+        }
+
+        // A click on a window under a panel that takes the keyboard makes it the key window;
+        // the panel takes it back.
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _notification: &NSNotification) {
+            if let Some(panel) = key_panel_over(*self.ivars()).and_then(native) {
+                panel.makeKeyWindow();
+            }
+        }
+
+        #[unsafe(method(windowDidChangeBackingProperties:))]
+        fn window_did_change_backing_properties(&self, _notification: &NSNotification) {
+            window_changed(self.mtm(), *self.ivars());
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn window_did_exit_full_screen(&self, _notification: &NSNotification) {
+            window_changed(self.mtm(), *self.ivars());
+        }
+    }
+);
+
+impl WindowDelegate {
+    fn new(mtm: MainThreadMarker, id: WindowId) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(id);
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn send(&self, event: WindowEvent) {
+        let window = *self.ivars();
+        dispatch(self.mtm(), Event::Window { window, event });
+    }
+}

@@ -20,6 +20,11 @@
             pkgs.rust-analyzer
             pkgs.shader-slang
           ];
+          # macOS draws window buttons in their old design for apps linked against an SDK before
+          # 26. Among `packages`, the SDK would be for build tools only.
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
+            pkgs.apple-sdk_27
+          ];
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
       }

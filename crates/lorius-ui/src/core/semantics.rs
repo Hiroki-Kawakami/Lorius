@@ -1,0 +1,308 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! What a window shows in words: elements by role and name, for finding them from outside.
+
+use std::fmt::{self, Write};
+
+use lorius_gfx::Rect;
+
+use crate::core::focus::Focusable;
+use crate::core::popover::{Form, PopoverNode};
+use crate::core::style::Condition;
+use crate::core::tree::{Node, NodeKind, Tree};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Item {
+    pub(crate) role: String,
+    pub(crate) name: String,
+    pub(crate) value: Option<String>,
+    pub(crate) states: Vec<&'static str>,
+    pub(crate) frame: Rect,
+    /// `None` for the window itself.
+    pub(crate) node: Option<usize>,
+    pub(crate) children: Vec<Item>,
+}
+
+/// Of an element without a role that has a name or responds to the user.
+const PLAIN: &str = "element";
+
+impl Tree {
+    /// The window with everything in it, popovers and dialogs last.
+    pub(crate) fn describe(&self, title: &str) -> Item {
+        let size = self.metrics.size;
+        let mut children = Vec::new();
+        if let Some(root) = self.root {
+            self.describe_node(root, &mut children);
+        }
+        for popover in self.popovers() {
+            children.push(self.describe_popover(popover));
+        }
+        Item {
+            role: "window".into(),
+            name: title.into(),
+            frame: Rect::new(0.0, 0.0, size.width, size.height),
+            children,
+            ..Item::default()
+        }
+    }
+
+    fn describe_popover(&self, index: usize) -> Item {
+        let node = self.node(index);
+        let (role, title) = match &node.kind {
+            NodeKind::Popover(PopoverNode {
+                form: Form::Dialog { title, .. },
+                ..
+            }) => ("dialog", title.as_str()),
+            _ => ("popover", ""),
+        };
+        let mut children = Vec::new();
+        for &child in &node.children {
+            self.describe_node(child, &mut children);
+        }
+        Item {
+            role: node.role.as_deref().unwrap_or(role).into(),
+            name: node.label.as_deref().unwrap_or(title).into(),
+            value: None,
+            states: states(node),
+            frame: node.frame,
+            node: Some(index),
+            children,
+        }
+    }
+
+    /// Adds the node to `out`, or what is in it when there is nothing to say of the node.
+    fn describe_node(&self, index: usize, out: &mut Vec<Item>) {
+        let node = self.node(index);
+        if let NodeKind::Empty | NodeKind::Popover(_) = node.kind {
+            return;
+        }
+        let mut children = Vec::new();
+        for &child in &node.children {
+            self.describe_node(child, &mut children);
+        }
+        let on = &node.on;
+        let responds = on.on_click.is_some()
+            || on.on_secondary_click.is_some()
+            || on.on_drag.is_some()
+            || on.focusable != Focusable::None;
+        let role = match (&node.role, &node.kind) {
+            (Some(role), _) => role,
+            (None, NodeKind::Text(_)) => "text",
+            (None, NodeKind::Collection(_)) => "list",
+            // What is set on a component is on the root of its view too.
+            (None, NodeKind::Component(_)) => {
+                out.append(&mut children);
+                return;
+            }
+            _ if node.label.is_some() || responds => PLAIN,
+            _ => {
+                out.append(&mut children);
+                return;
+            }
+        };
+        let mut value = node.value.as_deref().map(str::to_owned);
+        let own = match &node.kind {
+            NodeKind::Text(text) => Some(text.text.clone()),
+            NodeKind::TextInput(field) => {
+                value = value.or_else(|| Some(field.edit.text().into()));
+                Some(field.placeholder.clone())
+            }
+            _ => None,
+        };
+        // What scrolls holds things; it is not named after them.
+        let only_text = !node.scrolls()
+            && !children.is_empty()
+            && children.iter().all(|child| child.role == "text");
+        let name = match (&node.label, own) {
+            (Some(label), _) => label.to_string(),
+            (None, Some(own)) => own,
+            (None, None) if only_text => {
+                let words: Vec<String> = children.drain(..).map(|child| child.name).collect();
+                words.join(" ")
+            }
+            (None, None) => String::new(),
+        };
+        out.push(Item {
+            role: role.into(),
+            name,
+            value,
+            states: states(node),
+            frame: node.frame,
+            node: Some(index),
+            children,
+        });
+    }
+}
+
+fn states(node: &Node) -> Vec<&'static str> {
+    let is = |condition| node.condition.contains(condition);
+    let focusable = node.on.focusable != Focusable::None && !is(Condition::DISABLED);
+    [
+        (focusable, "focusable"),
+        (is(Condition::FOCUSED), "focused"),
+        (is(Condition::SELECTED), "selected"),
+        (is(Condition::DISABLED), "disabled"),
+    ]
+    .into_iter()
+    .filter_map(|(holds, name)| holds.then_some(name))
+    .collect()
+}
+
+impl Item {
+    /// In a line, without what is in it.
+    pub(crate) fn line(&self) -> String {
+        let mut line = self.role.clone();
+        if !self.name.is_empty() {
+            let _ = write!(line, " {:?}", self.name);
+        }
+        if let Some(value) = &self.value {
+            let _ = write!(line, " = {value:?}");
+        }
+        if self.role == "window" {
+            let _ = write!(line, " {}x{}", self.frame.width, self.frame.height);
+        }
+        for state in &self.states {
+            let _ = write!(line, " {state}");
+        }
+        line
+    }
+
+    fn write(&self, depth: usize, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(out, "{:depth$}{}", "", self.line(), depth = depth * 2)?;
+        for child in &self.children {
+            child.write(depth + 1, out)?;
+        }
+        Ok(())
+    }
+}
+
+/// A line for each element, those inside another one step further in.
+impl fmt::Display for Item {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(0, f)
+    }
+}
+
+const STATES: [&str; 4] = ["focusable", "focused", "selected", "disabled"];
+
+/// `role 'name' state…`, each of them optional, inside others with ` > `:
+/// `dialog 'Rename' > button 'OK'`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Query(Vec<Step>);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Step {
+    role: Option<String>,
+    name: Option<String>,
+    states: Vec<String>,
+}
+
+impl Query {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let fail = |why: &str| format!("query {text:?}: {why}");
+        let mut steps = vec![Step::default()];
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let step = steps.last_mut().expect("starts with one");
+            match c {
+                c if c.is_whitespace() => {}
+                '>' if *step == Step::default() => return Err(fail("nothing before >")),
+                '>' => steps.push(Step::default()),
+                '\'' | '"' => {
+                    let mut name = String::new();
+                    loop {
+                        match chars.next() {
+                            Some('\\') => name.extend(chars.next()),
+                            Some(end) if end == c => break,
+                            Some(other) => name.push(other),
+                            None => return Err(fail("the name does not end")),
+                        }
+                    }
+                    if step.name.replace(name).is_some() {
+                        return Err(fail("two names"));
+                    }
+                }
+                c => {
+                    let mut word = String::from(c);
+                    let in_word = |c: &char| !c.is_whitespace() && !"'\">".contains(*c);
+                    while let Some(c) = chars.next_if(in_word) {
+                        word.push(c);
+                    }
+                    if STATES.contains(&word.as_str()) {
+                        step.states.push(word);
+                    } else if step.role.replace(word).is_some() {
+                        return Err(fail("two roles"));
+                    }
+                }
+            }
+        }
+        if steps.last() == Some(&Step::default()) {
+            return Err(fail("nothing to find"));
+        }
+        Ok(Self(steps))
+    }
+
+    /// The items in `item`, itself included, that it means.
+    pub(crate) fn find<'a>(&self, item: &'a Item) -> Vec<&'a Item> {
+        fn visit<'a>(steps: &[Step], item: &'a Item, found: &mut Vec<&'a Item>) {
+            let here = steps[0].holds(item);
+            if here && steps.len() == 1 {
+                found.push(item);
+            }
+            let inside = if here && steps.len() > 1 {
+                &steps[1..]
+            } else {
+                steps
+            };
+            for child in &item.children {
+                visit(inside, child, found);
+            }
+        }
+        let mut found = Vec::new();
+        visit(&self.0, item, &mut found);
+        found
+    }
+}
+
+impl Step {
+    fn holds(&self, item: &Item) -> bool {
+        self.role.as_ref().is_none_or(|role| *role == item.role)
+            && self.name.as_ref().is_none_or(|name| *name == item.name)
+            && self.states.iter().all(|s| item.states.contains(&&**s))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(role: &str, name: &str, children: Vec<Item>) -> Item {
+        Item {
+            role: role.into(),
+            name: name.into(),
+            children,
+            ..Item::default()
+        }
+    }
+
+    #[test]
+    fn queries_find_by_role_name_state_and_place() {
+        let mut ok = item("button", "OK", vec![]);
+        ok.states = vec!["focusable"];
+        let dialog = item("dialog", "Don't", vec![ok]);
+        let window = item("window", "", vec![item("button", "OK", vec![]), dialog]);
+        let count = |query: &str| Query::parse(query).unwrap().find(&window).len();
+        assert_eq!(count("button"), 2);
+        assert_eq!(count("button 'OK'"), 2);
+        assert_eq!(count("'OK' focusable"), 1);
+        assert_eq!(count(r"dialog 'Don\'t' > button"), 1);
+        assert_eq!(count("window > dialog > button \"OK\""), 1);
+        assert_eq!(count("text"), 0);
+        for wrong in ["", "> a", "a >", "'a", "a b", "'a' 'b'"] {
+            assert!(Query::parse(wrong).is_err(), "{wrong}");
+        }
+    }
+}

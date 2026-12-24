@@ -4,7 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Crate name reserved for the Lorius project"
+description = "A UI library for desktop apps"
+
+[features]
+automation = ["lorius-ui/automation"]
 
 [dependencies]
 lorius-gfx.workspace = true
+lorius-ui.workspace = true
+
+[[bin]]
+name = "lorius"
+required-features = ["automation"]

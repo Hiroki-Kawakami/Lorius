@@ -6,3 +6,5 @@
 //! The entry to Lorius: re-exports its crates.
 
 pub use lorius_gfx as gfx;
+pub use lorius_ui as ui;
+pub use lorius_ui::*;

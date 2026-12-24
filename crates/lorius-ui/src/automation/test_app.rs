@@ -1,0 +1,264 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use std::path::Path;
+use std::time::Duration;
+
+use lorius_gfx::{Rect, Size};
+
+use super::operation::{Found, Operation, Operator, Reply};
+use crate::core::app::{App, Runtime};
+use crate::core::component::Component;
+use crate::core::geometry::SafeArea;
+use crate::platform::headless::Headless;
+use crate::platform::{Appearance, Event, Metrics, Platform, WindowOptions, window};
+
+const FRAME: Duration = Duration::from_micros(16_667);
+
+/// An app in a test, whose windows are on no screen. Time stands still but for
+/// [`advance`](Self::advance). What cannot be done panics, telling what there is.
+pub struct TestApp {
+    platform: Headless,
+    runtime: Runtime,
+}
+
+/// Shows `component` in a window of `width` by `height`.
+pub fn open(component: impl Component, width: f32, height: f32) -> TestApp {
+    open_window(window("Test").size(width, height), component)
+}
+
+/// Shows `component` in a window opened with `options`.
+pub fn open_window(options: WindowOptions, component: impl Component) -> TestApp {
+    TestApp::start(move |app| {
+        app.open(options, component);
+    })
+}
+
+impl TestApp {
+    /// Starts an app as [`run`](crate::run) does.
+    pub fn start(start: impl FnOnce(&mut App) + 'static) -> Self {
+        let mut app = Self {
+            platform: Headless::default(),
+            runtime: Runtime::new(Box::new(start)),
+        };
+        app.platform.send(Event::Started);
+        app.advance(Duration::ZERO);
+        app
+    }
+
+    fn deliver(&mut self) {
+        let runtime = &mut self.runtime;
+        self.platform
+            .deliver(|platform, event| runtime.handle(platform, event));
+    }
+
+    /// Lets time pass, drawing 60 frames a second.
+    pub fn advance(&mut self, by: Duration) {
+        self.deliver();
+        let mut left = by;
+        loop {
+            let step = left.min(FRAME);
+            self.platform.advance(step);
+            self.deliver();
+            left -= step;
+            if left.is_zero() {
+                return;
+            }
+        }
+    }
+
+    /// Does `operation`, or tells why it cannot be done.
+    pub fn try_run(&mut self, operation: &Operation) -> Result<Reply, String> {
+        let mut operator = Operator {
+            runtime: &mut self.runtime,
+            platform: &self.platform,
+        };
+        let reply = operator.run(operation);
+        self.advance(Duration::ZERO);
+        match reply {
+            Reply::Failed(why) => Err(why),
+            reply => Ok(reply),
+        }
+    }
+
+    #[track_caller]
+    fn run(&mut self, operation: Operation) -> Reply {
+        match self.try_run(&operation) {
+            Ok(reply) => reply,
+            Err(why) => panic!("{why}"),
+        }
+    }
+
+    /// Names the one element `query` means, such as `button 'Add'`, whenever it is used.
+    pub fn find(&mut self, query: &str) -> Target<'_> {
+        Target {
+            app: self,
+            query: query.into(),
+        }
+    }
+
+    /// How many elements `query` means.
+    #[track_caller]
+    pub fn count(&mut self, query: &str) -> usize {
+        let target = query.into();
+        match self.run(Operation::Count { target }) {
+            Reply::Count(count) => count,
+            reply => unreachable!("{reply:?}"),
+        }
+    }
+
+    /// What every window shows, a line for each element.
+    #[track_caller]
+    pub fn outline(&mut self) -> String {
+        match self.run(Operation::Outline) {
+            Reply::Outline(outline) => outline,
+            reply => unreachable!("{reply:?}"),
+        }
+    }
+
+    /// Presses a key, such as `mod-shift-s` or `enter`.
+    #[track_caller]
+    pub fn key(&mut self, key: &str) {
+        self.run(Operation::Key { key: key.into() });
+    }
+
+    /// Types into the field with the focus, in place of what is composed there.
+    #[track_caller]
+    pub fn type_text(&mut self, text: &str) {
+        self.run(Operation::Type { text: text.into() });
+    }
+
+    /// Has an input method compose `text` in the field with the focus.
+    #[track_caller]
+    pub fn compose(&mut self, text: &str) {
+        self.run(Operation::Compose { text: text.into() });
+    }
+
+    /// Writes a picture of the window as PNG. It needs a GPU.
+    #[track_caller]
+    pub fn snapshot(&mut self, path: impl AsRef<Path>) {
+        self.run(Operation::Snapshot {
+            path: path.as_ref().into(),
+            target: None,
+        });
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.change(|metrics| metrics.size = Size { width, height });
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.change(|metrics| metrics.appearance = appearance);
+    }
+
+    /// Has the system lie over the edges of the window.
+    pub fn set_safe_area(&mut self, area: SafeArea) {
+        self.change(|metrics| metrics.safe_area = area);
+    }
+
+    fn change(&mut self, change: impl Fn(&mut Metrics)) {
+        for &window in self.runtime.windows.keys() {
+            self.platform.change(window, &change);
+        }
+        self.advance(Duration::ZERO);
+    }
+
+    pub fn clipboard(&self) -> Option<String> {
+        self.platform.read_clipboard()
+    }
+
+    pub fn set_clipboard(&self, text: &str) {
+        self.platform.write_clipboard(text);
+    }
+
+    /// How many windows are open.
+    pub fn windows(&self) -> usize {
+        self.runtime.windows.len()
+    }
+}
+
+/// An element of a [`TestApp`], looked for each time something is done with it.
+pub struct Target<'a> {
+    app: &'a mut TestApp,
+    query: String,
+}
+
+impl Target<'_> {
+    #[track_caller]
+    pub fn click(self) {
+        self.click_with(false, 1);
+    }
+
+    #[track_caller]
+    pub fn double_click(self) {
+        self.click_with(false, 2);
+    }
+
+    #[track_caller]
+    pub fn secondary_click(self) {
+        self.click_with(true, 1);
+    }
+
+    #[track_caller]
+    fn click_with(self, secondary: bool, count: u32) {
+        self.app.run(Operation::Click {
+            target: self.query,
+            secondary,
+            count,
+        });
+    }
+
+    #[track_caller]
+    pub fn hover(self) {
+        let target = self.query;
+        self.app.run(Operation::Hover { target });
+    }
+
+    /// Holds the primary button from its middle on, moving by `x` and `y`.
+    #[track_caller]
+    pub fn drag(self, x: f32, y: f32) {
+        let target = self.query;
+        self.app.run(Operation::Drag { target, x, y });
+    }
+
+    /// Turns the wheel over it, to show what is `x` further right and `y` further down.
+    #[track_caller]
+    pub fn scroll(self, x: f32, y: f32) {
+        let target = self.query;
+        self.app.run(Operation::Scroll { target, x, y });
+    }
+
+    #[track_caller]
+    pub fn get(self) -> Found {
+        let target = self.query;
+        match self.app.run(Operation::Find { target }) {
+            Reply::Found(found) => found,
+            reply => unreachable!("{reply:?}"),
+        }
+    }
+
+    #[track_caller]
+    pub fn name(self) -> String {
+        self.get().name
+    }
+
+    #[track_caller]
+    pub fn value(self) -> Option<String> {
+        self.get().value
+    }
+
+    /// In its window.
+    #[track_caller]
+    pub fn frame(self) -> Rect {
+        let [x, y, width, height] = self.get().frame;
+        Rect::new(x, y, width, height)
+    }
+
+    /// Whether it is `focusable`, `focused`, `selected` or `disabled`.
+    #[track_caller]
+    pub fn is(self, state: &str) -> bool {
+        self.get().states.iter().any(|s| s == state)
+    }
+}

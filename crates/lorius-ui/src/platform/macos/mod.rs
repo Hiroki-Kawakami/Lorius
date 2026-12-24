@@ -1,0 +1,434 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! AppKit: one `NSWindow` for each window and panel, filled by one view.
+
+mod keys;
+mod signals;
+mod stage;
+mod view;
+mod window;
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use block2::RcBlock;
+use lorius_gfx::{Device, Rect, Result};
+use objc2::rc::Retained;
+use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::{ClassType, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEvent, NSEventType, NSPasteboard, NSPasteboardTypeString,
+};
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
+use objc2_foundation::{
+    MainThreadMarker, NSNotification, NSObjectProtocol, NSString, NSUserDefaults,
+};
+use window::{OpenWindow, native, rect_of, to_screen, window_changed};
+
+use super::{
+    Controls, Event, Frame, KeyEvent, Panel, Platform, TextState, WindowId, WindowOptions,
+};
+
+type Handler = Box<dyn FnMut(&dyn Platform, Event)>;
+
+thread_local! {
+    static STARTED: OnceCell<Instant> = const { OnceCell::new() };
+    static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
+    /// Windows closed while their own objects were calling in, released at the next event.
+    static CLOSED: RefCell<Vec<OpenWindow>> = const { RefCell::new(Vec::new()) };
+    /// Events raised while the handler runs, delivered once it returns.
+    static PENDING: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+    static WINDOWS: RefCell<BTreeMap<WindowId, OpenWindow>> = const { RefCell::new(BTreeMap::new()) };
+    static NEXT_WINDOW: Cell<u64> = const { Cell::new(0) };
+    /// The event of the button going down now, which a window drag starts from.
+    static MOUSE_DOWN: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
+    /// The event of the key going down now, for text input to interpret if the app leaves it.
+    static KEY_DOWN: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
+    /// What the field with the focus in each window holds, for the questions of input methods,
+    /// which want answers at once.
+    static TEXT_STATES: RefCell<BTreeMap<WindowId, TextState>> = const { RefCell::new(BTreeMap::new()) };
+    /// An event of the system's text input is being handled.
+    static TEXT_FROM_SYSTEM: Cell<bool> = const { Cell::new(false) };
+    /// Work the handler asked for that runs AppKit's own loops, as a zoom's animation does,
+    /// run once it returns: events raised meanwhile are then delivered as they come, instead
+    /// of waiting in `PENDING` until the loop ends.
+    static AFTER_HANDLER: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+    /// By parent, the panels that take the keyboard, bottom to top.
+    static KEY_PANELS: RefCell<BTreeMap<WindowId, Vec<WindowId>>> = const { RefCell::new(BTreeMap::new()) };
+    /// Set once the app itself ends, so that AppKit's question whether it may goes through.
+    static TERMINATING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the app is driven from outside, and so stays out of the way of the user's.
+fn automated() -> bool {
+    cfg!(feature = "automation") && std::env::var_os("LORIUS_AUTOMATION").is_some()
+}
+
+/// Runs `work` on the main thread soon. Any thread may call it.
+fn on_main(work: impl Fn(MainThreadMarker) + Send + 'static) {
+    let Some(main) = CFRunLoop::main() else {
+        return;
+    };
+    let block = RcBlock::new(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            work(mtm);
+        }
+    });
+    unsafe {
+        let mode = kCFRunLoopCommonModes.map(|mode| mode.as_ref());
+        main.perform_block(mode, Some(&block));
+    }
+    main.wake_up();
+}
+
+/// Delivers `event`, or queues it when the handler is already running further up the stack.
+fn dispatch(mtm: MainThreadMarker, event: Event) {
+    PENDING.with_borrow_mut(|pending| pending.push_back(event));
+    let Some(mut handler) = HANDLER.with_borrow_mut(Option::take) else {
+        return;
+    };
+    CLOSED.with_borrow_mut(Vec::clear);
+    let system = System { mtm };
+    while let Some(event) = PENDING.with_borrow_mut(VecDeque::pop_front) {
+        handler(&system, event);
+    }
+    HANDLER.with_borrow_mut(|slot| *slot = Some(handler));
+    for work in AFTER_HANDLER.with_borrow_mut(std::mem::take) {
+        work();
+    }
+}
+
+fn after_handler(work: impl FnOnce() + 'static) {
+    AFTER_HANDLER.with_borrow_mut(|after| after.push(Box::new(work)));
+}
+
+fn next_window() -> WindowId {
+    let id = WindowId(NEXT_WINDOW.get());
+    NEXT_WINDOW.set(id.0 + 1);
+    id
+}
+
+struct System {
+    mtm: MainThreadMarker,
+}
+
+impl System {
+    fn activate(&self) {
+        if !automated() {
+            // Its replacement does nothing for an app started as a bare binary.
+            #[allow(deprecated)]
+            NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+        }
+    }
+}
+
+impl Platform for System {
+    fn now(&self) -> Duration {
+        STARTED.with(|started| started.get_or_init(Instant::now).elapsed())
+    }
+
+    #[cfg(feature = "automation")]
+    fn waker(&self) -> super::Waker {
+        std::sync::Arc::new(|| on_main(|mtm| dispatch(mtm, Event::Woken)))
+    }
+
+    fn open_window(&self, options: &WindowOptions) -> WindowId {
+        let id = next_window();
+        let open = OpenWindow::new(self.mtm, id, options);
+        open.window.center();
+        if automated() {
+            open.window.orderBack(None);
+        } else {
+            open.window.makeKeyAndOrderFront(None);
+        }
+        WINDOWS.with_borrow_mut(|windows| windows.insert(id, open));
+        window_changed(self.mtm, id);
+        id
+    }
+
+    fn open_panel(&self, parent: WindowId, frame: Rect, panel: Panel) -> WindowId {
+        let id = next_window();
+        let Some(over) = native(parent) else {
+            return id;
+        };
+        let takes_keys = matches!(panel, Panel::Dialog { .. });
+        let open = OpenWindow::new_panel(self.mtm, id, &over, frame, panel);
+        let window = open.window.clone();
+        WINDOWS.with_borrow_mut(|windows| windows.insert(id, open));
+        if takes_keys {
+            KEY_PANELS.with_borrow_mut(|panels| panels.entry(parent).or_default().push(id));
+            if !automated() {
+                window.makeKeyWindow();
+            }
+        }
+        id
+    }
+
+    fn panel_frame(&self, parent: WindowId, panel: WindowId) -> Option<Rect> {
+        let (parent, panel) = (native(parent)?, native(panel)?);
+        let in_window = parent.convertRectFromScreen(panel.frame());
+        let view = parent.contentView()?;
+        Some(rect_of(view.convertRect_fromView(in_window, None)))
+    }
+
+    fn set_panel_frame(&self, parent: WindowId, panel: WindowId, frame: Rect) {
+        if let (Some(parent), Some(panel)) = (native(parent), native(panel))
+            && let Some(frame) = to_screen(&parent, frame)
+        {
+            panel.setFrame_display(frame, false);
+        }
+    }
+
+    fn dialog_title_bar(&self) -> (f32, Controls) {
+        window::dialog_title_bar(self.mtm)
+    }
+
+    fn screen_area(&self, window: WindowId) -> Option<Rect> {
+        let window = native(window)?;
+        let area = window.screen()?.visibleFrame();
+        let in_window = window.convertRectFromScreen(area);
+        let view = window.contentView()?;
+        Some(rect_of(view.convertRect_fromView(in_window, None)))
+    }
+
+    fn has_screen(&self) -> bool {
+        true
+    }
+
+    fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool> {
+        WINDOWS.with_borrow_mut(|windows| {
+            let Some(open) = windows.get_mut(&window) else {
+                return Ok(true);
+            };
+            let pixels = open.pixels();
+            open.stage.draw(window, pixels, device, frame)
+        })
+    }
+
+    fn interpret_key(&self, window: WindowId, _key: &KeyEvent) {
+        let Some(event) = KEY_DOWN.with_borrow(Clone::clone) else {
+            // It did not come from the system, which then has nothing to interpret.
+            #[cfg(feature = "automation")]
+            if let Some(text) = super::TextEvent::of(_key) {
+                let event = super::WindowEvent::Text(text);
+                dispatch(self.mtm, Event::Window { window, event });
+            }
+            return;
+        };
+        after_handler(move || {
+            let view = WINDOWS.with_borrow(|windows| windows.get(&window).map(|o| o.view.clone()));
+            if let Some(view) = view {
+                view.interpret(&event);
+            }
+        });
+    }
+
+    fn set_text_state(&self, window: WindowId, state: Option<TextState>) {
+        let composes = |state: &Option<TextState>| {
+            let marked = state.as_ref().and_then(|state| state.marked.as_ref());
+            marked.is_some()
+        };
+        let composing = composes(&state);
+        let before = TEXT_STATES.with_borrow_mut(|states| match state {
+            Some(state) => states.insert(window, state),
+            None => states.remove(&window),
+        });
+        // The app ended the composition, which the input method does not know.
+        if composes(&before) && !composing && !TEXT_FROM_SYSTEM.get() {
+            after_handler(move || {
+                let view =
+                    WINDOWS.with_borrow(|windows| windows.get(&window).map(|o| o.view.clone()));
+                if let Some(context) = view.and_then(|view| view.inputContext()) {
+                    context.discardMarkedText();
+                }
+            });
+        }
+    }
+
+    fn is_key(&self, window: WindowId) -> bool {
+        automated()
+            || native(window).is_some_and(|window| window.isKeyWindow())
+                && NSApplication::sharedApplication(self.mtm).isActive()
+    }
+
+    fn close_window(&self, window: WindowId) {
+        let Some(open) = WINDOWS.with_borrow_mut(|windows| windows.remove(&window)) else {
+            return;
+        };
+        TEXT_STATES.with_borrow_mut(|states| states.remove(&window));
+        let next_key = KEY_PANELS.with_borrow_mut(|panels| {
+            let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&window))?;
+            let had_key = open.window.isKeyWindow();
+            stack.retain(|&panel| panel != window);
+            let next = stack.last().copied().unwrap_or(parent);
+            if stack.is_empty() {
+                panels.remove(&parent);
+            }
+            had_key.then_some(next)
+        });
+        open.close();
+        if let Some(next) = next_key.and_then(native) {
+            next.makeKeyWindow();
+        }
+        CLOSED.with_borrow_mut(|closed| closed.push(open));
+    }
+
+    fn activate_window(&self, window: WindowId) {
+        let Some(window) = native(window).filter(|_| !automated()) else {
+            return;
+        };
+        if window.isMiniaturized() {
+            window.deminiaturize(None);
+        }
+        window.makeKeyAndOrderFront(None);
+        self.activate();
+    }
+
+    fn drag_window(&self, window: WindowId) {
+        let Some(event) = MOUSE_DOWN.with_borrow(Clone::clone) else {
+            return;
+        };
+        after_handler(move || {
+            if let Some(window) = native(window) {
+                window.performWindowDragWithEvent(&event);
+            }
+        });
+    }
+
+    fn title_bar_double_click(&self, window: WindowId) {
+        let key = NSString::from_str("AppleActionOnDoubleClick");
+        let action = NSUserDefaults::standardUserDefaults().stringForKey(&key);
+        let action = action.map(|action| action.to_string());
+        after_handler(move || {
+            let Some(window) = native(window) else {
+                return;
+            };
+            match action.as_deref() {
+                Some("Minimize") => window.miniaturize(None),
+                Some("None") => {}
+                _ => window.zoom(None),
+            }
+        });
+    }
+
+    fn read_clipboard(&self) -> Option<String> {
+        let board = NSPasteboard::generalPasteboard();
+        let text = board.stringForType(unsafe { NSPasteboardTypeString });
+        text.map(|text| text.to_string())
+    }
+
+    fn write_clipboard(&self, text: &str) {
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    }
+
+    fn quit(&self) {
+        TERMINATING.set(true);
+        NSApplication::sharedApplication(self.mtm).terminate(None);
+    }
+}
+
+/// Runs the app on the calling thread, which must be the main thread, until it quits, which
+/// ends the process. The handler gets [`Event::Started`] first.
+pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
+    let mtm = MainThreadMarker::new().expect("the UI runs on the main thread");
+    signals::quit_on_signals();
+    HANDLER.with_borrow_mut(|slot| *slot = Some(Box::new(handler)));
+    // Made before anything asks for the shared application, so that it is this class.
+    let app: Retained<NSApplication> =
+        unsafe { msg_send![<Application as ClassType>::class(), sharedApplication] };
+    app.setActivationPolicy(if automated() {
+        NSApplicationActivationPolicy::Accessory
+    } else {
+        NSApplicationActivationPolicy::Regular
+    });
+    let delegate = AppDelegate::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    app.run();
+}
+
+define_class!(
+    // SAFETY: NSApplication allows subclasses that call up from `sendEvent:`, and the class
+    // does not implement Drop.
+    #[unsafe(super = NSApplication)]
+    #[thread_kind = MainThreadOnly]
+    struct Application;
+
+    impl Application {
+        #[unsafe(method(sendEvent:))]
+        fn send_event(&self, event: &NSEvent) {
+            if is_press(event) && !on_content(self.mtm(), event) {
+                dispatch(self.mtm(), Event::PressOutsideContent);
+            }
+            let _: () = unsafe { msg_send![super(self), sendEvent: event] };
+        }
+    }
+);
+
+fn is_press(event: &NSEvent) -> bool {
+    matches!(
+        event.r#type(),
+        NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
+    )
+}
+
+/// Whether the event lands on a window's content, rather than on what AppKit draws around it
+/// or over it.
+fn on_content(mtm: MainThreadMarker, event: &NSEvent) -> bool {
+    let Some(content) = event.window(mtm).and_then(|window| window.contentView()) else {
+        return false;
+    };
+    let Some(frame_view) = (unsafe { content.superview() }) else {
+        return true;
+    };
+    let hit = frame_view.hitTest(event.locationInWindow());
+    hit.is_some_and(|hit| Retained::as_ptr(&hit) == Retained::as_ptr(&content))
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and the class does not implement Drop.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    struct AppDelegate;
+
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _notification: &NSNotification) {
+            let system = System { mtm: self.mtm() };
+            system.activate();
+            dispatch(self.mtm(), Event::Started);
+        }
+
+        // Quitting from the Dock or at logout asks the app, which ends by itself if its windows
+        // agree.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+            if TERMINATING.get() {
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            dispatch(self.mtm(), Event::QuitRequested { ask: true });
+            NSApplicationTerminateReply::TerminateCancel
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _sender: &NSApplication, _visible: bool) -> bool {
+            dispatch(self.mtm(), Event::Reopen);
+            false
+        }
+    }
+);
+
+impl AppDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), init] }
+    }
+}

@@ -1,0 +1,34 @@
+[package]
+name = "lorius-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Elements, layout, text, input and windows for desktop UIs"
+
+[features]
+automation = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+lorius-gfx.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-text.workspace = true
+objc2-foundation.workspace = true
+objc2-io-surface.workspace = true
+objc2-quartz-core.workspace = true
+
+[[test]]
+name = "elements"
+required-features = ["automation"]
+
+[[test]]
+name = "surfaces"
+required-features = ["automation"]

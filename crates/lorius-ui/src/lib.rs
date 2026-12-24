@@ -1,0 +1,46 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Desktop UIs from components: a [`Component`] keeps state and describes with elements what a
+//! window shows, and runs again where the state it read changed.
+
+#[cfg(feature = "automation")]
+pub mod automation;
+mod behavior;
+mod core;
+mod platform;
+mod render;
+mod text;
+
+pub use behavior::press::PressExt;
+pub use behavior::text_input::{TextInput, text_input};
+pub use core::app::{App, WindowHandle, run};
+pub use core::arrange::{Arrange, Arranged, Children, arranged};
+pub use core::collection::{
+    Collection, CollectionLayout, GridLayout, ListLayout, Toward, collection,
+};
+pub use core::component::{
+    Component, ComponentElement, EventCx, InitCx, Sender, ViewCx, WindowInfo, component,
+};
+pub use core::element::{
+    Built, Canvas, Common, Element, ElementExt, Empty, Flex, Interact, InteractExt, Interaction,
+    IntoElement, Paint, Text, Widget, canvas, column, empty, row, spacer, text, title_bar,
+};
+pub use core::events::{Click, CloseRequest, Drag, DragPhase};
+pub use core::focus::{Focusable, NodeHandle, ScrollTarget};
+pub use core::geometry::{Insets, SafeArea, Sides};
+pub use core::keymap::{
+    Action, Activate, Blur, Cancel, Confirm, Copy, Cut, Dismiss, FocusDown, FocusLeft, FocusNext,
+    FocusPrevious, FocusRight, FocusUp, Keymap, Paste, Quit, Redo, SelectAll, Undo, keymap,
+};
+pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
+pub use core::scroll::{Scroll, scroll};
+pub use core::state::{Source, State, Subscriber, Subscribers, state};
+pub use core::style::{
+    Align, Condition, Direction, Edges, Family, Justify, Layout, Look, Outline, PaintExt,
+    TextStyle, Visual, visual,
+};
+pub use platform::{Appearance, Button, Key, Modifiers, WindowOptions, window};
+pub use render::Painter;

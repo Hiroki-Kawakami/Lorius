@@ -1,0 +1,150 @@
+# lorius-ui
+
+Elements, state, layout, text, input and windows for desktop apps. It has no buttons or themes of its own: it has what they are made of. Only macOS is implemented.
+
+```rust
+use lorius::*;
+
+struct Counter {
+    step: i32,
+}
+
+impl Component for Counter {
+    type State = State<i32>;
+
+    fn init(&self, _: &mut InitCx) -> State<i32> {
+        state(0)
+    }
+
+    fn view(&self, count: &State<i32>, cx: &mut ViewCx) -> Element {
+        let (value, count, step) = (cx.read(count), count.clone(), self.step);
+        row([
+            text(value.to_string()).grow(1.0),
+            row([text("Add")]).on_press(move |_| count.update(|n| *n += step)),
+        ])
+        .gap(8.0)
+        .padding(16.0)
+        .safe_area()
+    }
+}
+
+fn main() -> lorius::gfx::Result<()> {
+    run(|app| app.open(window("Counter").size(480.0, 320.0), Counter { step: 1 }))
+}
+```
+
+`cargo run -p lorius --example gallery` shows most of what there is.
+
+## Components and state
+
+- A component's fields are what its parent gives it. Its `State` is made once by `init` and kept for as long as the component stays in its place.
+- `view` runs again when a `State` it `read` changes, and when the parent places the component again, unless `same` says that nothing differs. A state that is only `get` is not followed.
+- Among siblings, elements are matched with those of the last view by position, or by `key`. What is matched keeps its state, focus and scroll position. `empty()` holds the place of something not shown.
+- `provide` and `find` hand a value, such as a theme, to every component below.
+- `InitCx::inbox` returns a `Sender` for other threads. `InitCx::interval` runs something in regular time. Both run before a frame.
+- `State::from_source` makes a state of a value kept elsewhere, by implementing `Source`.
+
+## Elements
+
+| | |
+|---|---|
+| `row`, `column`, `spacer` | children in a line |
+| `text` | wraps; `max_lines` ends it with "…" |
+| `text_input` | a line of text to edit |
+| `canvas` | a box to draw in with a `Painter` |
+| `scroll` | scrolls one element |
+| `collection` | scrolls many items, building only those near the view |
+| `popover`, `popover_at`, `dialog` | over the window |
+| `arranged` | children placed by an `Arrange` of one's own |
+| `title_bar` | stands for the title bar of a window |
+| `component` | another component |
+| `empty` | nothing |
+
+`ElementExt` holds what can be set on any of them, `PaintExt` how a box looks, and `InteractExt` what it responds to. A component library makes its parts by implementing `Widget`: what a view sets on such a part goes to the element it is built of, and wins over what that sets itself.
+
+`when(condition, visual)` changes the look while a condition holds, such as `Condition::HOVERED`; later calls win. It runs no view. `FOCUS_VISIBLE` is the focus moved by the keyboard, the one to show a ring for. With `state_source` and `inherit_state`, a part follows the condition of what it is in.
+
+`clip` keeps what an element holds inside its border and rounded corners.
+
+## Layout
+
+Sizes are in points. Lines work as in CSS flexbox, with these differences:
+
+- Nothing shrinks but text, unless `shrink` says so.
+- `align` is `Stretch` unless set.
+- `absolute` places an element over the content box of its parent.
+
+An `Arrange` measures its children and places them by itself.
+
+### The safe area
+
+What the system puts over the edges of a window, such as a title bar's buttons, is its safe area. The layout knows of it everywhere, but keeps clear of it only where asked:
+
+- `safe_area()` pads an element on the sides where it reaches the edges of the window, and nowhere else. It says what to do, not where: the same element in the middle of the window is not padded.
+- A background is not kept back, so it goes under what the system shows.
+- `scroll` and `collection` always pad their content, and scroll it under.
+- `covered_by` adds an area of one's own, such as a toolbar over a list.
+
+`window(…).content_title_bar(height)` gives the content the whole window. Put a `title_bar` at its top: it keeps clear of the system's buttons, and dragging it moves the window. On macOS the buttons are centered in that height, as far in from the left as from the top, but at most 19 points: in a higher title bar they stay near the corner.
+
+## Input
+
+- `on_click` is for the pointer alone. `on_press` is a button: it takes the focus from Tab, and Space and Enter press it.
+- `on_drag` gets every move until the button goes up, wherever the pointer is.
+- Handlers get an `EventCx`, to close the window, open another or quit.
+
+### Keys
+
+Keys send actions, and elements handle actions with `on_action`:
+
+```rust
+actions![Save, Rename];
+
+app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
+```
+
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+
+Tab goes through what is `focusable`. A collection counts once, and arrows move inside it.
+
+### Text input
+
+`text_input` shows the value a view gives it and tells of each change with `on_change`; the view stores it. While an input method composes, nothing is told until it ends. `on_submit` is Enter.
+
+## Popovers and dialogs
+
+They show for as long as a view places them. `on_dismiss` asks for them to go, after Escape or a press outside, and the view decides. The focus moves into them and returns when they go.
+
+They are windows of the system, so they can reach beyond the window they belong to. A popover is moved or flipped to stay on the screen.
+
+## Drawing
+
+`canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text.
+
+Windows draw only when something changed.
+
+## Structure
+
+```
+crates/lorius-ui/src/
+  core/        elements, the tree, state, layout, focus and keys
+  behavior/    pressing and text fields, without a look
+  text/        shaping and rasterizing with the system's fonts
+  render/      from the tree to a gfx canvas
+  platform/    the boundary to the system, and one without a screen
+  automation/  see automation.md
+```
+
+Everything above `platform/` is the same on every system. Time comes through that boundary as well, so tests decide it.
+
+On macOS, a window shows IOSurfaces as the contents of a `CALayer`. While a window is resized, drawing waits for the GPU, so that the content follows the window's edge closely; it can still be a frame late at times. When a view changes size inside a window that does not, the content changes in the same frame, where a `CAMetalLayer` is one frame late.
+
+macOS draws what is its own, such as window buttons, by the SDK an app is linked against: before 26, in the old design and smaller. The development shell of this repository has a newer one; an app that uses Lorius has to see to its own.
+
+## Checking
+
+```
+cargo test -p lorius-ui --features automation
+```
+
+It opens no window. A few tests need a GPU. [automation.md](automation.md) tells how to test an app and how to drive one that runs.
