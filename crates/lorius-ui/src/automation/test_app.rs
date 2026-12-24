@@ -210,6 +210,42 @@ impl Target<'_> {
         });
     }
 
+    /// Touches its middle with a finger and lifts it.
+    #[track_caller]
+    pub fn tap(self) {
+        self.tap_off(0.0, 0.0);
+    }
+
+    /// Touches `x` and `y` away from its middle, which may be outside it.
+    #[track_caller]
+    pub fn tap_off(self, x: f32, y: f32) {
+        let target = self.query;
+        self.app.run(Operation::Tap { target, x, y });
+    }
+
+    /// Moves a finger from its middle by `x` and `y`.
+    #[track_caller]
+    pub fn swipe(self, x: f32, y: f32) {
+        self.swipe_with(x, y, false);
+    }
+
+    /// Swipes, and has the system take the finger away before it is lifted.
+    #[track_caller]
+    pub fn cancelled_swipe(self, x: f32, y: f32) {
+        self.swipe_with(x, y, true);
+    }
+
+    #[track_caller]
+    fn swipe_with(self, x: f32, y: f32, cancel: bool) {
+        let target = self.query;
+        self.app.run(Operation::Swipe {
+            target,
+            x,
+            y,
+            cancel,
+        });
+    }
+
     #[track_caller]
     pub fn hover(self) {
         let target = self.query;

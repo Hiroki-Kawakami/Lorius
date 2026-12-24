@@ -18,6 +18,9 @@ usage: lorius COMMAND
   count TARGET               tell how many elements there are
   wait TARGET [SECONDS]      wait until there is one such element, 5 seconds by default
   click TARGET               also double-click and secondary-click
+  tap TARGET [X Y]           with a finger, X and Y from its middle
+  swipe TARGET X Y           move a finger from its middle by X and Y; also cancelled-swipe,
+                             where the system takes the finger away
   hover TARGET
   drag TARGET X Y            hold the button from its middle on, moving by X and Y
   scroll TARGET X Y          show what is X further right and Y further down
@@ -62,6 +65,22 @@ fn parse(args: &[String]) -> Option<Command> {
         ["click", target] => click(target, false, 1),
         ["double-click", target] => click(target, false, 2),
         ["secondary-click", target] => click(target, true, 1),
+        ["tap", target] => Operation::Tap {
+            target: target.into(),
+            x: 0.0,
+            y: 0.0,
+        },
+        ["tap", target, x, y] => Operation::Tap {
+            target: target.into(),
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+        },
+        [swipe @ ("swipe" | "cancelled-swipe"), target, x, y] => Operation::Swipe {
+            target: target.into(),
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+            cancel: swipe == "cancelled-swipe",
+        },
         ["hover", target] => Operation::Hover {
             target: target.into(),
         },

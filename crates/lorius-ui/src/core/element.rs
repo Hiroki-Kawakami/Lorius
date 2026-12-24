@@ -21,7 +21,7 @@ use crate::core::focus::{Focusable, NodeHandle};
 use crate::core::geometry::{Insets, SafeArea, Sides};
 use crate::core::keymap::Action;
 use crate::core::popover::PopoverSpec;
-use crate::core::style::{Align, Condition, Direction, Edges, Justify, Layout, Look};
+use crate::core::style::{Align, Condition, Direction, Edges, Justify, Layout, Look, Style};
 use crate::render::Painter;
 
 pub type Element = Box<dyn Widget>;
@@ -161,6 +161,7 @@ pub struct Interaction {
     pub(crate) on_click: Option<ClickHandler>,
     pub(crate) on_secondary_click: Option<ClickHandler>,
     pub(crate) on_drag: Option<DragHandler>,
+    pub(crate) drag_along: Option<Direction>,
     pub(crate) on_focus: Option<EventHandler>,
     pub(crate) on_blur: Option<EventHandler>,
     pub(crate) on_close_request: Option<CloseHandler>,
@@ -179,10 +180,15 @@ pub(crate) fn hash_of(key: impl Hash) -> u64 {
 }
 
 macro_rules! common_methods {
-    ($($(#[$meta:meta])* fn $name:ident($($arg:ident: $type:ty),*) => |$common:ident| $set:expr;)*) => {
+    (
+        $($(#[$meta:meta])* fn $name:ident($($arg:ident: $type:ty),*) => |$common:ident| $set:expr;)*
+        layout:
+        $($(#[$l_meta:meta])* fn $l_name:ident($($l_arg:ident: $l_type:ty),*) => |$layout:ident| $l_set:expr;)*
+    ) => {
         /// What can be set on any element. A later call wins.
         pub trait ElementExt: Sized {
             $($(#[$meta])* fn $name(self, $($arg: $type),*) -> Self;)*
+            $($(#[$l_meta])* fn $l_name(self, $($l_arg: $l_type),*) -> Self;)*
 
             fn size(self, width: f32, height: f32) -> Self {
                 self.width(width).height(height)
@@ -195,6 +201,23 @@ macro_rules! common_methods {
                 $set;
                 self
             })*
+            $(fn $l_name(mut self, $($l_arg: $l_type),*) -> Self {
+                let $layout = &mut self.common_mut().layout;
+                $l_set;
+                self
+            })*
+        }
+
+        impl Style {
+            $($(#[$l_meta])* pub fn $l_name(mut self, $($l_arg: $l_type),*) -> Self {
+                let $layout = &mut self.layout;
+                $l_set;
+                self
+            })*
+
+            pub fn size(self, width: f32, height: f32) -> Self {
+                self.width(width).height(height)
+            }
         }
     };
 }
@@ -215,46 +238,48 @@ common_methods! {
     /// Places a [`popover`](crate::popover) with the element, for one that has no children.
     fn attach(popover: Element) => |c| c.attached.push(popover);
 
-    fn width(width: f32) => |c| c.layout.width = Some(width);
-    fn height(height: f32) => |c| c.layout.height = Some(height);
-    fn min_width(width: f32) => |c| c.layout.min_width = Some(width);
-    fn min_height(height: f32) => |c| c.layout.min_height = Some(height);
-    fn max_width(width: f32) => |c| c.layout.max_width = Some(width);
-    fn max_height(height: f32) => |c| c.layout.max_height = Some(height);
+    layout:
+
+    fn width(width: f32) => |l| l.width = Some(width);
+    fn height(height: f32) => |l| l.height = Some(height);
+    fn min_width(width: f32) => |l| l.min_width = Some(width);
+    fn min_height(height: f32) => |l| l.min_height = Some(height);
+    fn max_width(width: f32) => |l| l.max_width = Some(width);
+    fn max_height(height: f32) => |l| l.max_height = Some(height);
     /// Width over height, for the side nothing else sizes.
-    fn aspect_ratio(ratio: f32) => |c| c.layout.aspect_ratio = Some(ratio);
-    fn padding(padding: f32) => |c| c.layout.padding = Some(Insets::all(padding));
-    fn padding_xy(x: f32, y: f32) => |c| c.layout.padding = Some(Insets::xy(x, y));
-    fn padding_insets(insets: Insets) => |c| c.layout.padding = Some(insets);
+    fn aspect_ratio(ratio: f32) => |l| l.aspect_ratio = Some(ratio);
+    fn padding(padding: f32) => |l| l.padding = Some(Insets::all(padding));
+    fn padding_xy(x: f32, y: f32) => |l| l.padding = Some(Insets::xy(x, y));
+    fn padding_insets(insets: Insets) => |l| l.padding = Some(insets);
     /// Between children.
-    fn gap(gap: f32) => |c| c.layout.gap = Some(gap);
+    fn gap(gap: f32) => |l| l.gap = Some(gap);
     /// What `grow` and `shrink` start from along the parent's main axis, in place of the size
     /// the element wants; 0 shares the room by weight alone.
-    fn basis(basis: f32) => |c| c.layout.basis = Some(basis);
+    fn basis(basis: f32) => |l| l.basis = Some(basis);
     /// The element's share of the room left along the parent's main axis.
-    fn grow(weight: f32) => |c| c.layout.grow = Some(weight);
+    fn grow(weight: f32) => |l| l.grow = Some(weight);
     /// The element's share of the room missing along the parent's main axis.
-    fn shrink(weight: f32) => |c| c.layout.shrink = Some(weight);
+    fn shrink(weight: f32) => |l| l.shrink = Some(weight);
     /// Where children go across the main axis.
-    fn align(align: Align) => |c| c.layout.align = Some(align);
-    fn align_self(align: Align) => |c| c.layout.align_self = Some(align);
+    fn align(align: Align) => |l| l.align = Some(align);
+    fn align_self(align: Align) => |l| l.align_self = Some(align);
     /// Where children go along the main axis.
-    fn justify(justify: Justify) => |c| c.layout.justify = Some(justify);
+    fn justify(justify: Justify) => |l| l.justify = Some(justify);
     /// Takes the element out of its parent's flow and places it over the parent's content box,
     /// in from its edges. Between two edges the element spans; at one it keeps its size; at
     /// neither it is centered.
-    fn absolute(edges: Edges) => |c| c.layout.absolute = Some(edges);
+    fn absolute(edges: Edges) => |l| l.absolute = Some(edges);
     /// Room kept around the element when a scroller moves to show it, as for a focus ring.
-    fn scroll_margin(margin: f32) => |c| c.layout.scroll_margin = Some(margin);
+    fn scroll_margin(margin: f32) => |l| l.scroll_margin = Some(margin);
     /// Keeps what is in the element clear of what lies over the edges of the region it is in,
     /// on the sides where it reaches them: adds what is hidden to its padding, which is at
     /// least the margin asked for there. Elsewhere it changes nothing.
-    fn safe_area() => |c| c.layout.safe_area = Some(Sides::ALL);
+    fn safe_area() => |l| l.safe_area = Some(Sides::ALL);
     /// [`safe_area`](Self::safe_area) for `sides` only.
-    fn safe_area_edges(sides: Sides) => |c| c.layout.safe_area = Some(sides);
+    fn safe_area_edges(sides: Sides) => |l| l.safe_area = Some(sides);
     /// Tells what is in the element that `area` lies over its edges, on top of what already
     /// does.
-    fn covered_by(area: SafeArea) => |c| c.layout.cover = Some(area);
+    fn covered_by(area: SafeArea) => |l| l.cover = Some(area);
 }
 
 macro_rules! interact_methods {
@@ -304,6 +329,9 @@ interact_methods! {
     /// Follows the pointer from the primary button going down on the element until it goes up,
     /// in place of clicks.
     fn on_drag(handler: impl Fn(&Drag, &mut EventCx) + 'static) => |on| on.on_drag = Some(Rc::new(handler));
+    /// Leaves a finger that starts out across `direction` to what scrolls that way around the
+    /// element. [`on_drag`](Self::on_drag) hears of a finger only once it is the element's.
+    fn drag_along(direction: Direction) => |on| on.drag_along = Some(direction);
     fn on_focus(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_focus = Some(Rc::new(handler));
     fn on_blur(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_blur = Some(Rc::new(handler));
     /// Runs when the user asks to close the window or quit the app. Returning false keeps the

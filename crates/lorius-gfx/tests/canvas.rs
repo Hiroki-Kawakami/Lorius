@@ -113,6 +113,31 @@ fn gradients() {
 }
 
 #[test]
+fn gradient_ends_keep_their_length() {
+    let gpu = Gpu::new();
+    let draw = |fill: LinearGradient| {
+        let mut canvas = Canvas::new(1.0);
+        let shape = Shape {
+            fill: fill.into(),
+            ..Shape::default()
+        };
+        canvas.shape(Rect::new(0.0, 0.0, 200.0, 8.0), &shape);
+        gpu.draw(200, 8, DARK, &canvas)
+    };
+    let stops = |reach: f32| {
+        [
+            (0.0, WHITE),
+            (reach, BLUE),
+            (1.0 - reach, BLUE),
+            (1.0, WHITE),
+        ]
+    };
+    let within = |length: f32| LinearGradient::new(90.0, &stops(0.4)).ends_within(length);
+    assert!(draw(within(20.0)) == draw(LinearGradient::new(90.0, &stops(0.1))));
+    assert!(draw(within(500.0)) == draw(LinearGradient::new(90.0, &stops(0.4))));
+}
+
+#[test]
 fn borders_over_fills() {
     golden_at_scales("borders", 120.0, 60.0, DARK, |_, canvas| {
         let glint = |angle| {

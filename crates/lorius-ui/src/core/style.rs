@@ -46,11 +46,11 @@ pub struct Edges {
 }
 
 macro_rules! optional_fields {
-    ($(#[$meta:meta])* $name:ident { $($field:ident: $type:ty,)* }) => {
+    ($(#[$meta:meta])* $access:vis $name:ident { $($field:ident: $type:ty,)* }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Default, PartialEq)]
         pub struct $name {
-            $(pub(crate) $field: Option<$type>,)*
+            $($access $field: Option<$type>,)*
         }
 
         impl $name {
@@ -65,7 +65,7 @@ macro_rules! optional_fields {
 optional_fields!(
     /// What was asked of an element's layout, set with the methods of
     /// [`ElementExt`](crate::ElementExt).
-    Layout {
+    pub Layout {
         width: f32,
         height: f32,
         min_width: f32,
@@ -89,8 +89,8 @@ optional_fields!(
 );
 
 optional_fields!(
-    /// How an element looks. Start from [`visual`].
-    Visual {
+    /// How an element looks.
+    pub(crate) Visual {
         background: Fill,
         border: Border,
         radius: Corners,
@@ -106,11 +106,6 @@ optional_fields!(
     }
 );
 
-/// A [`Visual`] that sets nothing.
-pub fn visual() -> Visual {
-    Visual::default()
-}
-
 macro_rules! visual_methods {
     ($($(#[$meta:meta])* fn $name:ident($($arg:ident: $type:ty),*) => |$visual:ident| $set:expr;)*) => {
         impl Visual {
@@ -121,19 +116,35 @@ macro_rules! visual_methods {
             })*
         }
 
-        /// How an element looks. A later call wins.
+        impl Style {
+            $($(#[$meta])* pub fn $name(mut self, $($arg: $type),*) -> Self {
+                let $visual = &mut self.look.visual;
+                $set;
+                self
+            })*
+        }
+
+        /// How an element looks. Of two calls that set the same thing, the later wins.
         pub trait PaintExt: Sized {
             $($(#[$meta])* fn $name(self, $($arg: $type),*) -> Self;)*
 
-            /// Changes the look while the element is in `condition`. Of the conditions that
-            /// hold, a later call wins.
-            fn when(self, condition: Condition, visual: Visual) -> Self;
+            /// Changes the look while the element is in `condition`, to what `change` sets on a
+            /// [`Visual`] that sets nothing. Where several that hold set the same thing, the
+            /// order of [`Condition`]s decides, not that of the calls.
+            fn when(
+                self,
+                condition: Condition,
+                change: impl FnOnce(Visual) -> Visual,
+            ) -> Self;
 
             /// The style of the text on the element and inside it, where nothing closer sets one.
             fn text_style(self, style: TextStyle) -> Self;
 
             /// Everything `look` sets wins over what was set before.
             fn look(self, look: Look) -> Self;
+
+            /// Everything `style` sets wins over what was set before.
+            fn style(self, style: Style) -> Self;
         }
 
         impl<T: crate::core::element::Paint + ?Sized> PaintExt for Box<T> {
@@ -143,8 +154,12 @@ macro_rules! visual_methods {
                 self
             })*
 
-            fn when(mut self, condition: Condition, visual: Visual) -> Self {
-                self.look_mut().when.push((condition, visual));
+            fn when(
+                mut self,
+                condition: Condition,
+                change: impl FnOnce(Visual) -> Visual,
+            ) -> Self {
+                self.look_mut().change(condition, change(Visual::default()));
                 self
             }
 
@@ -154,11 +169,14 @@ macro_rules! visual_methods {
             }
 
             fn look(mut self, look: Look) -> Self {
-                let own = self.look_mut();
-                own.visual = look.visual.over(std::mem::take(&mut own.visual));
-                own.when.extend(look.when);
-                own.text_style = look.text_style.or(own.text_style);
+                self.look_mut().put(look);
                 self
+            }
+
+            fn style(mut self, style: Style) -> Self {
+                let layout = &mut self.common_mut().layout;
+                *layout = style.layout.over(std::mem::take(layout));
+                self.look(style.look)
             }
         }
     };
@@ -194,11 +212,30 @@ visual_methods! {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Look {
     pub(crate) visual: Visual,
+    /// From the weakest condition to the strongest, each once.
     pub(crate) when: Vec<(Condition, Visual)>,
     pub(crate) text_style: Option<TextStyle>,
 }
 
 impl Look {
+    fn change(&mut self, condition: Condition, change: Visual) {
+        match self.when.binary_search_by_key(&condition.0, |(c, _)| c.0) {
+            Ok(at) => {
+                let own = &mut self.when[at].1;
+                *own = change.over(std::mem::take(own));
+            }
+            Err(at) => self.when.insert(at, (condition, change)),
+        }
+    }
+
+    fn put(&mut self, look: Look) {
+        self.visual = look.visual.over(std::mem::take(&mut self.visual));
+        for (condition, change) in look.when {
+            self.change(condition, change);
+        }
+        self.text_style = look.text_style.or(self.text_style);
+    }
+
     pub(crate) fn at(&self, condition: Condition) -> Visual {
         let mut visual = self.visual.clone();
         for (when, change) in &self.when {
@@ -207,6 +244,40 @@ impl Look {
             }
         }
         visual
+    }
+}
+
+/// How elements are laid out and look, to give to any of them with [`PaintExt::style`]. It is
+/// made with the methods that set the same on an element. What it does not set, it leaves alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Style {
+    pub layout: Layout,
+    pub(crate) look: Look,
+}
+
+/// A [`Style`] that sets nothing.
+pub fn style() -> Style {
+    Style::default()
+}
+
+impl Style {
+    /// See [`PaintExt::when`].
+    pub fn when(mut self, condition: Condition, change: impl FnOnce(Visual) -> Visual) -> Self {
+        self.look.change(condition, change(Visual::default()));
+        self
+    }
+
+    /// The style of the text on the element and inside it, where nothing closer sets one.
+    pub fn text_style(mut self, style: TextStyle) -> Self {
+        self.look.text_style = Some(style);
+        self
+    }
+
+    /// Everything `style` sets wins over what was set before.
+    pub fn style(mut self, style: Style) -> Self {
+        self.layout = style.layout.over(self.layout);
+        self.look.put(style.look);
+        self
     }
 }
 
@@ -220,18 +291,25 @@ pub struct Outline {
 
 /// What an element is going through. `HOVERED` and `PRESSED` come from the pointer, `SELECTED`
 /// and `DISABLED` from the view. `FOCUS_VISIBLE` holds along with `FOCUSED` when the keyboard
-/// moved the focus, and is the one to show a focus ring for.
+/// moved the focus, and is the one to show a focus ring for. `FOCUS_WITHIN` holds for the element
+/// with the focus and those around it.
+///
+/// Where the looks of several set the same thing, the strongest wins: from the weakest,
+/// `HOVERED`, `SELECTED`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`.
+/// Several joined with `|` hold when all do, and win over each of them alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Condition(u8);
 
 impl Condition {
+    // Looks are laid over each other in the order of these numbers.
     pub const NONE: Self = Self(0);
     pub const HOVERED: Self = Self(1);
-    pub const PRESSED: Self = Self(2);
-    pub const SELECTED: Self = Self(4);
-    pub const DISABLED: Self = Self(8);
+    pub const SELECTED: Self = Self(2);
+    pub const PRESSED: Self = Self(4);
+    pub const FOCUS_WITHIN: Self = Self(8);
     pub const FOCUSED: Self = Self(16);
     pub const FOCUS_VISIBLE: Self = Self(32);
+    pub const DISABLED: Self = Self(64);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -292,5 +370,46 @@ impl Default for TextStyle {
             line_height: 18.0,
             letter_spacing: 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: Color = Color::rgb(0xff0000);
+    const BLUE: Color = Color::rgb(0x0000ff);
+
+    #[test]
+    fn the_order_of_calls_matters_only_for_the_same_thing() {
+        let pressed = |s: Style| s.when(Condition::PRESSED, |v| v.background(RED).radius(1.0));
+        let hovered = |s: Style| s.when(Condition::HOVERED, |v| v.background(BLUE).opacity(0.5));
+        let rest = |s: Style| s.radius(4.0).height(10.0);
+        let one = pressed(hovered(rest(style())));
+        assert_eq!(one, rest(pressed(hovered(style()))));
+        assert_eq!(one, hovered(rest(pressed(style()))));
+        assert_eq!(one, pressed(style()).style(hovered(rest(style()))));
+
+        let both = one.look.at(Condition::HOVERED | Condition::PRESSED);
+        let expected = Visual::default().background(RED).radius(1.0).opacity(0.5);
+        assert_eq!(both, expected);
+
+        let twice = rest(style()).style(style().radius(8.0));
+        assert_eq!(twice, style().height(10.0).radius(8.0));
+    }
+
+    #[test]
+    fn conditions_together_win_over_each_alone() {
+        let (pressed, focused) = (Condition::PRESSED, Condition::FOCUSED);
+        let look = style()
+            .when(pressed | focused, |v| v.radius(3.0))
+            .when(pressed, |v| v.radius(1.0))
+            .when(focused, |v| v.radius(2.0))
+            .look;
+        let radius = |condition| look.at(condition).radius.unwrap().top_left;
+        assert_eq!(
+            [pressed, focused, pressed | focused].map(radius),
+            [1.0, 2.0, 3.0]
+        );
     }
 }

@@ -249,7 +249,7 @@ impl Canvas {
             colors: gradient
                 .colors
                 .map(|c| premultiplied(thinned(c, thickness))),
-            stops: gradient.stops,
+            stops: gradient.stops_along(length),
             start: [(width - sin * length) / 2.0, (height + cos * length) / 2.0],
             along: [sin / length, -cos / length],
         });

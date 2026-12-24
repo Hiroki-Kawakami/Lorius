@@ -39,6 +39,14 @@ actions![
     Blur,
     /// Presses the button with the focus.
     Activate,
+    /// Moves the slider with the focus a step on.
+    Increase,
+    /// Moves the slider with the focus a step back.
+    Decrease,
+    /// Moves the slider with the focus to its start.
+    ToMinimum,
+    /// Moves the slider with the focus to its end.
+    ToMaximum,
     /// Takes the popover or dialog with the focus away.
     Dismiss,
     /// Accepts what a field, popover or dialog holds.
@@ -325,6 +333,12 @@ impl Keymap {
             .bind("enter", Confirm, "Popover")
             .bind("space", Activate, "Button && !TextInput")
             .bind("enter", Activate, "Button && !TextInput")
+            .bind("right", Increase, "Slider")
+            .bind("up", Increase, "Slider")
+            .bind("left", Decrease, "Slider")
+            .bind("down", Decrease, "Slider")
+            .bind("home", ToMinimum, "Slider")
+            .bind("end", ToMaximum, "Slider")
             .bind("enter", Confirm, "TextInput")
             .bind("escape", Cancel, "TextInput")
             .bind("mod-c", Copy, "TextInput")

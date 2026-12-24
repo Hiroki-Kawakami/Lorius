@@ -5,11 +5,12 @@
 
 use lorius_gfx::{Point, Size};
 
-use crate::platform::{Button, Modifiers};
+use crate::platform::{Button, Modifiers, PointerKind};
 
-/// A button pressed and released on the same element.
+/// A button pressed and released on the same element, or a tap.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Click {
+    pub pointer: PointerKind,
     pub button: Button,
     pub modifiers: Modifiers,
     /// 2 for a double click, and so on.
@@ -24,12 +25,15 @@ pub enum DragPhase {
     Move,
     /// The button went up, wherever the pointer is.
     End,
+    /// The system took the pointer away. What the drag did so far should be undone.
+    Cancel,
 }
 
 /// The pointer while the primary button is held after going down on an element.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drag {
     pub phase: DragPhase,
+    pub pointer: PointerKind,
     /// From the element's top left; outside the element when the pointer left it.
     pub position: Point,
     /// The element's size.

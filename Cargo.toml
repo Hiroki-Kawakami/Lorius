@@ -11,6 +11,7 @@ repository = "https://github.com/Hiroki-Kawakami/Lorius"
 [workspace.dependencies]
 block2 = "0.6.2"
 lorius-gfx = { path = "crates/lorius-gfx", version = "0.0.0" }
+lorius-kit = { path = "crates/lorius-kit", version = "0.0.0" }
 lorius-ui = { path = "crates/lorius-ui", version = "0.0.0" }
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"

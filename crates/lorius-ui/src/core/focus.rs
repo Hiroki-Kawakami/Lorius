@@ -228,6 +228,7 @@ impl Tree {
         let before = self.focus.filter(|&old| self.is_live(old));
         let focus = focus.filter(|&index| self.takes_focus(index));
         self.focus = focus;
+        self.mark_focus_path();
         self.paint_dirty = true;
         if let Some(old) = before {
             let node = self.node_mut(old);
@@ -265,6 +266,19 @@ impl Tree {
         self.follow_cursor();
         self.reveal = Some(new);
         self.layout_dirty = true;
+    }
+
+    /// Puts what the focus is on and is in, up to a popover, in `FOCUS_WITHIN`, and nothing else.
+    pub(crate) fn mark_focus_path(&mut self) {
+        for index in std::mem::take(&mut self.focus_within) {
+            self.set_condition(index, Condition::FOCUS_WITHIN, false);
+        }
+        let mut at = self.focus;
+        while let Some(index) = at {
+            self.set_condition(index, Condition::FOCUS_WITHIN, true);
+            self.focus_within.push(index);
+            at = self.node(index).parent.filter(|_| !self.is_popover(index));
+        }
     }
 
     /// Moves the focus where a handle asked. With `keep`, a request for a handle that names no
@@ -444,8 +458,16 @@ impl Tree {
 
     /// Moves the focus to the innermost node at `point` that clicks focus, or drops it.
     pub(crate) fn focus_at(&mut self, point: Point) {
+        self.focus_from_pointer(self.path_at(point));
+    }
+
+    /// As [`focus_at`](Self::focus_at), for a press on node `index`.
+    pub(crate) fn focus_pressed(&mut self, index: usize) {
+        self.focus_from_pointer(self.path_to(index));
+    }
+
+    fn focus_from_pointer(&mut self, path: Vec<usize>) {
         self.keyboard_last = false;
-        let path = self.path_at(point);
         let found = path
             .into_iter()
             .rfind(|&i| self.node(i).on.focusable == Focusable::TabAndClick && self.takes_focus(i));

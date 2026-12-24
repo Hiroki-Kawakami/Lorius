@@ -51,12 +51,11 @@ fn button(name: &str, colors: Colors, press: impl Fn(&mut EventCx) + 'static) ->
         .radius(6.0)
         .background(colors.raised)
         .border(1.0, colors.line)
-        .when(Condition::HOVERED, visual().border(1.0, colors.dim))
-        .when(Condition::PRESSED, visual().background(colors.line))
-        .when(
-            Condition::FOCUS_VISIBLE,
-            visual().outline(2.0, 1.0, colors.accent),
-        )
+        .when(Condition::HOVERED, |v| v.border(1.0, colors.dim))
+        .when(Condition::PRESSED, |v| v.background(colors.line))
+        .when(Condition::FOCUS_VISIBLE, |v| {
+            v.outline(2.0, 1.0, colors.accent)
+        })
         .on_press(press)
 }
 
@@ -67,7 +66,7 @@ fn field(value: String, placeholder: &str, colors: Colors) -> Box<TextInput> {
         .radius(6.0)
         .background(colors.raised)
         .border(1.0, colors.line)
-        .when(Condition::FOCUSED, visual().border(1.0, colors.accent))
+        .when(Condition::FOCUSED, |v| v.border(1.0, colors.accent))
 }
 
 fn heading(title: &str, colors: Colors) -> Element {
@@ -163,13 +162,10 @@ impl Gallery {
                 .radius(5.0)
                 .selected(i == picked)
                 .focusable(Focusable::TabAndClick)
-                .when(Condition::HOVERED, visual().background(colors.raised))
-                .when(
-                    Condition::SELECTED,
-                    visual()
-                        .background(colors.accent)
-                        .foreground(Color::rgb(0xffffff)),
-                )
+                .when(Condition::HOVERED, |v| v.background(colors.raised))
+                .when(Condition::SELECTED, |v| {
+                    v.background(colors.accent).foreground(Color::rgb(0xffffff))
+                })
                 .on_click(move |_, _| chosen.set(i))
         })
         .track(&s.list)
@@ -322,8 +318,8 @@ fn menu_items(names: &[&str], colors: Colors, done: impl Fn() + Clone + 'static)
             .role("menu-item")
             .padding_xy(10.0, 4.0)
             .radius(4.0)
-            .when(Condition::HOVERED, visual().background(colors.line))
-            .when(Condition::FOCUSED, visual().background(colors.line))
+            .when(Condition::HOVERED, |v| v.background(colors.line))
+            .when(Condition::FOCUSED, |v| v.background(colors.line))
             .on_press(move |_| done())
     };
     column([])

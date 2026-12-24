@@ -7,11 +7,18 @@ repository.workspace = true
 description = "A UI library for desktop apps"
 
 [features]
+default = ["kit"]
 automation = ["lorius-ui/automation"]
+kit = ["dep:lorius-kit"]
 
 [dependencies]
 lorius-gfx.workspace = true
+lorius-kit = { workspace = true, optional = true }
 lorius-ui.workspace = true
+
+[[example]]
+name = "kit"
+required-features = ["kit"]
 
 [[bin]]
 name = "lorius"

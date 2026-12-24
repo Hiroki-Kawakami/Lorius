@@ -222,6 +222,19 @@ pub struct WindowInfo {
 pub struct EventCx {
     pub(crate) close: bool,
     pub(crate) end_drag: bool,
+    /// What a drag handler keeps for the next event of the same drag.
+    pub(crate) held: Option<Held>,
+}
+
+/// A value held by the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Held {
+    /// The value before the drag.
+    pub(crate) from: f32,
+    /// The value last told.
+    pub(crate) last: f32,
+    /// How far from the middle of what it holds the pointer is.
+    pub(crate) off: f32,
 }
 
 impl EventCx {

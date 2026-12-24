@@ -23,7 +23,7 @@ use objc2_quartz_core::CADisplayLink;
 use super::keys::{edit_command, key_of, modifiers_of};
 use super::{KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, dispatch, window_changed};
 use crate::platform::{
-    Button, Event, KeyEvent, PointerButton, TextEvent, TextState, WindowEvent, WindowId,
+    Button, Event, KeyEvent, Pointer, PointerButton, TextEvent, TextState, WindowEvent, WindowId,
 };
 use lorius_gfx::Point;
 
@@ -89,12 +89,12 @@ define_class!(
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
-            self.send(WindowEvent::PointerMoved(self.location(event)));
+            self.send(WindowEvent::PointerMoved(self.pointer(event)));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            self.send(WindowEvent::PointerMoved(self.location(event)));
+            self.send(WindowEvent::PointerMoved(self.pointer(event)));
         }
 
         #[unsafe(method(mouseDown:))]
@@ -128,7 +128,7 @@ define_class!(
 
         #[unsafe(method(rightMouseDragged:))]
         fn right_mouse_dragged(&self, event: &NSEvent) {
-            self.send(WindowEvent::PointerMoved(self.location(event)));
+            self.send(WindowEvent::PointerMoved(self.pointer(event)));
         }
 
         #[unsafe(method(otherMouseDown:))]
@@ -143,7 +143,7 @@ define_class!(
 
         #[unsafe(method(otherMouseDragged:))]
         fn other_mouse_dragged(&self, event: &NSEvent) {
-            self.send(WindowEvent::PointerMoved(self.location(event)));
+            self.send(WindowEvent::PointerMoved(self.pointer(event)));
         }
 
         #[unsafe(method(scrollWheel:))]
@@ -293,6 +293,10 @@ impl View {
         }
     }
 
+    fn pointer(&self, event: &NSEvent) -> Pointer {
+        Pointer::mouse(self.location(event))
+    }
+
     fn button(&self, event: &NSEvent) -> PointerButton {
         let flags = event.modifierFlags();
         // A control-click is how one-button mice ask for the secondary action.
@@ -304,7 +308,7 @@ impl View {
             n => Button::Other(n.clamp(0, u8::MAX as isize) as u8),
         };
         PointerButton {
-            position: self.location(event),
+            pointer: self.pointer(event),
             button,
             modifiers: modifiers_of(flags),
             count: event.clickCount().max(1) as u32,

@@ -1,0 +1,51 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Buttons, fields and sliders that look alike, light and dark, as a [`Theme`] says.
+
+mod button;
+mod divider;
+mod slider;
+mod text_field;
+mod theme;
+
+use lorius_ui::App;
+
+pub use button::{Button, button};
+pub use divider::{Divider, divider};
+pub use slider::{Slider, slider};
+pub use text_field::{TextField, text_field};
+pub use theme::{Colors, Gloss, SliderStyles, Theme, theme};
+
+/// Makes the fonts of the parts known to the app. Without it, the system's stand in.
+pub fn load_fonts(app: &mut App) -> Result<(), String> {
+    app.register_font(SANS_FONT)?;
+    app.register_font(MONO_FONT)?;
+    Ok(())
+}
+
+const SANS_FONT: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
+const MONO_FONT: &[u8] = include_bytes!("../fonts/JetBrainsMono-Variable.ttf");
+
+#[cfg(test)]
+mod tests {
+    use lorius_ui::Family;
+    use lorius_ui::automation::TestApp;
+
+    use super::*;
+
+    #[test]
+    fn fonts_have_the_names_styles_use() {
+        TestApp::start(|app| {
+            for (font, family) in [(SANS_FONT, theme::SANS), (MONO_FONT, theme::MONO)] {
+                let name = app.register_font(font).unwrap();
+                assert!(
+                    matches!(family, Family::Named(used) if used == name),
+                    "{name}"
+                );
+            }
+        });
+    }
+}

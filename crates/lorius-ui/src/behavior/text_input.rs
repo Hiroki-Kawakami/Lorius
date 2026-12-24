@@ -13,10 +13,13 @@ use lorius_gfx::{Point, Rect, Size};
 
 use crate::behavior::text_edit::{EditCommand, Motion, TextEdit};
 use crate::core::component::{EventCx, ViewCx};
-use crate::core::element::{Built, Common, EventHandler, Interaction, Kind, Widget, impl_widget};
-use crate::core::geometry::RectExt;
+use crate::core::element::{
+    Built, Common, Element, EventHandler, Interaction, Kind, Widget, empty, impl_widget,
+};
+use crate::core::geometry::{Insets, RectExt};
 use crate::core::keymap::{Cancel, Confirm, Copy, Cut, Paste, Redo, SelectAll, Undo};
-use crate::core::layout::Pass;
+use crate::core::layout::{Offer, Pass};
+use crate::core::safe_area::Reach;
 use crate::core::style::Look;
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{Platform, TextEvent, TextState};
@@ -34,6 +37,22 @@ pub(crate) struct FieldSpec {
     on_change: Option<ChangeHandler>,
     on_submit: Option<EventHandler>,
     on_cancel: Option<EventHandler>,
+    leading: Option<Element>,
+    trailing: Option<Element>,
+}
+
+impl FieldSpec {
+    /// What goes before and after the text, as the field's children: both or neither.
+    pub(crate) fn take_sides(&mut self) -> Vec<Element> {
+        let sides = [self.leading.take(), self.trailing.take()];
+        if sides.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        sides
+            .into_iter()
+            .map(|side| side.unwrap_or_else(|| empty()))
+            .collect()
+    }
 }
 
 pub struct TextInput {
@@ -67,6 +86,20 @@ impl TextInput {
     /// Shown while the field is empty.
     pub fn placeholder(mut self: Box<Self>, text: impl Into<String>) -> Box<Self> {
         self.spec.placeholder = text.into();
+        self
+    }
+
+    /// Shows `element` before the text, a [`gap`](crate::ElementExt::gap) away. A press on it
+    /// goes to the field unless it takes presses itself.
+    pub fn leading(mut self: Box<Self>, element: Element) -> Box<Self> {
+        self.spec.leading = Some(element);
+        self
+    }
+
+    /// Shows `element` at the end of the field, as [`leading`](Self::leading) does before the
+    /// text.
+    pub fn trailing(mut self: Box<Self>, element: Element) -> Box<Self> {
+        self.spec.trailing = Some(element);
         self
     }
 
@@ -169,17 +202,63 @@ impl Pass<'_> {
         (Rc::clone(text), Rc::clone(placeholder))
     }
 
+    /// What is before and after the text, with the room each takes along with its gap.
+    fn field_sides(&mut self, index: usize) -> Vec<(usize, Size, f32)> {
+        let node = self.tree.node(index);
+        let (sides, gap) = (node.children.clone(), node.layout.gap.unwrap_or(0.0));
+        let offer = Offer {
+            width: None,
+            height: None,
+        };
+        let sized = sides.into_iter().map(|side| {
+            let size = self.measure(side, offer, Reach::default());
+            let room = if size.width > 0.0 {
+                size.width + gap
+            } else {
+                0.0
+            };
+            (side, size, room)
+        });
+        sized.collect()
+    }
+
     pub(crate) fn measure_field(&mut self, index: usize) -> Size {
         let (text, placeholder) = self.shape_field(index);
-        Size {
+        let mut size = Size {
             // With room for the caret at the end.
             width: text.width.max(placeholder.width) + 1.0,
             height: self.tree.node(index).text_style.line_height,
+        };
+        for (_, side, room) in self.field_sides(index) {
+            size.width += room;
+            size.height = size.height.max(side.height);
         }
+        size
+    }
+
+    /// Places what is beside the text, and makes that room part of the field's padding.
+    pub(crate) fn place_field(&mut self, index: usize, content: Rect) {
+        let sides = self.field_sides(index);
+        let mut taken = Insets::ZERO;
+        for (at, (side, size, room)) in sides.into_iter().enumerate() {
+            let x = if at == 0 {
+                taken.left = room;
+                content.x
+            } else {
+                taken.right = room;
+                content.x + content.width - size.width
+            };
+            let y = content.y + (content.height - size.height) / 2.0;
+            let frame = Rect::new(x, y, size.width, size.height);
+            self.place(side, frame, Reach::default());
+        }
+        let node = self.tree.node_mut(index);
+        node.padding = node.padding.zip(taken, |padding, side| padding + side);
+        self.scroll_field(index, content.width - taken.horizontal());
     }
 
     /// Moves the field's text along as little as keeps its caret inside `width`.
-    pub(crate) fn scroll_field(&mut self, index: usize, width: f32) {
+    fn scroll_field(&mut self, index: usize, width: f32) {
         let (text, _) = self.shape_field(index);
         if let NodeKind::TextInput(field) = &mut self.tree.node_mut(index).kind {
             let caret = text.caret_x(field.edit.caret());

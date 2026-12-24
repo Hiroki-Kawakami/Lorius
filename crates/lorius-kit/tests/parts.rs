@@ -1,0 +1,227 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! What the parts do when used, and how a theme reaches them.
+
+use std::path::PathBuf;
+
+use lorius_gfx::Rect;
+use lorius_kit::{Theme, button, divider, load_fonts, slider, text_field};
+use lorius_ui::automation::{TestApp, open};
+use lorius_ui::*;
+
+struct Form {
+    values: Values,
+}
+
+#[derive(Clone)]
+struct Values {
+    theme: State<Theme>,
+    presses: State<u32>,
+    name: State<String>,
+    level: State<f32>,
+}
+
+impl Values {
+    fn new() -> Self {
+        Self {
+            theme: state(Theme::light()),
+            presses: state(0),
+            name: state(String::new()),
+            level: state(20.0),
+        }
+    }
+}
+
+impl Component for Form {
+    type State = NodeHandle;
+
+    fn init(&self, cx: &mut InitCx) -> NodeHandle {
+        cx.node_handle()
+    }
+
+    fn view(&self, field: &NodeHandle, cx: &mut ViewCx) -> Element {
+        let values = self.values.clone();
+        let theme = cx.read(&values.theme);
+        cx.provide(theme);
+        let focusing = field.clone();
+        column([
+            button("Edit").on_press(move |_| {
+                values.presses.update(|n| *n += 1);
+                focusing.focus();
+            }),
+            button("Off").danger().on_press(|_| {}).disabled(true),
+            text_field(cx.read(&values.name))
+                .placeholder("Name")
+                .trailing(text("ms"))
+                .track(field)
+                .on_change(move |text, _| values.name.set(text.into())),
+            slider(cx.read(&values.level), 0.0..=100.0)
+                .step(5.0)
+                .on_change(move |level, _| values.level.set(level))
+                .width(211.0),
+        ])
+        .align(Align::Start)
+        .gap(40.0)
+        .padding(20.0)
+    }
+}
+
+fn show(values: &Values) -> TestApp {
+    let values = values.clone();
+    open(Form { values }, 300.0, 300.0)
+}
+
+#[test]
+fn parts_do_what_they_say() {
+    let values = Values::new();
+    let mut app = show(&values);
+    app.find("button 'Edit'").click();
+    assert_eq!(values.presses.get(), 1);
+    assert!(app.find("text-input 'Name'").is("focused"));
+    app.type_text("abc");
+    assert_eq!(values.name.get(), "abc");
+    app.find("slider").drag(-41.0, 0.0);
+    assert_eq!(values.level.get(), 30.0);
+    app.key("shift-tab");
+    assert!(app.find("slider").is("focused"));
+    app.key("left");
+    assert_eq!(app.find("slider").value().unwrap(), "25");
+    assert!(app.find("button 'Off'").is("disabled"));
+}
+
+#[test]
+fn themes_change_sizes() {
+    let values = Values::new();
+    let mut app = show(&values);
+    let parts = ["button 'Edit'", "text-input", "slider"];
+    let mut heights = || parts.map(|part| app.find(part).frame().height);
+    assert_eq!(heights(), [24.0; 3]);
+
+    let mut theme = Theme::light();
+    theme.control = style().height(32.0);
+    values.theme.set(theme.clone());
+    assert_eq!(heights(), [32.0; 3]);
+
+    theme.button = style().height(20.0);
+    theme.slider.whole = style().height(40.0);
+    values.theme.set(theme);
+    assert_eq!(heights(), [20.0, 32.0, 40.0]);
+}
+
+#[test]
+fn a_wider_thumb_moves_less_far() {
+    let values = Values::new();
+    let mut app = show(&values);
+    let mut theme = Theme::light();
+    theme.slider.thumb = style().width(61.0);
+    values.theme.set(theme);
+    // From the middle, half of the 150 points the thumb can move.
+    app.find("slider").drag(-75.0, 0.0);
+    assert_eq!(values.level.get(), 0.0);
+}
+
+struct Divided;
+
+impl Component for Divided {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        column([
+            row([]).height(10.0),
+            divider().label("across"),
+            row([row([]).width(20.0), divider().label("down").basis(3.0)])
+                .align(Align::Center)
+                .grow(1.0),
+        ])
+    }
+}
+
+#[test]
+fn dividers_go_across_what_they_are_in() {
+    let mut app = open(Divided, 100.0, 60.0);
+    let mut frame = |name: &str| app.find(name).frame();
+    assert_eq!(frame("'across'"), Rect::new(0.0, 10.0, 100.0, 1.0));
+    assert_eq!(frame("'down'"), Rect::new(20.0, 11.0, 3.0, 49.0));
+}
+
+struct Asked {
+    theme: Theme,
+    asked: Style,
+}
+
+impl Component for Asked {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.theme.clone());
+        column([
+            button("Plain").style(self.asked.clone()),
+            button("Primary").primary().style(self.asked.clone()),
+            text_field("Field").style(self.asked.clone()),
+        ])
+        .gap(8.0)
+        .padding(8.0)
+    }
+}
+
+#[test]
+fn what_a_part_is_asked_wins_over_the_theme() {
+    let picture = |name: &str, theme: &Theme, asked: Style| {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let theme = theme.clone();
+        open(Asked { theme, asked }, 100.0, 120.0).snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let round = || style().radius(12.0);
+    let plain = Theme::light();
+    let mut square = Theme::light();
+    square.control = style().radius(0.0);
+
+    let asked = picture("asked.png", &plain, round());
+    assert!(picture("square.png", &square, style()) != asked);
+    assert!(picture("square-asked.png", &square, round()) == asked);
+    square.control = round();
+    assert!(picture("round.png", &square, style()) == asked);
+}
+
+#[test]
+fn a_tap_leaves_no_hover_behind() {
+    let picture = |app: &mut TestApp, name: &str| {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let mut app = open(Plain, 100.0, 40.0);
+    let before = picture(&mut app, "before.png");
+    app.find("button").tap();
+    assert!(picture(&mut app, "tapped.png") == before);
+    app.find("button").hover();
+    assert!(picture(&mut app, "hovered.png") != before);
+}
+
+struct Plain;
+
+impl Component for Plain {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        row([button("Plain").on_press(|_| {})]).padding(8.0)
+    }
+}
+
+#[test]
+fn fonts_load() {
+    TestApp::start(|app| {
+        load_fonts(app).unwrap();
+        app.open(window("Test"), Plain);
+    });
+}

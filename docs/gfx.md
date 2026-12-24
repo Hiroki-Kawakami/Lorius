@@ -39,10 +39,12 @@ Rects are in points, y downward, and `Canvas::new` takes the physical pixels per
 
 Colors are sRGB-encoded and blend as encoded, as in browsers and design tools. Targets hold premultiplied colors, so an image that was drawn by a `Renderer` needs `Alpha::Premultiplied`.
 
+`Color::oklch` makes a color of lightness, chroma and hue, and `mix` mixes two in OKLab, both as in CSS. `over` gives the one color that two drawn over each other show.
+
 ### Boxes
 
 - The border lies inside the edge and over the fill: a translucent border shows the fill under it.
-- Fills and borders are a color or a `LinearGradient` of up to 4 colors, whose angle is in degrees clockwise from upward, as in CSS. `LinearGradient::length` turns a distance in points into a stop.
+- Fills and borders are a color or a `LinearGradient` of up to 4 colors, whose angle is in degrees clockwise from upward, as in CSS. `LinearGradient::length` turns a distance in points into a stop. `ends_within` limits what is at the ends of a gradient of 4 colors to a number of points, whatever the size of the box.
 - Radii that do not fit are scaled down together, as in CSS.
 
 ### Thin lines

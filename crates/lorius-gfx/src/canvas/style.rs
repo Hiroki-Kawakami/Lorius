@@ -65,6 +65,8 @@ pub struct LinearGradient {
     pub(super) angle: f32,
     pub(super) colors: [Color; 4],
     pub(super) stops: [f32; 4],
+    /// In points, the longest the first and the last step between colors may be.
+    pub(super) ends: f32,
 }
 
 impl LinearGradient {
@@ -78,7 +80,24 @@ impl LinearGradient {
             angle,
             colors: std::array::from_fn(|i| stop(i).1),
             stops: std::array::from_fn(|i| stop(i).0),
+            ends: f32::INFINITY,
         }
+    }
+
+    /// Of 4 stops, moves the middle two toward the ends where they are further from them than
+    /// `length` points, so that what is at the ends does not grow with the box.
+    pub fn ends_within(self, length: f32) -> Self {
+        Self {
+            ends: length,
+            ..self
+        }
+    }
+
+    /// The stops along a line of `length` points.
+    pub(super) fn stops_along(&self, length: f32) -> [f32; 4] {
+        let [start, first, last, end] = self.stops;
+        let reach = self.ends / length;
+        [start, first.min(start + reach), last.max(end - reach), end]
     }
 
     /// How long the line toward `angle` is in a box of `size`, in points.

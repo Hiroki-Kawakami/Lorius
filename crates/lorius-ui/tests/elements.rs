@@ -235,6 +235,151 @@ fn drags_follow_the_pointer() {
     assert_eq!(app.find("slider").value().unwrap(), "0.75");
 }
 
+/// Buttons that count into the state, and a slider, in what scrolls downward.
+fn touch_app(slid: State<f32>) -> TestApp {
+    show(0, move |presses, _, cx| {
+        let pressed = presses.clone();
+        let sliding = slid.clone();
+        let slide = Slide {
+            value: cx.read(&slid),
+            min: 0.0,
+            max: 10.0,
+            step: 1.0,
+            thumb: 10.0,
+        };
+        let content = column([
+            button("Add", move |_| pressed.update(|n| *n += 1)).size(60.0, 20.0),
+            text("").label("count").value(&cx.read(presses).to_string()),
+            row([])
+                .on_slide(slide, move |value, _| sliding.set(value))
+                .size(210.0, 20.0),
+            row([]).height(400.0),
+        ])
+        .gap(30.0)
+        .align(Align::Start)
+        .padding(20.0);
+        scroll(Direction::Column, content)
+    })
+}
+
+#[test]
+fn fingers_tap_and_reach_a_little_outside() {
+    let mut app = touch_app(state(5.0));
+    app.find("button").tap();
+    app.find("button").tap_off(0.0, 18.0);
+    assert_eq!(app.find("'count'").value().unwrap(), "2");
+    app.find("button").tap_off(0.0, 25.0);
+    app.find("button").swipe(0.0, -30.0);
+    app.find("button").cancelled_swipe(2.0, 0.0);
+    assert_eq!(app.find("'count'").value().unwrap(), "2");
+}
+
+#[test]
+fn a_finger_presses_what_is_nearest() {
+    let mut app = show(String::new(), |pressed, _, cx| {
+        let press = |name: &'static str| {
+            let pressed = pressed.clone();
+            button(name, move |_| pressed.set(name.into())).size(20.0, 20.0)
+        };
+        column([
+            row([press("A"), press("B")]).gap(10.0).padding(20.0),
+            text("").label("pressed").value(&cx.read(pressed)),
+        ])
+    });
+    app.find("button 'A'").tap_off(13.0, 0.0);
+    assert_eq!(app.find("'pressed'").value().unwrap(), "A");
+    app.find("button 'A'").tap_off(17.0, 0.0);
+    assert_eq!(app.find("'pressed'").value().unwrap(), "B");
+    app.find("button 'A'").tap_off(25.0, 0.0);
+    assert_eq!(app.find("'pressed'").value().unwrap(), "B");
+}
+
+#[test]
+fn drags_tell_what_points_and_are_cancelled() {
+    let phases = Rc::new(RefCell::new(Vec::new()));
+    let told = Rc::clone(&phases);
+    let component = Shown {
+        initial: (),
+        view: move |_: &State<()>, _: &[NodeHandle; 2], _: &mut ViewCx| {
+            let told = Rc::clone(&told);
+            let element: Element = row([])
+                .label("sheet")
+                .on_drag(move |drag, _| told.borrow_mut().push((drag.phase, drag.pointer)));
+            element
+        },
+    };
+    let mut app = open(component, 200.0, 100.0);
+    app.find("'sheet'").cancelled_swipe(0.0, 40.0);
+    let phases = phases.borrow();
+    assert_eq!(phases[0], (DragPhase::Start, PointerKind::Touch));
+    assert_eq!(phases.last().unwrap().0, DragPhase::Cancel);
+    assert!(phases.iter().all(|(phase, _)| *phase != DragPhase::End));
+}
+
+#[test]
+fn sliders_slide_by_thumb_track_and_keys() {
+    let value = state(5.0);
+    let mut app = touch_app(value.clone());
+    app.find("slider").drag(43.0, 0.0);
+    assert_eq!(value.get(), 7.0);
+    assert_eq!(app.find("slider").value().unwrap(), "7");
+    app.find("slider").click();
+    assert_eq!(value.get(), 5.0);
+    app.key("tab");
+    app.key("tab");
+    assert!(app.find("slider").is("focused"));
+    app.key("right");
+    app.key("up");
+    app.key("left");
+    assert_eq!(value.get(), 6.0);
+    app.key("end");
+    app.key("right");
+    assert_eq!(value.get(), 10.0);
+    app.key("home");
+    assert_eq!(value.get(), 0.0);
+}
+
+#[test]
+fn a_finger_slides_along_and_scrolls_across() {
+    let value = state(5.0);
+    let mut app = touch_app(value.clone());
+    app.find("slider").swipe(40.0, 5.0);
+    assert_eq!(value.get(), 7.0);
+    app.find("slider").swipe(5.0, 40.0);
+    assert_eq!(value.get(), 7.0);
+    app.find("slider").cancelled_swipe(-60.0, 0.0);
+    assert_eq!(value.get(), 7.0);
+}
+
+#[test]
+fn what_is_beside_the_text_of_a_field_belongs_to_it() {
+    let mut app = show(String::new(), |value, _, cx| {
+        let (typed, cleared) = (value.clone(), value.clone());
+        column([text_input(cx.read(value))
+            .placeholder("Delay")
+            .leading(text("in").label("lead"))
+            .trailing(row([
+                text("ms").label("unit"),
+                button("Clear", move |_| cleared.set(String::new())),
+            ]))
+            .gap(6.0)
+            .padding(4.0)
+            .on_change(move |text, _| typed.set(text.into()))])
+    });
+    app.find("'lead'").click();
+    assert!(app.find("text-input 'Delay'").is("focused"));
+    app.type_text("12");
+    assert_eq!(app.find("text-input").value().unwrap(), "12");
+    let field = app.find("text-input").frame();
+    let unit = app.find("button 'Clear'").frame();
+    assert_eq!(app.find("'lead'").frame().x, field.x + 4.0);
+    assert_eq!(unit.x + unit.width, field.x + field.width - 4.0);
+    app.find("button 'Clear'").click();
+    assert_eq!(app.find("text-input").value().unwrap(), "");
+    app.find("'unit'").tap();
+    assert!(app.find("text-input").is("focused"));
+}
+
 struct Clock;
 
 impl Component for Clock {

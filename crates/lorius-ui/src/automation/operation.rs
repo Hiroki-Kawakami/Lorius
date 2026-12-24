@@ -15,7 +15,8 @@ use crate::core::keymap::Keystroke;
 use crate::core::semantics::{Item, Query};
 use crate::core::window::Window;
 use crate::platform::{
-    Button, Event, Modifiers, Platform, PointerButton, TextEvent, WindowEvent, WindowId,
+    Button, Event, Modifiers, Platform, Pointer, PointerButton, PointerKind, TextEvent,
+    WindowEvent, WindowId,
 };
 use crate::text::cluster;
 
@@ -40,6 +41,23 @@ pub enum Operation {
     },
     /// Holds the primary button from the middle of the element on, moving by `x` and `y`.
     Drag { target: String, x: f32, y: f32 },
+    /// Touches the element with a finger and lifts it, `x` and `y` from its middle.
+    Tap {
+        target: String,
+        #[serde(default)]
+        x: f32,
+        #[serde(default)]
+        y: f32,
+    },
+    /// Moves a finger from the middle of the element by `x` and `y`.
+    Swipe {
+        target: String,
+        x: f32,
+        y: f32,
+        /// Has the system take the finger away at the end instead of lifting it.
+        #[serde(default)]
+        cancel: bool,
+    },
     /// Moves the pointer over the element.
     Hover { target: String },
     /// Turns the wheel over the element, to show what is `x` further right and `y` further
@@ -84,6 +102,18 @@ pub struct Found {
     pub states: Vec<String>,
     /// Left, top, width and height in its window.
     pub frame: [f32; 4],
+}
+
+fn mouse(at: Point) -> Pointer {
+    Pointer::mouse(at)
+}
+
+fn finger(at: Point) -> Pointer {
+    Pointer {
+        kind: PointerKind::Touch,
+        id: 1,
+        position: at,
+    }
 }
 
 /// Does operations to the windows of `runtime`.
@@ -136,34 +166,47 @@ impl Operator<'_> {
                     Button::Primary
                 };
                 for count in 1..=(*count).max(1) {
-                    self.press(window, at, button, count);
-                    self.release(window, at, button, count);
+                    self.press(window, mouse(at), button, count);
+                    self.release(window, mouse(at), button, count);
                 }
+            }
+            Operation::Tap { target, x, y } => {
+                let (window, middle) = self.point_at(target, true)?;
+                let at = finger(Point {
+                    x: middle.x + x,
+                    y: middle.y + y,
+                });
+                self.press(window, at, Button::Primary, 1);
+                self.release(window, at, Button::Primary, 1);
             }
             Operation::Hover { target } => {
                 let (window, at) = self.point_at(target, false)?;
-                self.point(window, at, WindowEvent::PointerMoved);
+                self.point(window, mouse(at), WindowEvent::PointerMoved);
             }
             Operation::Drag { target, x, y } => {
-                const STEPS: u8 = 8;
                 let (window, from) = self.point_at(target, true)?;
-                let along = |part: f32| Point {
-                    x: from.x + x * part,
-                    y: from.y + y * part,
-                };
-                self.press(window, from, Button::Primary, 1);
-                for step in 1..=STEPS {
-                    let at = along(f32::from(step) / f32::from(STEPS));
-                    self.point(window, at, WindowEvent::PointerMoved);
-                    self.settle();
+                let end = self.hold(window, mouse(from), *x, *y);
+                self.release(window, end, Button::Primary, 1);
+            }
+            Operation::Swipe {
+                target,
+                x,
+                y,
+                cancel,
+            } => {
+                let (window, from) = self.point_at(target, true)?;
+                let end = self.hold(window, finger(from), *x, *y);
+                if *cancel {
+                    self.point(window, end, WindowEvent::PointerCancelled);
+                } else {
+                    self.release(window, end, Button::Primary, 1);
                 }
-                self.release(window, along(1.0), Button::Primary, 1);
             }
             Operation::Scroll { target, x, y } => {
                 let (window, at) = self.point_at(target, false)?;
                 let delta = Point { x: -x, y: -y };
-                self.point(window, at, |position| WindowEvent::Scroll {
-                    position,
+                self.point(window, mouse(at), |pointer| WindowEvent::Scroll {
+                    position: pointer.position,
                     delta,
                 });
             }
@@ -317,18 +360,37 @@ impl Operator<'_> {
     }
 
     /// Sends what `event` makes of `at`, which is in the window, to what is there.
-    fn point(&mut self, window: WindowId, at: Point, event: impl FnOnce(Point) -> WindowEvent) {
+    fn point(&mut self, window: WindowId, at: Pointer, event: impl FnOnce(Pointer) -> WindowEvent) {
         if let Some(open) = self.runtime.windows.get(&window) {
-            let (surface, at) = open.surface_at(at);
-            self.send(surface, event(at));
+            let (surface, position) = open.surface_at(at.position);
+            self.send(surface, event(Pointer { position, ..at }));
         }
     }
 
-    fn press(&mut self, window: WindowId, at: Point, button: Button, count: u32) {
-        self.point(window, at, WindowEvent::PointerMoved);
-        self.point(window, at, |position| {
+    /// Presses at `from` and moves by `x` and `y`. Returns where that is.
+    fn hold(&mut self, window: WindowId, from: Pointer, x: f32, y: f32) -> Pointer {
+        const STEPS: u8 = 8;
+        self.press(window, from, Button::Primary, 1);
+        let mut at = from;
+        for step in 1..=STEPS {
+            let part = f32::from(step) / f32::from(STEPS);
+            at.position = Point {
+                x: from.position.x + x * part,
+                y: from.position.y + y * part,
+            };
+            self.point(window, at, WindowEvent::PointerMoved);
+            self.settle();
+        }
+        at
+    }
+
+    fn press(&mut self, window: WindowId, at: Pointer, button: Button, count: u32) {
+        if !at.is_touch() {
+            self.point(window, at, WindowEvent::PointerMoved);
+        }
+        self.point(window, at, |pointer| {
             WindowEvent::PointerDown(PointerButton {
-                position,
+                pointer,
                 button,
                 modifiers: Modifiers::default(),
                 count,
@@ -337,10 +399,10 @@ impl Operator<'_> {
         self.settle();
     }
 
-    fn release(&mut self, window: WindowId, at: Point, button: Button, count: u32) {
-        self.point(window, at, |position| {
+    fn release(&mut self, window: WindowId, at: Pointer, button: Button, count: u32) {
+        self.point(window, at, |pointer| {
             WindowEvent::PointerUp(PointerButton {
-                position,
+                pointer,
                 button,
                 modifiers: Modifiers::default(),
                 count,

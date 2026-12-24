@@ -1,6 +1,6 @@
 # lorius-ui
 
-Elements, state, layout, text, input and windows for desktop apps. It has no buttons or themes of its own: it has what they are made of. Only macOS is implemented.
+Elements, state, layout, text, input and windows for desktop apps. It has no buttons or themes of its own: it has what they are made of, and [lorius-kit](kit.md) makes them. Only macOS is implemented.
 
 ```rust
 use lorius::*;
@@ -62,7 +62,26 @@ fn main() -> lorius::gfx::Result<()> {
 
 `ElementExt` holds what can be set on any of them, `PaintExt` how a box looks, and `InteractExt` what it responds to. A component library makes its parts by implementing `Widget`: what a view sets on such a part goes to the element it is built of, and wins over what that sets itself.
 
-`when(condition, visual)` changes the look while a condition holds, such as `Condition::HOVERED`; later calls win. It runs no view. `FOCUS_VISIBLE` is the focus moved by the keyboard, the one to show a ring for. With `state_source` and `inherit_state`, a part follows the condition of what it is in.
+A `Style` holds what `PaintExt` and the layout methods of `ElementExt` set, under the same names, to give to any element with `style`:
+
+```rust
+let pill = style().radius(16.0).padding_xy(14.0, 0.0);
+row([...]).style(pill)
+```
+
+The order of calls matters only where two set the same thing: the later wins.
+
+`when` changes the look while a condition holds:
+
+```rust
+.when(Condition::HOVERED, |v| v.background(hover).border(1.0, line))
+```
+
+`v` starts with nothing set. The closure runs at once and only its result is kept, so a change of condition runs no view. `FOCUS_VISIBLE` is the focus moved by the keyboard, the one to show a ring for, and `FOCUS_WITHIN` holds for everything around the focus too.
+
+Where several conditions hold, all of them show. Where they set the same thing, such as the background, the strongest wins, in whatever order they were written. From the weakest: `HOVERED`, `SELECTED`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`. Joined ones, such as `SELECTED | HOVERED`, hold when all do and win over each of them alone.
+
+With `state_source` and `inherit_state`, a part follows the condition of what it is in, and leaves the pointer to that.
 
 `clip` keeps what an element holds inside its border and rounded corners.
 
@@ -90,8 +109,21 @@ What the system puts over the edges of a window, such as a title bar's buttons, 
 ## Input
 
 - `on_click` is for the pointer alone. `on_press` is a button: it takes the focus from Tab, and Space and Enter press it.
-- `on_drag` gets every move until the button goes up, wherever the pointer is.
+- `on_drag` gets every move until the button goes up, wherever the pointer is. `DragPhase::Cancel` comes instead when the system takes the pointer away: undo what the drag did.
+- `on_slide` is a slider: it takes drags, presses beside the thumb and keys, and tells the new value.
 - Handlers get an `EventCx`, to close the window, open another or quit.
+
+### Fingers
+
+The same handlers serve a mouse, a pen and fingers, with these differences for fingers:
+
+- Nothing is hovered.
+- What is smaller than 40 points can be pressed from a little outside, the nearest first. How it looks and is laid out does not change.
+- The focus moves and the caret is placed when the finger lifts, not when it goes down.
+- A finger that moves away in a direction something around can scroll no longer presses anything.
+- An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so.
+
+One finger is followed at a time. No system sends fingers yet, and they do not scroll by themselves; [automation](automation.md) can simulate them.
 
 ### Keys
 
@@ -103,13 +135,13 @@ actions![Save, Rename];
 app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
 ```
 
-`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
 
 Tab goes through what is `focusable`. A collection counts once, and arrows move inside it.
 
 ### Text input
 
-`text_input` shows the value a view gives it and tells of each change with `on_change`; the view stores it. While an input method composes, nothing is told until it ends. `on_submit` is Enter.
+`text_input` shows the value a view gives it and tells of each change with `on_change`; the view stores it. While an input method composes, nothing is told until it ends. `on_submit` is Enter. `leading` and `trailing` put elements inside the field, beside the text; a press on them goes to the field unless they take it.
 
 ## Popovers and dialogs
 
@@ -128,7 +160,7 @@ Windows draw only when something changed.
 ```
 crates/lorius-ui/src/
   core/        elements, the tree, state, layout, focus and keys
-  behavior/    pressing and text fields, without a look
+  behavior/    pressing, sliding and text fields, without a look
   text/        shaping and rasterizing with the system's fonts
   render/      from the tree to a gfx canvas
   platform/    the boundary to the system, and one without a screen

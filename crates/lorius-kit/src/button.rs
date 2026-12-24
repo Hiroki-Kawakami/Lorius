@@ -1,0 +1,182 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use lorius_gfx::{Color, Point};
+use lorius_ui::{
+    Align, Built, Common, Condition, Interact, Interaction, Justify, Look, Paint, PaintExt, Style,
+    TextStyle, ViewCx, Widget, row, style, text,
+};
+
+use crate::theme::{BLACK, Theme, WHITE, control, face, fainter, rim, theme};
+
+const NO_SHEEN: [f32; 3] = [0.0; 3];
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Plain,
+    Primary,
+    Danger,
+    Quiet,
+}
+
+pub struct Button {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    label: String,
+    kind: Kind,
+}
+
+/// A button saying `label`, for [`on_press`](lorius_ui::PressExt::on_press).
+pub fn button(label: impl Into<String>) -> Box<Button> {
+    Box::new(Button {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        label: label.into(),
+        kind: Kind::Plain,
+    })
+}
+
+impl Button {
+    /// Stands out as what is most likely wanted. One in a view is enough.
+    pub fn primary(mut self: Box<Self>) -> Box<Self> {
+        self.kind = Kind::Primary;
+        self
+    }
+
+    /// Warns of what cannot be undone.
+    pub fn danger(mut self: Box<Self>) -> Box<Self> {
+        self.kind = Kind::Danger;
+        self
+    }
+
+    /// Shows no box until the pointer is on it.
+    pub fn quiet(mut self: Box<Self>) -> Box<Self> {
+        self.kind = Kind::Quiet;
+        self
+    }
+}
+
+impl Paint for Button {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl Interact for Button {
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
+    }
+}
+
+impl Widget for Button {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let theme = theme(cx);
+        let shape = control()
+            .padding_xy(10.0, 0.0)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .text_style(TextStyle {
+                weight: 500,
+                ..theme.text
+            });
+        let all = |under: Style| {
+            under
+                .style(theme.control.clone())
+                .style(theme.button.clone())
+        };
+        // What the theme sets for all buttons goes under the face of the kinds that stand out.
+        let look = match self.kind {
+            Kind::Plain => all(shape.style(plain(&theme))),
+            Kind::Primary => all(shape)
+                .style(solid(&theme, theme.colors.accent_solid))
+                .style(theme.primary.clone()),
+            Kind::Danger => all(shape)
+                .style(solid(&theme, theme.colors.danger_solid))
+                .style(theme.danger.clone()),
+            Kind::Quiet => all(shape).style(quiet(&theme)).style(theme.quiet.clone()),
+        };
+        let mut element = row([text(self.label).max_lines(1)])
+            .style(look)
+            .look(self.look);
+        *element.interaction_mut() = self.interaction;
+        element.into()
+    }
+}
+
+fn plain(theme: &Theme) -> Style {
+    let (colors, gloss) = (&theme.colors, theme.gloss);
+    let hovered = |color| fainter(color, 1.2);
+    style()
+        .foreground(colors.ink)
+        .background(face(gloss.face, gloss.sheen))
+        .border(gloss.rim, rim(gloss.glint, gloss.line))
+        .inner_shadow(Point::default(), 3.0, gloss.glow)
+        .when(Condition::HOVERED, |v| {
+            v.background(face(gloss.face_hovered, gloss.sheen))
+                .border(gloss.rim, rim(hovered(gloss.glint), hovered(gloss.line)))
+        })
+        .when(Condition::PRESSED, |v| {
+            v.background(face(gloss.face_pressed, NO_SHEEN))
+                .border(gloss.rim, rim(gloss.line, gloss.line))
+                .inner_shadow(Point::default(), 3.0, gloss.glow.alpha(0.0))
+        })
+        .when(Condition::FOCUS_VISIBLE, |v| {
+            v.border(gloss.focus_rim, rim(colors.accent, colors.accent))
+        })
+        .style(disabled(theme))
+}
+
+fn solid(theme: &Theme, color: Color) -> Style {
+    let (accent, gloss) = (theme.colors.accent, theme.gloss);
+    style()
+        .foreground(WHITE)
+        .background(face(color, [0.055, 0.0, 0.025]))
+        .border(gloss.rim, rim(WHITE.alpha(0.375), WHITE.alpha(0.225)))
+        .when(Condition::HOVERED, |v| {
+            v.background(face(color, [0.135, 0.08, 0.105]))
+        })
+        .when(Condition::PRESSED, |v| {
+            v.background(face(color.mix(BLACK, 0.22), NO_SHEEN))
+        })
+        .when(Condition::FOCUS_VISIBLE, |v| {
+            v.border(gloss.focus_rim, rim(WHITE, WHITE))
+                .outline(1.5, 0.0, accent)
+        })
+        .style(disabled(theme))
+}
+
+/// Only an outline, whatever the button is.
+fn disabled(theme: &Theme) -> Style {
+    let line = fainter(theme.gloss.line, 0.5);
+    style().when(Condition::DISABLED, |v| {
+        v.foreground(theme.colors.ink_faint)
+            .background(face(Color::TRANSPARENT, NO_SHEEN))
+            .border(theme.gloss.rim, rim(line, line))
+            .inner_shadow(Point::default(), 3.0, Color::TRANSPARENT)
+    })
+}
+
+fn quiet(theme: &Theme) -> Style {
+    let (colors, gloss) = (&theme.colors, theme.gloss);
+    style()
+        .foreground(colors.ink)
+        .background(face(Color::TRANSPARENT, NO_SHEEN))
+        .when(Condition::HOVERED, |v| {
+            v.background(face(gloss.face_hovered, NO_SHEEN))
+        })
+        .when(Condition::PRESSED, |v| {
+            v.background(face(gloss.face_pressed, NO_SHEEN))
+        })
+        .when(Condition::FOCUS_VISIBLE, |v| {
+            v.border(gloss.focus_rim, rim(colors.accent, colors.accent))
+        })
+        .when(Condition::DISABLED, |v| v.foreground(colors.ink_faint))
+}

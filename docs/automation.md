@@ -81,6 +81,10 @@ It must mean exactly one element; otherwise the operation fails and lists what t
 
 Before the pointer goes to an element, what it is in scrolls to show it. The operation fails if the element is disabled or if something covers it.
 
+## Fingers
+
+`tap` touches an element and `swipe` moves a finger from its middle, also on a computer without a touch screen. `tap` can miss the middle by a distance, to try what is reached from outside. `cancelled_swipe` ends with the system taking the finger away. What is different for fingers is in [ui.md](ui.md#fingers).
+
 ## Pictures
 
 `snapshot` draws the window with its popovers and dialogs once more, and needs no permission. It shows what the app draws, not what the system adds, such as window buttons and the shadow of a dialog.

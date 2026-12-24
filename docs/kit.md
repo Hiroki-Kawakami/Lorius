@@ -1,0 +1,101 @@
+# lorius-kit
+
+Buttons, text fields, sliders and dividers with a look, on top of [lorius-ui](ui.md). It comes with `lorius` as `lorius::kit`, unless the default features are off.
+
+```rust
+use lorius::kit::{button, slider, text_field, theme};
+use lorius::*;
+
+fn view(&self, s: &Settings, cx: &mut ViewCx) -> Element {
+    let theme = theme(cx);
+    let (typed, level) = (s.name.clone(), s.level.clone());
+    column([
+        text_field(cx.read(&s.name))
+            .placeholder("Name")
+            .on_change(move |text, _| typed.set(text.into())),
+        slider(cx.read(&s.level), 0.0..=100.0)
+            .step(1.0)
+            .on_change(move |value, _| level.set(value)),
+        button("Apply").primary().on_press(|_| apply()),
+    ])
+    .gap(theme.gap)
+    .padding(16.0)
+    .text_style(theme.text)
+    .background(theme.colors.surface)
+    .foreground(theme.colors.ink)
+}
+
+fn main() -> lorius::gfx::Result<()> {
+    run(|app| {
+        if let Err(e) = kit::load_fonts(app) {
+            eprintln!("fonts: {e}");
+        }
+        app.open(window("Settings"), Main)
+    })
+}
+```
+
+`cargo run -p lorius --example kit` shows every part and what a theme changes.
+
+## Parts
+
+What can be set on any element works on all of them too, with the same methods: `button("OK").radius(12.0)`.
+
+| | |
+|---|---|
+| `button` | `primary` for what is most likely wanted, `danger` for what cannot be undone, `quiet` for one without a box. `on_press` runs on a click, a tap, Space and Enter |
+| `text_field` | `leading` and `trailing` put an icon or a unit inside, `invalid` marks it. The rest is as on `text_input` |
+| `slider` | a value in a range, any or by `step`. Arrow keys, Home and End move it |
+| `divider` | a line between regions, across the row or column it is in. `basis` makes it thicker |
+
+A text field and a slider need a width, or `grow`, where nothing stretches them.
+
+## Themes
+
+Parts follow the system between light and dark. To change something, change a `Theme` and provide it in a component above them:
+
+```rust
+let system = cx.window().appearance;
+let mut theme = Theme::of(cx.read(&system));
+theme.set_accent(150.0);
+theme.set_text_size(13.5);
+theme.control = style().height(32.0).radius(7.0);
+theme.button = style()
+    .padding_xy(15.0, 0.0)
+    .when(Condition::HOVERED, |v| v.background(hover));
+cx.provide(theme);
+```
+
+`Theme::light()` and `Theme::dark()` stay as they are whatever the system does. `theme(cx)` gives the theme in force: to change only some of it for what is below, or for elements of one's own.
+
+| | |
+|---|---|
+| `colors` | by role. `set_accent` sets both accents from a hue of OKLCH in degrees, so that white text on them can be read at any |
+| `gloss` | the faces, lines and light that parts share |
+| `text`, `mono`, `gap` | for the app's own elements as much as for the parts. `set_text_size` sets sizes and line heights |
+| `control` | a `Style` for buttons and fields. Sliders take its height |
+| `button`, `field` | over `control` |
+| `primary`, `danger`, `quiet` | over `button`, each for its kind |
+| `slider` | a `Style` each for `whole`, `track`, `filled` and `thumb` |
+| `divider` | a `Style` |
+
+The styles are empty at first. A part makes its look from `colors`, `gloss` and `text`, then lays over it, in this order, the styles of the theme and what is set on the part itself. The faces of `primary`, `danger` and `quiet` come after `button`, so that a background for buttons leaves those apart. A field's red line when `invalid` comes after `field`.
+
+What a style sets for one [condition](ui.md#elements) leaves the others alone: with a new background, a button still changes to its own under the pointer, unless `when` says otherwise.
+
+A new theme alone does not run a component again whose `same` says that nothing differs. Give such a component the theme as a field, and compare it there.
+
+The window's background, its text color and its text style are up to the app, as in the example above.
+
+## Fonts
+
+Inter and JetBrains Mono are part of the crate, under the SIL Open Font License; their licenses are in `crates/lorius-kit/fonts/`. An app that is distributed has to include them. `load_fonts` makes them known. Without it, the system's fonts stand in and a message says so. Characters they lack, such as Japanese, come from the system's fonts.
+
+## The look
+
+- A thin line all around tells a part from what is behind it. Light only varies the line's strength and lies as a faint gradient on what can be pressed. It comes from the top left.
+- Being hovered or pressed changes the face, not its relief. Fields and tracks are flat.
+- The focus makes the line thicker and gives it the accent. Buttons show it only when the keyboard moved the focus.
+- Regions are divided by lines, with `divider`, not by boxes with round corners.
+
+The differences between states are all set with `when`, and gradients keep their angle and number of colors from one state to the next.

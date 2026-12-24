@@ -156,13 +156,28 @@ impl Node {
             })
     }
 
-    fn takes_pointer(&self) -> bool {
+    fn takes_presses(&self) -> bool {
         (self.on.on_click.is_some()
             || self.on.on_drag.is_some()
-            || !self.look.when.is_empty()
             || matches!(self.kind, NodeKind::TextInput(_)))
             && !self.is_disabled()
     }
+
+    fn takes_pointer(&self) -> bool {
+        // One that looks as what it is in leaves the pointer to that.
+        let changes = !self.look.when.is_empty() && self.on.inherit == Condition::NONE;
+        self.takes_presses() || (changes && !self.is_disabled())
+    }
+}
+
+/// The least width and height, in points, a finger can aim at.
+const TOUCH_TARGET: f32 = 40.0;
+
+/// Where a finger reaches what is in `frame`.
+fn touch_area(frame: Rect) -> Rect {
+    let x = (TOUCH_TARGET - frame.width).max(0.0) / 2.0;
+    let y = (TOUCH_TARGET - frame.height).max(0.0) / 2.0;
+    frame.inset(Insets::xy(-x, -y))
 }
 
 struct Inbox {
@@ -255,6 +270,8 @@ pub(crate) struct Tree {
     /// Counts layouts, for what nodes remember of one.
     pub(crate) layouts: u64,
     pub(crate) focus: Option<usize>,
+    /// The nodes in [`Condition::FOCUS_WITHIN`].
+    pub(crate) focus_within: Vec<usize>,
     /// Whether the keyboard came last of the keyboard and the pointer, which decides whether a
     /// focus moved by code shows.
     pub(crate) keyboard_last: bool,
@@ -292,6 +309,7 @@ impl Tree {
             now: Duration::ZERO,
             layouts: 0,
             focus: None,
+            focus_within: Vec::new(),
             keyboard_last: false,
             popover_opened: None,
             focus_return: None,
@@ -433,6 +451,7 @@ impl Tree {
         self.layout_dirty = true;
         if self.focus == Some(index) {
             self.focus = None;
+            self.mark_focus_path();
         }
         for handle in &node.tracked {
             detach(handle, index);
@@ -552,7 +571,10 @@ impl Tree {
                 let node = CollectionNode::new(spec, owner);
                 (NodeKind::Collection(Box::new(node)), Vec::new())
             }
-            Kind::TextInput(spec) => (NodeKind::TextInput(Box::new(Field::new(spec))), Vec::new()),
+            Kind::TextInput(mut spec) => {
+                let sides = spec.take_sides();
+                (NodeKind::TextInput(Box::new(Field::new(spec))), sides)
+            }
             Kind::Component(_) => unreachable!("handled above"),
         };
 
@@ -877,6 +899,65 @@ impl Tree {
     pub(crate) fn hit(&self, point: Point) -> Option<usize> {
         let path = self.path_at(point);
         path.into_iter().rfind(|&i| self.node(i).takes_pointer())
+    }
+
+    /// What a finger at `point` presses. Small elements are reached from a little outside, the
+    /// nearest first, but not where another one is that does not hold them.
+    pub(crate) fn touch_hit(&self, point: Point) -> Option<usize> {
+        fn visit(tree: &Tree, index: usize, point: Point, nearest: &mut Option<(f32, usize)>) {
+            let node = tree.node(index);
+            for &child in &node.children {
+                if tree.is_popover(child) {
+                    continue;
+                }
+                let node = tree.node(child);
+                let frame = node.frame;
+                if node.takes_presses() && touch_area(frame).contains(point) {
+                    let x = (frame.x - point.x).max(point.x - frame.x - frame.width);
+                    let y = (frame.y - point.y).max(point.y - frame.y - frame.height);
+                    let away = x.max(0.0).hypot(y.max(0.0));
+                    if nearest.is_none_or(|(least, _)| away <= least) {
+                        *nearest = Some((away, child));
+                    }
+                }
+                if !node.clips_out(point) {
+                    visit(tree, child, point, nearest);
+                }
+            }
+        }
+        let hit = self.hit(point);
+        let mut nearest = None;
+        if let Some(from) = hit.or_else(|| self.pointer_root(point)) {
+            visit(self, from, point, &mut nearest);
+        }
+        nearest.map(|(_, index)| index).or(hit)
+    }
+
+    /// Whether a finger at `point` is still on node `index`.
+    pub(crate) fn touch_reaches(&self, index: usize, point: Point) -> bool {
+        touch_area(self.node(index).frame).contains(point)
+    }
+
+    /// Whether something around node `index` has more to show along `direction`.
+    pub(crate) fn scrolls_along(&self, index: usize, direction: Direction) -> bool {
+        let mut around = self.node(index).parent;
+        while let Some(at) = around.filter(|&at| !self.is_popover(at)) {
+            let node = self.node(at);
+            let along = match node.kind {
+                NodeKind::Scroll { direction: along } => along == direction,
+                NodeKind::Collection(_) => true,
+                _ => false,
+            };
+            let (content, view) = match direction {
+                Direction::Row => (node.scroll.content.width, node.frame.width),
+                Direction::Column => (node.scroll.content.height, node.frame.height),
+            };
+            if along && content > view {
+                return true;
+            }
+            around = node.parent;
+        }
+        false
     }
 
     pub(crate) fn secondary_at(&self, point: Point) -> Option<usize> {

@@ -135,10 +135,46 @@ impl Modifiers {
     };
 }
 
-/// A button going down or up.
+/// What points. Only a mouse and a pen can be over something without pressing it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PointerKind {
+    #[default]
+    Mouse,
+    Pen,
+    Touch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pointer {
+    pub(crate) kind: PointerKind,
+    /// Tells fingers apart for as long as each is down.
+    pub(crate) id: u64,
+    pub(crate) position: Point,
+}
+
+impl Pointer {
+    pub(crate) fn mouse(position: Point) -> Self {
+        Self {
+            kind: PointerKind::Mouse,
+            id: 0,
+            position,
+        }
+    }
+
+    pub(crate) fn is_touch(&self) -> bool {
+        self.kind == PointerKind::Touch
+    }
+
+    /// Whether both are the same pointer, wherever it is.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        (self.kind, self.id) == (other.kind, other.id)
+    }
+}
+
+/// A button going down or up, or a finger, whose button is the primary one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PointerButton {
-    pub(crate) position: Point,
+    pub(crate) pointer: Pointer,
     pub(crate) button: Button,
     pub(crate) modifiers: Modifiers,
     /// 2 for the second press of a double click, and so on.
@@ -187,9 +223,13 @@ pub(crate) enum WindowEvent {
     CloseRequested,
     /// The window moved on the screen, by itself or with its parent.
     Moved,
-    PointerMoved(Point),
+    PointerMoved(Pointer),
     PointerDown(PointerButton),
     PointerUp(PointerButton),
+    /// The system took the pointer for itself: what it pressed is not to happen.
+    // Not every system sends it.
+    #[cfg_attr(not(feature = "automation"), allow(dead_code))]
+    PointerCancelled(Pointer),
     PointerLeft,
     KeyDown(KeyEvent),
     /// The system's text input interpreted keys, after [`Platform::interpret_key`] or while an

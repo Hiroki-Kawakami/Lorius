@@ -462,7 +462,7 @@ impl<'p> Pass<'p> {
             }
             &NodeKind::Scroll { direction } => self.place_scroll(index, direction, frame),
             NodeKind::Collection(_) => self.place_collection(index, frame),
-            NodeKind::TextInput(_) => self.scroll_field(index, content.width),
+            NodeKind::TextInput(_) => self.place_field(index, content),
             &NodeKind::Flex { direction, .. } => {
                 self.place_absolute(index, content, inner);
                 self.place_children(index, direction, content, inner);

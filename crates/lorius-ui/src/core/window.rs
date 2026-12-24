@@ -12,14 +12,14 @@ use std::rc::Rc;
 use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
-use crate::core::component::{AnyComponent, EventCx};
+use crate::core::component::{AnyComponent, EventCx, Held};
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::keymap::Keymap;
 use crate::core::popover::{Form, PopoverNode};
-use crate::core::style::Condition;
+use crate::core::style::{Condition, Direction};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{
-    Button, Frame, KeyEvent, Metrics, Modifiers, Panel, Platform, PointerButton, TextState,
+    Button, Frame, KeyEvent, Metrics, Panel, Platform, Pointer, PointerButton, TextState,
     WindowEvent, WindowId, WindowOptions,
 };
 use crate::render::{Drawer, ground};
@@ -74,6 +74,19 @@ struct Overlay {
     stale: bool,
 }
 
+/// How far a finger moves, in points, before it is no longer a tap.
+const TAP_REACH: f32 = 10.0;
+
+/// A button or finger that is down on a node.
+struct Press {
+    node: usize,
+    /// As it went down.
+    down: PointerButton,
+    /// It may still become a tap, a drag or scrolling.
+    undecided: bool,
+    held: Option<Held>,
+}
+
 pub(crate) struct Window {
     pub(crate) id: WindowId,
     #[cfg(feature = "automation")]
@@ -85,9 +98,7 @@ pub(crate) struct Window {
     stale: bool,
     pointer: Option<Point>,
     hovered: Option<usize>,
-    pressed: Option<(usize, Button)>,
-    /// Of the press a drag started from; moves do not carry them.
-    drag_modifiers: Modifiers,
+    pressed: Option<Press>,
     /// What the system was last told of the field with the focus, and for which of the window
     /// and its overlays.
     text_state: (WindowId, Option<TextState>),
@@ -115,7 +126,6 @@ impl Window {
             pointer: None,
             hovered: None,
             pressed: None,
-            drag_modifiers: Modifiers::default(),
             text_state: (id, None),
             caret_shown: false,
         }
@@ -175,15 +185,23 @@ impl Window {
             return true;
         }
         let at = |point| self.in_window(surface, point);
+        let pointed = |pointer: Pointer| Pointer {
+            position: at(pointer.position),
+            ..pointer
+        };
         let button = |button: PointerButton| PointerButton {
-            position: at(button.position),
+            pointer: pointed(button.pointer),
             ..button
         };
         match event {
             WindowEvent::CloseRequested => !self.tree.may_close(CloseRequest::Window),
-            WindowEvent::PointerMoved(point) => {
-                let point = at(point);
-                self.pointer_moved(point)
+            WindowEvent::PointerMoved(pointer) => {
+                let pointer = pointed(pointer);
+                self.pointer_moved(pointer)
+            }
+            WindowEvent::PointerCancelled(pointer) => {
+                let pointer = pointed(pointer);
+                self.pointer_cancelled(pointer)
             }
             WindowEvent::PointerLeft => {
                 self.pointer = None;
@@ -196,7 +214,7 @@ impl Window {
             }
             WindowEvent::PointerUp(up) => {
                 let up = button(up);
-                self.pointer_up(up)
+                self.pointer_up(up, shared.platform)
             }
             WindowEvent::KeyDown(key) => self.key_down(&key, shared),
             WindowEvent::Text(text) => {
@@ -239,50 +257,94 @@ impl Window {
         }
     }
 
-    /// Hands the pointer to the node's drag handler; `None` when it has none. Otherwise returns
-    /// false when the handler asked to close the window.
-    fn drag(
-        &mut self,
-        index: usize,
-        phase: DragPhase,
-        at: Point,
-        modifiers: Modifiers,
-    ) -> Option<bool> {
-        let node = self.tree.node(index);
+    /// Hands the pointer to the drag handler of the node pressed; `None` when it has none.
+    fn drag(&mut self, press: &mut Press, phase: DragPhase, at: Point) -> Option<EventCx> {
+        if press.down.button != Button::Primary {
+            return None;
+        }
+        let node = self.tree.node(press.node);
         let handler = node.on.on_drag.clone()?;
         let frame = node.frame;
         let drag = Drag {
             phase,
+            pointer: press.down.pointer.kind,
             position: Point {
                 x: at.x - frame.x,
                 y: at.y - frame.y,
             },
             size: frame.size(),
-            modifiers,
+            modifiers: press.down.modifiers,
         };
-        let mut cx = EventCx::default();
+        let mut cx = EventCx {
+            held: press.held,
+            ..EventCx::default()
+        };
         handler(&drag, &mut cx);
-        if cx.end_drag && self.pressed.is_some_and(|(p, _)| p == index) {
-            self.pressed = None;
-            self.tree.set_condition(index, Condition::PRESSED, false);
-        }
+        press.held = cx.held;
         self.tree.apply_focus_request(true);
-        Some(!cx.close)
+        Some(cx)
     }
 
-    fn pointer_moved(&mut self, point: Point) -> bool {
-        self.pointer = Some(point);
-        self.hover();
-        match self.pressed {
-            Some((pressed, Button::Primary)) if self.tree.is_field(pressed) => {
-                self.tree.field_drag(pressed, point);
-                true
-            }
-            Some((pressed, Button::Primary)) if self.tree.is_live(pressed) => self
-                .drag(pressed, DragPhase::Move, point, self.drag_modifiers)
-                .unwrap_or(true),
-            _ => true,
+    /// Goes on with the press as its drag handler asked in `told`. Returns false when that was
+    /// to close the window.
+    fn keep(&mut self, press: Press, told: Option<EventCx>) -> bool {
+        let told = told.unwrap_or_default();
+        if told.end_drag {
+            self.tree
+                .set_condition(press.node, Condition::PRESSED, false);
+        } else {
+            self.pressed = Some(press);
         }
+        !told.close
+    }
+
+    /// Hovers what is under the pointer, or nothing for a finger.
+    fn point(&mut self, pointer: Pointer) {
+        self.pointer = (!pointer.is_touch()).then_some(pointer.position);
+        self.hover();
+    }
+
+    fn pointer_moved(&mut self, pointer: Pointer) -> bool {
+        self.point(pointer);
+        let at = pointer.position;
+        let Some(mut press) = self.pressed.take_if(|p| p.down.pointer.is(&pointer)) else {
+            return true;
+        };
+        if !self.tree.is_live(press.node) {
+            return true;
+        }
+        if press.undecided {
+            let from = press.down.pointer.position;
+            let (x, y) = (at.x - from.x, at.y - from.y);
+            if x.hypot(y) < TAP_REACH {
+                return self.keep(press, None);
+            }
+            let toward = if x.abs() >= y.abs() {
+                Direction::Row
+            } else {
+                Direction::Column
+            };
+            let on = &self.tree.node(press.node).on;
+            let own = on.on_drag.is_some() && on.drag_along == Some(toward);
+            if !own && self.tree.scrolls_along(press.node, toward) {
+                self.tree
+                    .set_condition(press.node, Condition::PRESSED, false);
+                return true;
+            }
+            press.undecided = false;
+            let started = self.drag(&mut press, DragPhase::Start, from);
+            if started.as_ref().is_some_and(|cx| cx.close || cx.end_drag) {
+                return self.keep(press, started);
+            }
+        }
+        if self.tree.is_field(press.node) {
+            if press.down.button == Button::Primary && !pointer.is_touch() {
+                self.tree.field_drag(press.node, at);
+            }
+            return self.keep(press, None);
+        }
+        let moved = self.drag(&mut press, DragPhase::Move, at);
+        self.keep(press, moved)
     }
 
     fn pointer_down(
@@ -291,35 +353,32 @@ impl Window {
         down: PointerButton,
         platform: &dyn Platform,
     ) -> bool {
-        self.pointer = Some(down.position);
-        self.hover();
+        self.point(down.pointer);
+        let at = down.pointer.position;
+        let touch = down.pointer.is_touch();
         if self.pressed.is_some() {
             return true;
         }
         if let Some(&top) = self.tree.popovers().last()
             && !self.tree.is_dialog(top)
-            && self.tree.pointer_root(down.position) != Some(top)
+            && self.tree.pointer_root(at) != Some(top)
         {
             return self.dismiss_popovers();
         }
-        let click = Click {
-            button: down.button,
-            modifiers: down.modifiers,
-            count: down.count,
-            position: down.position,
-        };
         if down.button == Button::Secondary
-            && let Some(node) = self.tree.secondary_at(down.position)
+            && let Some(node) = self.tree.secondary_at(at)
             && let Some(handler) = self.tree.node(node).on.on_secondary_click.clone()
         {
-            let mut cx = EventCx::default();
-            handler(&click, &mut cx);
-            self.tree.apply_focus_request(true);
-            return !cx.close;
+            return self.click(&*handler, &down);
         }
-        self.tree.focus_at(down.position);
+        let hit = if touch {
+            self.tree.touch_hit(at)
+        } else {
+            self.tree.focus_at(at);
+            self.tree.hit(at)
+        };
         let primary = down.button == Button::Primary;
-        if primary && self.tree.drags_window(down.position) {
+        if primary && !(touch && hit.is_some()) && self.tree.drags_window(at) {
             if down.count == 2 && surface == self.id {
                 platform.title_bar_double_click(surface);
             } else {
@@ -327,50 +386,103 @@ impl Window {
             }
             return true;
         }
-        self.pressed = self.tree.hit(down.position).map(|hit| (hit, down.button));
-        let Some((pressed, _)) = self.pressed else {
+        let Some(node) = hit else {
             return true;
         };
-        self.tree.set_condition(pressed, Condition::PRESSED, true);
-        self.drag_modifiers = down.modifiers;
-        if primary && self.tree.is_field(pressed) {
+        self.tree.set_condition(node, Condition::PRESSED, true);
+        let on = &self.tree.node(node).on;
+        let mut press = Press {
+            node,
+            down,
+            undecided: touch && (on.on_drag.is_none() || on.drag_along.is_some()),
+            held: None,
+        };
+        if press.undecided {
+            return self.keep(press, None);
+        }
+        if touch {
+            self.tree.focus_pressed(node);
+        }
+        if primary && self.tree.is_field(node) {
             let extend = down.modifiers.shift;
-            self.tree
-                .field_press(pressed, down.position, down.count, extend);
+            self.tree.field_press(node, at, down.count, extend);
             self.sync_text(platform);
-            return true;
+            return self.keep(press, None);
         }
-        if primary {
-            let started = self.drag(pressed, DragPhase::Start, down.position, down.modifiers);
-            return started.unwrap_or(true);
-        }
-        true
+        let started = self.drag(&mut press, DragPhase::Start, at);
+        self.keep(press, started)
     }
 
-    fn pointer_up(&mut self, up: PointerButton) -> bool {
-        self.pointer = Some(up.position);
-        let Some((pressed, button)) = self.pressed.filter(|(_, b)| *b == up.button) else {
+    fn pointer_up(&mut self, up: PointerButton, platform: &dyn Platform) -> bool {
+        let at = up.pointer.position;
+        let touch = up.pointer.is_touch();
+        if !touch {
+            self.pointer = Some(at);
+        }
+        let Some(mut press) = self
+            .pressed
+            .take_if(|p| p.down.button == up.button && p.down.pointer.is(&up.pointer))
+        else {
             return true;
         };
-        self.pressed = None;
-        if !self.tree.is_live(pressed) {
+        let node = press.node;
+        if !self.tree.is_live(node) {
             return true;
         }
-        self.tree.set_condition(pressed, Condition::PRESSED, false);
-        if button == Button::Primary
-            && let Some(open) = self.drag(pressed, DragPhase::End, up.position, up.modifiers)
-        {
-            return open;
+        self.tree.set_condition(node, Condition::PRESSED, false);
+        if press.undecided {
+            self.tree.focus_pressed(node);
+            if self.tree.is_field(node) {
+                self.tree.field_press(node, at, up.count, false);
+                self.sync_text(platform);
+                return true;
+            }
+            let from = press.down.pointer.position;
+            let started = self.drag(&mut press, DragPhase::Start, from);
+            if let Some(cx) = started.filter(|cx| cx.close || cx.end_drag) {
+                return !cx.close;
+            }
         }
-        let handler = self.tree.node(pressed).on.on_click.clone();
-        let Some(handler) = handler.filter(|_| self.tree.hit(up.position) == Some(pressed)) else {
+        press.down.modifiers = up.modifiers;
+        if let Some(cx) = self.drag(&mut press, DragPhase::End, at) {
+            return !cx.close;
+        }
+        let on_it = if touch {
+            self.tree.touch_reaches(node, at)
+        } else {
+            self.tree.hit(at) == Some(node)
+        };
+        let handler = self.tree.node(node).on.on_click.clone();
+        match handler.filter(|_| on_it) {
+            Some(handler) => self.click(&*handler, &up),
+            None => true,
+        }
+    }
+
+    fn pointer_cancelled(&mut self, pointer: Pointer) -> bool {
+        let Some(mut press) = self.pressed.take_if(|p| p.down.pointer.is(&pointer)) else {
             return true;
         };
+        if !self.tree.is_live(press.node) {
+            return true;
+        }
+        self.tree
+            .set_condition(press.node, Condition::PRESSED, false);
+        if press.undecided {
+            return true;
+        }
+        let told = self.drag(&mut press, DragPhase::Cancel, pointer.position);
+        !told.unwrap_or_default().close
+    }
+
+    /// Returns false when the handler asked to close the window.
+    fn click(&mut self, handler: &dyn Fn(&Click, &mut EventCx), by: &PointerButton) -> bool {
         let click = Click {
-            button: up.button,
-            modifiers: up.modifiers,
-            count: up.count,
-            position: up.position,
+            pointer: by.pointer.kind,
+            button: by.button,
+            modifiers: by.modifiers,
+            count: by.count,
+            position: by.pointer.position,
         };
         let mut cx = EventCx::default();
         handler(&click, &mut cx);
@@ -401,9 +513,7 @@ impl Window {
         if !self.tree.apply_action_requests(true) {
             return false;
         }
-        if self.pressed.is_some_and(|(p, _)| !self.tree.is_live(p)) {
-            self.pressed = None;
-        }
+        self.pressed.take_if(|press| !self.tree.is_live(press.node));
         // Another window or app took the keyboard: popovers go, as menus do.
         if !self.tree.popovers().is_empty() && !platform.is_key(self.key_surface()) {
             if !self.dismiss_popovers() {

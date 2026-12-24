@@ -344,6 +344,37 @@ fn what_is_set_on_a_component_goes_to_what_it_shows() {
     assert_eq!(test.frame("outer"), Rect::new(0.0, 0.0, 70.0, 40.0));
 }
 
+#[test]
+fn what_is_around_the_focus_knows_of_it() {
+    let mut test = Test::new(100.0, 100.0, |value, _| {
+        column([
+            row([]).key("a").label("a").focusable(Focusable::Tab),
+            match value {
+                0 => row([row([]).label("b").focusable(Focusable::Tab)]).label("around"),
+                _ => row([]).label("around"),
+            },
+        ])
+        .label("all")
+    });
+    let within = |test: &Test, label| {
+        let condition = test.node(label).condition;
+        condition.contains(Condition::FOCUS_WITHIN)
+    };
+    test.tree.step_focus(false);
+    assert_eq!(
+        ["all", "around", "b", "a"].map(|l| within(&test, l)),
+        [true, true, true, false]
+    );
+    test.tree.step_focus(false);
+    assert_eq!(
+        ["all", "around", "b", "a"].map(|l| within(&test, l)),
+        [true, false, false, true]
+    );
+    test.tree.step_focus(true);
+    test.set(1);
+    assert_eq!(["all", "around", "a"].map(|l| within(&test, l)), [false; 3]);
+}
+
 struct Reader;
 
 impl Component for Reader {

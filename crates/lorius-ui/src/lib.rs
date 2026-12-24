@@ -15,6 +15,7 @@ mod render;
 mod text;
 
 pub use behavior::press::PressExt;
+pub use behavior::slide::{Slide, SlideExt};
 pub use behavior::text_input::{TextInput, text_input};
 pub use core::app::{App, WindowHandle, run};
 pub use core::arrange::{Arrange, Arranged, Children, arranged};
@@ -32,15 +33,16 @@ pub use core::events::{Click, CloseRequest, Drag, DragPhase};
 pub use core::focus::{Focusable, NodeHandle, ScrollTarget};
 pub use core::geometry::{Insets, SafeArea, Sides};
 pub use core::keymap::{
-    Action, Activate, Blur, Cancel, Confirm, Copy, Cut, Dismiss, FocusDown, FocusLeft, FocusNext,
-    FocusPrevious, FocusRight, FocusUp, Keymap, Paste, Quit, Redo, SelectAll, Undo, keymap,
+    Action, Activate, Blur, Cancel, Confirm, Copy, Cut, Decrease, Dismiss, FocusDown, FocusLeft,
+    FocusNext, FocusPrevious, FocusRight, FocusUp, Increase, Keymap, Paste, Quit, Redo, SelectAll,
+    ToMaximum, ToMinimum, Undo, keymap,
 };
 pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};
 pub use core::state::{Source, State, Subscriber, Subscribers, state};
 pub use core::style::{
-    Align, Condition, Direction, Edges, Family, Justify, Layout, Look, Outline, PaintExt,
-    TextStyle, Visual, visual,
+    Align, Condition, Direction, Edges, Family, Justify, Layout, Look, Outline, PaintExt, Style,
+    TextStyle, Visual, style,
 };
-pub use platform::{Appearance, Button, Key, Modifiers, WindowOptions, window};
+pub use platform::{Appearance, Button, Key, Modifiers, PointerKind, WindowOptions, window};
 pub use render::Painter;

@@ -1,0 +1,15 @@
+[package]
+name = "lorius-kit"
+version.workspace = true
+edition.workspace = true
+# The fonts are under OFL-1.1.
+license = "MIT AND OFL-1.1"
+repository.workspace = true
+description = "Themed buttons, fields and sliders for lorius-ui"
+
+[dependencies]
+lorius-gfx.workspace = true
+lorius-ui.workspace = true
+
+[dev-dependencies]
+lorius-ui = { workspace = true, features = ["automation"] }
