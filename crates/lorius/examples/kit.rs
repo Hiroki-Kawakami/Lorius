@@ -5,16 +5,30 @@
 
 //! The parts of lorius-kit, and what a theme changes of them.
 
-use lorius::kit::{Theme, button, divider, icons, slider, text_field};
+use lorius::kit::{
+    Theme, badge, button, checkbox, choice, divider, icons, meter, radio_group, segmented, slider,
+    switch, text_field,
+};
 use lorius::*;
 
 const TITLE_BAR: f32 = 44.0;
 const LABELS: f32 = 84.0;
 const HUES: [f32; 4] = [255.0, 150.0, 60.0, 330.0];
 
+#[derive(Clone, Copy, PartialEq)]
+enum Span {
+    Day,
+    Week,
+    Month,
+}
+
 struct Kit;
 
 struct KitState {
+    span: State<Span>,
+    checked: State<[bool; 2]>,
+    on: State<bool>,
+    pinned: State<bool>,
     appearance: State<Option<Appearance>>,
     roomy: State<bool>,
     hue: State<usize>,
@@ -30,6 +44,10 @@ impl Component for Kit {
 
     fn init(&self, _: &mut InitCx) -> KitState {
         KitState {
+            span: state(Span::Week),
+            checked: state([true, false]),
+            on: state(true),
+            pinned: state(true),
             appearance: state(None),
             roomy: state(false),
             hue: state(0),
@@ -69,6 +87,7 @@ fn make_roomy(theme: &mut Theme) {
     theme.gap = 10.0;
     theme.control = style().height(32.0).radius(7.0).padding_xy(13.0, 0.0);
     theme.button = style().padding_xy(15.0, 0.0);
+    theme.segmented.item = style().padding_xy(13.0, 0.0).radius(5.0);
 }
 
 fn part<const N: usize>(label: &str, theme: &Theme, children: [Element; N]) -> Element {
@@ -209,7 +228,110 @@ impl Kit {
                 ],
             ),
             divider(),
+            self.toggles(s, theme, cx),
+            self.spans(s, theme, cx),
+            divider(),
+            part(
+                "Badge",
+                theme,
+                [
+                    badge("BETA"),
+                    badge("Connected").ok(),
+                    badge("Slow").warn(),
+                    badge("Failed").danger(),
+                ],
+            ),
+            part(
+                "Meter",
+                theme,
+                [
+                    meter(level / 100.0).label("level shown").width(190.0),
+                    meter(1.0).width(80.0),
+                ],
+            ),
+            divider(),
             self.choices(s, theme),
+        ])
+        .gap(theme.gap * 2.0)
+    }
+
+    fn toggles(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
+        let checked = cx.read(&s.checked);
+        let check = |name: &str, at: usize| {
+            let all = s.checked.clone();
+            checkbox(name, checked[at]).on_change(move |on, _| all.update(|c| c[at] = on))
+        };
+        let (every, turned, pinned) = (s.checked.clone(), s.on.clone(), s.pinned.clone());
+        column([
+            part(
+                "Checkbox",
+                theme,
+                [
+                    checkbox("All", checked.contains(&true))
+                        .mixed(checked.contains(&false))
+                        .on_change(move |on, _| every.set([on; 2])),
+                    check("Warnings", 0),
+                    check("Errors", 1),
+                    checkbox("Disabled", true).disabled(true),
+                    checkbox("Disabled", false).disabled(true),
+                ],
+            ),
+            part(
+                "Switch",
+                theme,
+                [
+                    switch(cx.read(&s.on))
+                        .label("Automatic")
+                        .on_change(move |on, _| turned.set(on)),
+                    switch(true).label("Fixed on").disabled(true),
+                    switch(false).label("Fixed off").disabled(true),
+                    button("Pin")
+                        .icon(icons::PIN)
+                        .selected(cx.read(&s.pinned))
+                        .on_press(move |_| pinned.update(|on| *on = !*on)),
+                ],
+            ),
+        ])
+        .gap(theme.gap * 2.0)
+    }
+
+    fn spans(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
+        let span = cx.read(&s.span);
+        let choices = || {
+            [
+                choice(Span::Day, "Day"),
+                choice(Span::Week, "Week"),
+                choice(Span::Month, "Month"),
+            ]
+        };
+        let (from_group, from_segments) = (s.span.clone(), s.span.clone());
+        column([
+            part(
+                "Radio",
+                theme,
+                [
+                    radio_group(span, choices()).on_change(move |to, _| from_group.set(to)),
+                    radio_group(span, choices()).disabled(true),
+                ],
+            ),
+            part(
+                "Segmented",
+                theme,
+                [
+                    segmented(span, choices()).on_change(move |to, _| from_segments.set(to)),
+                    segmented(
+                        true,
+                        [
+                            choice(true, "").icon(icons::LIST).label("List"),
+                            choice(false, "")
+                                .icon(icons::LAYOUT_GRID)
+                                .label("Grid")
+                                .disabled(true),
+                        ],
+                    ),
+                    segmented(span, choices()).disabled(true),
+                ],
+            ),
         ])
         .gap(theme.gap * 2.0)
     }
@@ -246,7 +368,7 @@ fn main() -> lorius::gfx::Result<()> {
             eprintln!("fonts: {e}");
         }
         let options = window("Kit")
-            .size(660.0, 440.0)
+            .size(660.0, 700.0)
             .min_size(480.0, 240.0)
             .content_title_bar(TITLE_BAR);
         app.open(options, Kit)

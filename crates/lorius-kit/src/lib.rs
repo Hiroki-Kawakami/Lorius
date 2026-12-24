@@ -3,23 +3,40 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-//! Buttons, fields and sliders that look alike, light and dark, as a [`Theme`] says.
+//! Buttons, fields, choices and more that look alike, light and dark, as a [`Theme`] says.
 
+mod badge;
 mod button;
+mod checkbox;
+mod choice;
 mod divider;
 #[path = "generated/icons.rs"]
 pub mod icons;
+mod meter;
+mod radio;
+mod segmented;
 mod slider;
+mod switch;
 mod text_field;
 mod theme;
 
 use lorius_ui::App;
 
+pub use badge::{Badge, badge};
 pub use button::{Button, button};
+pub use checkbox::{Checkbox, checkbox};
+pub use choice::{Choice, choice};
 pub use divider::{Divider, divider};
+pub use meter::{Meter, meter};
+pub use radio::{RadioGroup, radio_group};
+pub use segmented::{Segmented, segmented};
 pub use slider::{Slider, slider};
+pub use switch::{Switch, switch};
 pub use text_field::{TextField, text_field};
-pub use theme::{Colors, Gloss, SliderStyles, Theme, theme};
+pub use theme::{
+    CheckboxStyles, Colors, Gloss, Icons, MeterStyles, RadioStyles, SegmentedStyles, SliderStyles,
+    SwitchStyles, Theme, theme,
+};
 
 /// Makes the fonts of the parts and the [`icons`] known to the app. Without it, the system's
 /// fonts stand in, and they lack the icons.

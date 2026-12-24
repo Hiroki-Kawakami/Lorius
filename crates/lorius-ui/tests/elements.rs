@@ -351,6 +351,99 @@ fn a_finger_slides_along_and_scrolls_across() {
     assert_eq!(value.get(), 7.0);
 }
 
+/// Something to turn on or off, 40 points wide, in what scrolls downward.
+fn toggle_app(on: State<bool>, thumb: f32) -> TestApp {
+    show(0, move |confirmed, _, cx| {
+        let (turned, confirmed) = (on.clone(), confirmed.clone());
+        let toggle = Toggle {
+            on: cx.read(&on),
+            thumb,
+        };
+        let content = column([
+            row([])
+                .on_toggle(toggle, move |on, _| turned.set(on))
+                .size(40.0, 20.0),
+            text("")
+                .label("confirmed")
+                .value(&cx.read(&confirmed).to_string()),
+            row([]).height(400.0),
+        ])
+        .align(Align::Start)
+        .padding(20.0)
+        .key_context("Popover")
+        .on_action(move |_: &Confirm, _| confirmed.update(|n| *n += 1));
+        scroll(Direction::Column, content)
+    })
+}
+
+#[test]
+fn toggles_turn_by_clicks_taps_and_space() {
+    for thumb in [0.0, 20.0] {
+        let on = state(false);
+        let mut app = toggle_app(on.clone(), thumb);
+        app.find("checkbox").click();
+        assert!(on.get() && app.find("checkbox").is("selected"));
+        app.find("checkbox").tap();
+        assert!(!on.get() && !app.find("checkbox").is("selected"));
+        app.find("checkbox").tap_off(0.0, 18.0);
+        assert!(on.get());
+        app.key("tab");
+        app.key("space");
+        assert!(!on.get());
+        // Enter is for what is around.
+        app.key("enter");
+        assert!(!on.get());
+        assert_eq!(app.find("'confirmed'").value().unwrap(), "1");
+    }
+}
+
+#[test]
+fn a_thumb_slides_to_the_side_it_is_let_go_on() {
+    let on = state(false);
+    let mut app = toggle_app(on.clone(), 20.0);
+    app.find("checkbox").drag(8.0, 0.0);
+    assert!(!on.get());
+    app.find("checkbox").drag(12.0, 0.0);
+    assert!(on.get());
+    app.find("checkbox").drag(30.0, 0.0);
+    assert!(on.get());
+    app.find("checkbox").swipe(-30.0, 0.0);
+    assert!(!on.get());
+    app.find("checkbox").cancelled_swipe(30.0, 0.0);
+    assert!(!on.get());
+    app.find("checkbox").swipe(0.0, -30.0);
+    assert!(!on.get());
+}
+
+#[test]
+fn keys_choose_among_what_can_be_chosen() {
+    let chosen = state(None);
+    let shown = chosen.clone();
+    let mut app = show((), move |_, _, cx| {
+        let choose = Choose {
+            chosen: cx.read(&shown),
+            enabled: vec![false, true, false, true, true],
+        };
+        let taken = shown.clone();
+        row([row([]).on_choose(choose, move |at, _| taken.set(Some(at)))])
+    });
+    app.key("tab");
+    assert!(app.find("radio-group").is("focused"));
+    let mut after = |key: &str| {
+        app.key(key);
+        chosen.get()
+    };
+    assert_eq!(after("left"), None);
+    assert_eq!(after("space"), Some(1));
+    assert_eq!(after("right"), Some(3));
+    assert_eq!(after("down"), Some(4));
+    assert_eq!(after("right"), Some(4));
+    assert_eq!(after("up"), Some(3));
+    assert_eq!(after("home"), Some(1));
+    assert_eq!(after("left"), Some(1));
+    assert_eq!(after("end"), Some(4));
+}
+
 /// A field and what takes the secondary click, above more than the window has room for.
 fn tall_app(clicks: State<String>) -> TestApp {
     show(String::from("lower third"), move |value, _, cx| {

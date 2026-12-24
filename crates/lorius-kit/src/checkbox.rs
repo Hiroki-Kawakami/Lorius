@@ -1,0 +1,180 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use std::rc::Rc;
+
+use lorius_gfx::Color;
+use lorius_ui::{
+    Align, Built, Common, Condition, Element, ElementExt, EventCx, Flex, Icon, Interact,
+    InteractExt, Interaction, Justify, Look, Paint, PaintExt, Style, Toggle, ToggleExt, ViewCx,
+    Widget, icon, row, style, text,
+};
+
+use crate::slider::part;
+use crate::theme::{BLACK, Theme, WHITE, fainter, off, rim, theme};
+
+pub(crate) const SIDE: f32 = 15.0;
+
+pub(crate) type ToggleHandler = Rc<dyn Fn(bool, &mut EventCx)>;
+
+pub struct Checkbox {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    text: String,
+    checked: bool,
+    mixed: bool,
+    on_change: Option<ToggleHandler>,
+}
+
+/// A box to check, with `text` beside it, which can be pressed too. The view keeps `checked` up
+/// to date from [`on_change`](Checkbox::on_change). Without text, it needs a
+/// [`label`](lorius_ui::ElementExt::label).
+pub fn checkbox(text: impl Into<String>, checked: bool) -> Box<Checkbox> {
+    Box::new(Checkbox {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        text: text.into(),
+        checked,
+        mixed: false,
+        on_change: None,
+    })
+}
+
+impl Checkbox {
+    /// Whether it stands for several things of which only some are checked. It shows only while
+    /// checked, and pressing it then asks for all, with `true`.
+    pub fn mixed(mut self: Box<Self>, mixed: bool) -> Box<Self> {
+        self.mixed = mixed;
+        self
+    }
+
+    /// Runs with whether to check it when the user presses it.
+    pub fn on_change(
+        mut self: Box<Self>,
+        handler: impl Fn(bool, &mut EventCx) + 'static,
+    ) -> Box<Self> {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Paint for Checkbox {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl Interact for Checkbox {
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
+    }
+}
+
+impl Widget for Checkbox {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let theme = theme(cx);
+        let styles = &theme.checkbox;
+        let mixed = self.checked && self.mixed;
+        let mark = if mixed {
+            theme.icons.mixed
+        } else {
+            theme.icons.check
+        };
+        let square = style()
+            .size(SIDE, SIDE)
+            .style(tick(&theme, theme.colors.well).radius(4.0))
+            .style(styles.square.clone());
+        let mark = icon(mark).size(13.0, 13.0).style(styles.mark.clone());
+        let square = square_with(square, self.checked.then_some(mark));
+        let mut element = beside(&theme, square, None, self.text)
+            .style(styles.whole.clone())
+            .look(self.look);
+        *element.interaction_mut() = self.interaction;
+        if mixed {
+            element = element.value("mixed");
+        }
+        let toggle = Toggle {
+            on: self.checked && !mixed,
+            thumb: 0.0,
+        };
+        let on_change = self.on_change;
+        element
+            .state_source()
+            .on_toggle(toggle, move |on, cx| {
+                if let Some(handler) = &on_change {
+                    handler(on, cx);
+                }
+            })
+            .selected(self.checked)
+            .into()
+    }
+}
+
+/// A box in the middle of which `mark` is, if there is one.
+pub(crate) fn square_with<W: Widget>(square: Style, mark: Option<Box<W>>) -> Box<Flex> {
+    part(square)
+        .children(mark)
+        .align(Align::Center)
+        .justify(Justify::Center)
+}
+
+/// `square` with an icon and text after it, if there are any.
+pub(crate) fn beside(
+    theme: &Theme,
+    square: Element,
+    shown: Option<Icon>,
+    says: String,
+) -> Box<Flex> {
+    let mut children = vec![square];
+    children.extend(shown.map(|shown| -> Element { icon(shown) }));
+    if !says.is_empty() {
+        children.push(text(says));
+    }
+    row([])
+        .children(children)
+        .gap(6.0)
+        .align(Align::Center)
+        .text_style(theme.text)
+        .foreground(theme.colors.ink)
+        .when(Condition::DISABLED, |v| {
+            v.foreground(theme.colors.ink_faint)
+        })
+}
+
+/// What is `under` and flat until selected, and then the accent.
+pub(crate) fn tick(theme: &Theme, under: Color) -> Style {
+    let (colors, gloss) = (&theme.colors, theme.gloss);
+    let faint = fainter(gloss.flat, 0.5);
+    style()
+        .foreground(WHITE)
+        .background(under)
+        .border(gloss.rim, rim(gloss.flat, gloss.flat))
+        .when(Condition::SELECTED, |v| v.background(colors.accent_solid))
+        .when(Condition::PRESSED, |v| {
+            v.background(gloss.face_pressed.over(under))
+        })
+        .when(Condition::SELECTED | Condition::PRESSED, |v| {
+            v.background(colors.accent_solid.mix(BLACK, 0.22))
+        })
+        .when(Condition::FOCUS_VISIBLE, |v| {
+            v.border(gloss.focus_rim, rim(colors.accent, colors.accent))
+        })
+        .when(Condition::SELECTED | Condition::FOCUS_VISIBLE, |v| {
+            v.border(gloss.focus_rim, rim(WHITE, WHITE))
+                .outline(1.5, 0.0, colors.accent)
+        })
+        .when(Condition::DISABLED, |v| {
+            v.border(gloss.rim, rim(faint, faint))
+        })
+        .when(Condition::SELECTED | Condition::DISABLED, |v| {
+            v.background(off(theme)).foreground(colors.surface)
+        })
+}

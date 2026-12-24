@@ -8,7 +8,10 @@
 use std::path::PathBuf;
 
 use lorius_gfx::Rect;
-use lorius_kit::{Theme, button, divider, icons, load_fonts, slider, text_field};
+use lorius_kit::{
+    Theme, badge, button, checkbox, choice, divider, icons, load_fonts, meter, radio_group,
+    segmented, slider, switch, text_field,
+};
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
 
@@ -171,6 +174,163 @@ fn icons_show_once_the_fonts_are_loaded() {
     let one = picture("one-icon.png", icons::DEVICE_FLOPPY);
     assert!(one != empty);
     assert!(one != picture("other-icon.png", icons::TRASH));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Span {
+    Day,
+    Week,
+    Month,
+}
+
+#[derive(Clone)]
+struct Choosing {
+    checked: State<[bool; 2]>,
+    on: State<bool>,
+    span: State<Option<Span>>,
+    theme: State<Theme>,
+}
+
+impl Component for Choosing {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let theme = cx.read(&self.theme);
+        cx.provide(theme);
+        let checked = cx.read(&self.checked);
+        let span = cx.read(&self.span);
+        let of = self.clone();
+        let (one, all, on) = (of.checked.clone(), of.checked, of.on);
+        let (radio, segment) = (of.span.clone(), of.span);
+        let choices = || {
+            [
+                choice(Some(Span::Day), "Day"),
+                choice(Some(Span::Week), "Week").disabled(true),
+                choice(Some(Span::Month), "").label("Month"),
+            ]
+        };
+        column([
+            checkbox("All", checked.contains(&true))
+                .mixed(checked.contains(&false))
+                .on_change(move |on, _| all.set([on; 2])),
+            checkbox("One", checked[0]).on_change(move |on, _| one.update(|c| c[0] = on)),
+            checkbox("Off", true)
+                .on_change(|_, _| panic!("disabled"))
+                .disabled(true),
+            switch(cx.read(&self.on))
+                .label("Automatic")
+                .on_change(move |to, _| on.set(to)),
+            radio_group(span, choices())
+                .label("Radio")
+                .on_change(move |to, _| radio.set(to)),
+            segmented(span, choices())
+                .label("Segments")
+                .on_change(move |to, _| segment.set(to)),
+            segmented(span, choices())
+                .label("Off")
+                .on_change(|_, _| panic!("disabled"))
+                .disabled(true),
+            meter(0.25).label("Known").width(100.0),
+            meter(f32::NAN).label("Unknown").width(100.0),
+            badge("New"),
+        ])
+        .align(Align::Start)
+        .gap(30.0)
+        .padding(20.0)
+    }
+}
+
+fn choosing() -> (Choosing, TestApp) {
+    let of = Choosing {
+        checked: state([false; 2]),
+        on: state(false),
+        span: state(None),
+        theme: state(Theme::light()),
+    };
+    let app = open(of.clone(), 300.0, 600.0);
+    (of, app)
+}
+
+#[test]
+fn a_checkbox_is_mixed_only_while_checked() {
+    let (of, mut app) = choosing();
+    let all = "checkbox 'All'";
+    assert!(!app.find(all).is("selected"));
+    assert_eq!(app.find(all).value(), None);
+    app.find("checkbox 'One'").click();
+    assert_eq!(of.checked.get(), [true, false]);
+    assert!(app.find(all).is("selected"));
+    assert_eq!(app.find(all).value().unwrap(), "mixed");
+    app.find(all).click();
+    assert_eq!(of.checked.get(), [true; 2]);
+    assert_eq!(app.find(all).value(), None);
+    app.find(all).click();
+    assert_eq!(of.checked.get(), [false; 2]);
+    assert!(app.find("checkbox 'Off'").is("disabled"));
+}
+
+#[test]
+fn a_switch_turns_by_a_press_and_by_its_thumb() {
+    let (of, mut app) = choosing();
+    app.find("switch 'Automatic'").click();
+    assert!(of.on.get() && app.find("switch").is("selected"));
+    app.find("switch").drag(-8.0, 0.0);
+    assert!(!of.on.get());
+}
+
+#[test]
+fn one_of_several_is_chosen_by_presses_and_keys() {
+    let (of, mut app) = choosing();
+    assert_eq!(app.count("radio selected"), 0);
+    app.find("'Radio' > radio 'Month'").click();
+    assert_eq!(of.span.get(), Some(Span::Month));
+    assert!(app.find("'Segments' > radio 'Month'").is("selected"));
+    assert_eq!(app.find("'Segments'").value().unwrap(), "Month");
+    assert!(app.find("'Radio' > radio 'Week'").is("disabled"));
+    assert!(app.find("'Off' > radio 'Day'").is("disabled"));
+    for _ in 0..4 {
+        app.key("tab");
+    }
+    assert!(app.find("'Radio'").is("focused"));
+    app.key("up");
+    assert_eq!(of.span.get(), Some(Span::Day));
+    app.key("tab");
+    assert!(app.find("'Segments'").is("focused"));
+    app.key("right");
+    assert_eq!(of.span.get(), Some(Span::Month));
+}
+
+#[test]
+fn meters_and_badges_say_what_they_show() {
+    let (_, mut app) = choosing();
+    assert_eq!(app.find("meter 'Known'").value().unwrap(), "25%");
+    assert_eq!(app.find("meter 'Unknown'").value().unwrap(), "0%");
+    assert_eq!(app.count("'New'"), 1);
+}
+
+#[test]
+fn a_theme_changes_the_icons_of_parts() {
+    let picture = |name: &str, check: Icon| {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let mut theme = Theme::light();
+        theme.icons.check = check;
+        let of = Choosing {
+            checked: state([true; 2]),
+            on: state(false),
+            span: state(None),
+            theme: state(theme),
+        };
+        let mut app = TestApp::start(move |app| {
+            load_fonts(app).unwrap();
+            app.open(window("Test").size(300.0, 100.0), of);
+        });
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let check = picture("check.png", icons::CHECK);
+    assert!(check != picture("star.png", icons::STAR));
 }
 
 struct Divided;

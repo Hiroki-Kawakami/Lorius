@@ -5,8 +5,8 @@
 
 use lorius_gfx::{Color, Point};
 use lorius_ui::{
-    Align, Built, Common, Condition, Element, Icon, Interact, Interaction, Justify, Look, Paint,
-    PaintExt, Style, TextStyle, ViewCx, Widget, icon, row, style, text,
+    Align, Appearance, Built, Common, Condition, Element, Icon, Interact, Interaction, Justify,
+    Look, Paint, PaintExt, Style, TextStyle, ViewCx, Widget, icon, row, style, text,
 };
 
 use crate::theme::{BLACK, Theme, WHITE, control, face, fainter, rim, theme};
@@ -32,7 +32,8 @@ pub struct Button {
 
 /// A button saying `label`, for [`on_press`](lorius_ui::PressExt::on_press). One that says
 /// nothing is a square for an [`icon`](Button::icon), and needs a
-/// [`label`](lorius_ui::ElementExt::label).
+/// [`label`](lorius_ui::ElementExt::label). While [`selected`](lorius_ui::InteractExt::selected),
+/// it shows that what it stands for is on.
 pub fn button(label: impl Into<String>) -> Box<Button> {
     Box::new(Button {
         common: Common::default(),
@@ -114,6 +115,10 @@ impl Widget for Button {
                 .style(theme.danger.clone()),
             Kind::Quiet => all(shape).style(quiet(&theme)).style(theme.quiet.clone()),
         };
+        let is_selected = self.interaction.condition().contains(Condition::SELECTED);
+        if is_selected && matches!(self.kind, Kind::Plain | Kind::Quiet) {
+            look = look.style(selected(&theme)).style(theme.selected.clone());
+        }
         let mut shown: Vec<Element> = Vec::new();
         if let Some(of) = self.icon {
             shown.push(icon(of));
@@ -169,6 +174,27 @@ fn solid(theme: &Theme, color: Color) -> Style {
                 .outline(1.5, 0.0, accent)
         })
         .style(disabled(theme))
+}
+
+fn selected(theme: &Theme) -> Style {
+    let (colors, gloss) = (&theme.colors, theme.gloss);
+    let accent = colors.accent;
+    let (glint, line) = match theme.appearance {
+        Appearance::Dark => (accent, accent.alpha(0.45)),
+        Appearance::Light => (accent.alpha(0.28), accent.alpha(0.75)),
+    };
+    let tint = |strength| face(accent.alpha(strength), NO_SHEEN);
+    style()
+        .foreground(accent.mix(colors.ink, 0.35))
+        .background(tint(0.22))
+        .border(gloss.rim, rim(glint, line))
+        .inner_shadow(Point::default(), 3.0, gloss.glow.alpha(0.0))
+        .when(Condition::HOVERED, |v| {
+            v.background(tint(0.3)).border(gloss.rim, rim(glint, line))
+        })
+        .when(Condition::PRESSED, |v| {
+            v.background(tint(0.38)).border(gloss.rim, rim(line, line))
+        })
 }
 
 /// Only an outline, whatever the button is.

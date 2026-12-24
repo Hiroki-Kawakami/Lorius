@@ -1,0 +1,170 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use std::rc::Rc;
+
+use lorius_gfx::{Color, Point};
+use lorius_ui::{
+    Align, Built, Button, ChooseExt, Common, Condition, Element, ElementExt, EventCx, Interact,
+    InteractExt, Interaction, Justify, Look, Paint, PaintExt, Style, TextStyle, ViewCx, Visual,
+    Widget, icon, row, style, text,
+};
+
+use crate::choice::{Choice, Choices};
+use crate::theme::{Theme, WHITE, control, face, fainter, off, rim, theme};
+
+pub struct Segmented<T> {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    choices: Choices<T>,
+}
+
+/// `choices` side by side in one box, of which `chosen` is chosen. The view keeps it up to date
+/// from [`on_change`](Segmented::on_change). None is while `chosen` is the value of none.
+pub fn segmented<T: Clone + PartialEq + 'static>(
+    chosen: T,
+    choices: impl IntoIterator<Item = Choice<T>>,
+) -> Box<Segmented<T>> {
+    Box::new(Segmented {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        choices: Choices::new(chosen, choices),
+    })
+}
+
+impl<T> Segmented<T> {
+    /// Runs with the value of another choice when the user takes it.
+    pub fn on_change(
+        mut self: Box<Self>,
+        handler: impl Fn(T, &mut EventCx) + 'static,
+    ) -> Box<Self> {
+        self.choices.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Paint for Segmented<T> {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Interact for Segmented<T> {
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let theme = theme(cx);
+        let styles = &theme.segmented;
+        let disabled = self.interaction.condition().contains(Condition::DISABLED);
+        let (choose, tell) = (self.choices.choose(), self.choices.teller());
+        let mut value = String::new();
+        let mut items = Vec::new();
+        for (at, choice) in self.choices.all.into_iter().enumerate() {
+            let chosen = choose.chosen == Some(at);
+            let name = choice.called().to_owned();
+            let mut shown: Vec<Element> = Vec::new();
+            shown.extend(choice.icon.map(|shown| -> Element { icon(shown) }));
+            if !choice.text.is_empty() {
+                shown.push(text(choice.text).max_lines(1));
+            }
+            let tell = tell.clone();
+            let mut item = row([])
+                .children(shown)
+                .style(segment(&theme))
+                .style(styles.item.clone())
+                .role("radio")
+                .selected(chosen)
+                .disabled(disabled || choice.disabled)
+                .on_click(move |click, cx| {
+                    if click.button == Button::Primary {
+                        tell(at, cx);
+                    }
+                });
+            if let Some(label) = &choice.name {
+                item = item.label(label);
+            }
+            if choose.current() == Some(at) {
+                item = item.inherit_state(Condition::FOCUS_VISIBLE);
+            }
+            if chosen {
+                value = name;
+            }
+            items.push(item);
+        }
+        let mut element = row([])
+            .children(items)
+            .style(control().style(around(&theme)))
+            .style(theme.control.clone())
+            // Of the control, only the outside is for the box around the segments.
+            .style(style().padding(2.0).gap(1.0))
+            .style(styles.whole.clone())
+            .look(self.look);
+        *element.interaction_mut() = self.interaction;
+        element
+            .value(&value)
+            .state_source()
+            .on_choose(choose, tell)
+            .into()
+    }
+}
+
+fn around(theme: &Theme) -> Style {
+    let gloss = theme.gloss;
+    let faint = fainter(gloss.flat, 0.5);
+    style()
+        .background(face(gloss.face, gloss.sheen))
+        .border(gloss.rim, rim(gloss.flat, gloss.flat))
+        .inner_shadow(Point::default(), 3.0, gloss.glow)
+        .when(Condition::DISABLED, |v| {
+            v.background(face(Color::TRANSPARENT, [0.0; 3]))
+                .border(gloss.rim, rim(faint, faint))
+                .inner_shadow(Point::default(), 3.0, Color::TRANSPARENT)
+        })
+}
+
+fn segment(theme: &Theme) -> Style {
+    let (colors, gloss) = (&theme.colors, theme.gloss);
+    let chosen = |v: Visual| v.foreground(WHITE).background(colors.accent_solid);
+    style()
+        .grow(1.0)
+        .padding_xy(8.0, 0.0)
+        .gap(5.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .radius(3.0)
+        .text_style(TextStyle {
+            weight: 500,
+            ..theme.text
+        })
+        .foreground(colors.ink_secondary)
+        .when(Condition::HOVERED, |v| v.foreground(colors.ink))
+        .when(Condition::SELECTED, chosen)
+        .when(Condition::PRESSED, |v| {
+            v.foreground(colors.ink).background(gloss.face_pressed)
+        })
+        // Pressing the one chosen does nothing.
+        .when(Condition::SELECTED | Condition::PRESSED, chosen)
+        .when(Condition::FOCUS_VISIBLE, |v| {
+            v.border(gloss.focus_rim, rim(colors.accent, colors.accent))
+        })
+        .when(Condition::SELECTED | Condition::FOCUS_VISIBLE, |v| {
+            v.border(gloss.focus_rim, rim(WHITE, WHITE))
+                .outline(1.5, 0.0, colors.accent)
+        })
+        .when(Condition::DISABLED, |v| v.foreground(colors.ink_faint))
+        .when(Condition::SELECTED | Condition::DISABLED, |v| {
+            v.background(off(theme)).foreground(colors.surface)
+        })
+}

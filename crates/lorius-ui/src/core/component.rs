@@ -233,8 +233,10 @@ pub(crate) struct Held {
     pub(crate) from: f32,
     /// The value last told.
     pub(crate) last: f32,
-    /// How far from the middle of what it holds the pointer is.
+    /// Where the pointer took hold of it.
     pub(crate) off: f32,
+    /// Whether the pointer went so far that letting go is no click, for what takes clicks too.
+    pub(crate) moved: bool,
 }
 
 impl EventCx {

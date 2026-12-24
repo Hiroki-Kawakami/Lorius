@@ -37,8 +37,16 @@ actions![
     FocusDown,
     /// Drops the focus.
     Blur,
-    /// Presses the button with the focus.
+    /// Presses the button with the focus, or turns what has it on or off.
     Activate,
+    /// Takes the next of the choices with the focus.
+    ChooseNext,
+    /// Takes the previous of the choices with the focus.
+    ChoosePrevious,
+    /// Takes the first of the choices with the focus.
+    ChooseFirst,
+    /// Takes the last of the choices with the focus.
+    ChooseLast,
     /// Moves the slider with the focus a step on.
     Increase,
     /// Moves the slider with the focus a step back.
@@ -337,6 +345,14 @@ impl Keymap {
             .bind("enter", Confirm, "Popover")
             .bind("space", Activate, "Button && !TextInput")
             .bind("enter", Activate, "Button && !TextInput")
+            .bind("space", Activate, "Toggle")
+            .bind("space", Activate, "Choice")
+            .bind("right", ChooseNext, "Choice")
+            .bind("down", ChooseNext, "Choice")
+            .bind("left", ChoosePrevious, "Choice")
+            .bind("up", ChoosePrevious, "Choice")
+            .bind("home", ChooseFirst, "Choice")
+            .bind("end", ChooseLast, "Choice")
             .bind("right", Increase, "Slider")
             .bind("up", Increase, "Slider")
             .bind("left", Decrease, "Slider")

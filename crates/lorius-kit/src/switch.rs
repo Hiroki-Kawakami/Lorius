@@ -1,0 +1,118 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use std::rc::Rc;
+
+use lorius_ui::{
+    Align, Appearance, Built, Common, Condition, ElementExt, EventCx, Interact, InteractExt,
+    Interaction, Justify, Look, Paint, PaintExt, Toggle, ToggleExt, ViewCx, Widget, row, style,
+};
+
+use crate::checkbox::{ToggleHandler, tick};
+use crate::slider::thumb;
+use crate::theme::{BLACK, off, theme};
+
+const THUMB: f32 = 13.0;
+const MARGIN: f32 = 2.0;
+
+pub struct Switch {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    on: bool,
+    on_change: Option<ToggleHandler>,
+}
+
+/// Something to turn on and off at once, with a thumb to press or slide. The view keeps `on` up
+/// to date from [`on_change`](Switch::on_change). It says nothing, and so needs a
+/// [`label`](lorius_ui::ElementExt::label).
+pub fn switch(on: bool) -> Box<Switch> {
+    Box::new(Switch {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        on,
+        on_change: None,
+    })
+}
+
+impl Switch {
+    /// Runs with whether to turn it on when the user presses or slides it.
+    pub fn on_change(
+        mut self: Box<Self>,
+        handler: impl Fn(bool, &mut EventCx) + 'static,
+    ) -> Box<Self> {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Paint for Switch {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl Interact for Switch {
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
+    }
+}
+
+impl Widget for Switch {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let theme = theme(cx);
+        let styles = &theme.switch;
+        let under = match theme.appearance {
+            Appearance::Dark => theme.colors.well,
+            Appearance::Light => BLACK.alpha(0.1),
+        };
+        let height = THUMB + 2.0 * MARGIN;
+        let track = style()
+            .size(30.0, height)
+            .padding(MARGIN)
+            .align(Align::Center)
+            .style(tick(&theme, under).radius(height / 2.0))
+            .style(styles.track.clone());
+        // On, the track is of the color a disabled thumb has.
+        let disabled = if self.on {
+            theme.colors.surface
+        } else {
+            off(&theme)
+        };
+        let thumb = thumb(&theme, disabled)
+            .size(THUMB, THUMB)
+            .radius(THUMB / 2.0)
+            .style(styles.thumb.clone());
+        let toggle = Toggle {
+            on: self.on,
+            thumb: thumb.layout.width.unwrap_or(THUMB) + 2.0 * MARGIN,
+        };
+        let thumb = row([])
+            .style(thumb)
+            .inherit_state(Condition::HOVERED | Condition::DISABLED);
+        let side = if self.on {
+            Justify::End
+        } else {
+            Justify::Start
+        };
+        let mut element = row([thumb]).style(track).justify(side).look(self.look);
+        *element.interaction_mut() = self.interaction;
+        let on_change = self.on_change;
+        element
+            .role("switch")
+            .state_source()
+            .on_toggle(toggle, move |on, cx| {
+                if let Some(handler) = &on_change {
+                    handler(on, cx);
+                }
+            })
+            .into()
+    }
+}

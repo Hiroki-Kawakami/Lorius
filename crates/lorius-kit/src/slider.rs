@@ -12,7 +12,7 @@ use lorius_ui::{
     Look, Paint, PaintExt, Slide, SlideExt, Style, ViewCx, Widget, arranged, row, style,
 };
 
-use crate::theme::{Theme, control, face, fainter, rim, theme};
+use crate::theme::{Theme, control, face, fainter, off, rim, theme};
 
 const TRACK: f32 = 3.0;
 const THUMB: Size = Size {
@@ -107,8 +107,7 @@ impl Widget for Slider {
             .height(height.unwrap_or(parts.thumb.height))
             .style(styles.whole.clone());
         let (well, accent) = (theme.colors.well, theme.colors.accent);
-        // Opaque, so that the track does not show through the thumb.
-        let off = theme.colors.ink_faint.mix(theme.colors.surface, 0.5);
+        let off = off(&theme);
         let children = [
             groove(&theme, parts.track, well, well).style(styles.track.clone()),
             groove(&theme, parts.filled, accent, off).style(styles.filled.clone()),
@@ -131,8 +130,8 @@ impl Widget for Slider {
     }
 }
 
-/// An empty box that changes with the slider it is in.
-fn part(style: Style) -> Box<Flex> {
+/// An empty box that changes with the part it is in.
+pub(crate) fn part(style: Style) -> Box<Flex> {
     let all = [
         Condition::HOVERED,
         Condition::SELECTED,
@@ -158,7 +157,7 @@ fn groove(theme: &Theme, height: f32, color: Color, off: Color) -> Style {
         })
 }
 
-fn thumb(theme: &Theme, off: Color) -> Style {
+pub(crate) fn thumb(theme: &Theme, off: Color) -> Style {
     let (accent, gloss) = (theme.colors.accent, theme.gloss);
     let hovered = |color| fainter(color, 1.6);
     let faint = fainter(gloss.line, 0.5);

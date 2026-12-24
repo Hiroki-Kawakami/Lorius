@@ -75,6 +75,7 @@ impl Slide {
                 from: self.value,
                 last: self.value,
                 off: if grabbed { off } else { 0.0 },
+                moved: false,
             });
             if grabbed {
                 return None;

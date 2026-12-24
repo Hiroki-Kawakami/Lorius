@@ -112,6 +112,8 @@ What the system puts over the edges of a window, such as a title bar's buttons o
 - `on_click` is for the pointer alone. `on_press` is a button: it takes the focus from Tab, and Space and Enter press it.
 - `on_drag` gets every move until the button goes up, wherever the pointer is. `DragPhase::Cancel` comes instead when the system takes the pointer away: undo what the drag did.
 - `on_slide` is a slider: it takes drags, presses beside the thumb and keys, and tells the new value.
+- `on_toggle` is a checkbox or a switch: a click, Space or sliding its thumb, if it has one, turns it on or off. Enter is left to what is around, such as a dialog.
+- `on_choose` is for what holds several choices, of which one is chosen. It takes the focus once for all of them, and the arrow keys, Home and End choose among those that can be. Each choice takes the pointer with an `on_click` of its own.
 - Handlers get an `EventCx`, to close the window, open another or quit.
 
 ### Fingers
@@ -122,7 +124,7 @@ The same handlers serve a mouse, a pen and fingers, with these differences for f
 - What is smaller than 40 points can be pressed from a little outside, the nearest first. How it looks and is laid out does not change.
 - The focus moves and the caret is placed when the finger lifts, not when it goes down.
 - A finger that moves away in a direction something around can scroll no longer presses anything, but scrolls that. Lifted while it moves, it lets the scrolling go on and slow down, until it ends, a finger touches the window or the content reaches its end.
-- An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so.
+- An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so, and `on_toggle` with a thumb.
 - A long press is a click of the secondary button, for `on_secondary_click`. It comes while the finger is still down, or on Windows when it lifts. In a text field a long press selects a word at once, and the selection gets a handle at each end to change it with.
 - A tap on a text field shows the on-screen keyboard, where the system has one. The field scrolls out from under it, if something around it scrolls.
 
@@ -140,7 +142,7 @@ actions![Save, Rename];
 app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
 ```
 
-`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
 
 Tab goes through what is `focusable`. A collection counts once, and arrows move inside it.
 

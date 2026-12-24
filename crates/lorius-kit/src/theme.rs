@@ -6,7 +6,9 @@
 //! What all parts take their looks from. See `docs/kit.md`.
 
 use lorius_gfx::{Color, Fill, LinearGradient};
-use lorius_ui::{Appearance, Family, Style, TextStyle, ViewCx};
+use lorius_ui::{Appearance, Family, Icon, Style, TextStyle, ViewCx};
+
+use crate::icons;
 
 pub(crate) const SANS: Family = Family::Named("Inter Variable");
 pub(crate) const MONO: Family = Family::Named("JetBrains Mono");
@@ -36,7 +38,8 @@ pub struct Theme {
     pub mono: TextStyle,
     /// Between parts that belong together.
     pub gap: f32,
-    /// Of buttons and fields. Sliders take only its height.
+    pub icons: Icons,
+    /// Of buttons, fields and segmented choices. Sliders take only its height.
     pub control: Style,
     /// Of all buttons, over `control`.
     pub button: Style,
@@ -44,9 +47,17 @@ pub struct Theme {
     pub primary: Style,
     pub danger: Style,
     pub quiet: Style,
+    /// Of plain and quiet buttons that are selected, over the rest.
+    pub selected: Style,
     /// Over `control`.
     pub field: Style,
     pub slider: SliderStyles,
+    pub checkbox: CheckboxStyles,
+    pub radio: RadioStyles,
+    pub switch: SwitchStyles,
+    pub segmented: SegmentedStyles,
+    pub meter: MeterStyles,
+    pub badge: Style,
     pub divider: Style,
 }
 
@@ -71,6 +82,10 @@ pub struct Colors {
     pub danger: Color,
     /// Under white text.
     pub danger_solid: Color,
+    /// Of what is well, on the surface.
+    pub ok: Color,
+    /// Of what wants attention, on the surface.
+    pub warn: Color,
 }
 
 /// How light shows on the parts.
@@ -110,6 +125,55 @@ pub struct SliderStyles {
     pub thumb: Style,
 }
 
+/// The icons that parts show by themselves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Icons {
+    pub check: Icon,
+    /// In a checkbox for things of which only some are checked.
+    pub mixed: Icon,
+}
+
+/// Of what a checkbox is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CheckboxStyles {
+    pub whole: Style,
+    pub square: Style,
+    /// Its `width` and `height` are the size of the icon.
+    pub mark: Style,
+}
+
+/// Of what a group of radio buttons is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RadioStyles {
+    pub whole: Style,
+    /// Each button with its text.
+    pub item: Style,
+    pub circle: Style,
+    pub dot: Style,
+}
+
+/// Of what a switch is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SwitchStyles {
+    pub track: Style,
+    pub thumb: Style,
+}
+
+/// Of what segmented choices are made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SegmentedStyles {
+    /// Over `control`, of which it does not take the padding.
+    pub whole: Style,
+    pub item: Style,
+}
+
+/// Of what a meter is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeterStyles {
+    pub track: Style,
+    pub filled: Style,
+}
+
 /// The theme of the parts here: the nearest provided, or that of the system's appearance.
 pub fn theme(cx: &mut ViewCx) -> Theme {
     cx.find::<Theme>().unwrap_or_else(|| {
@@ -138,6 +202,8 @@ impl Theme {
             accent_solid: WHITE,
             danger: Color::oklch(0.72, 0.16, DANGER_HUE),
             danger_solid: Color::oklch(0.52, 0.17, DANGER_HUE),
+            ok: Color::oklch(0.8, 0.15, 150.0),
+            warn: Color::oklch(0.83, 0.13, 85.0),
         };
         let gloss = Gloss {
             rim: 0.5,
@@ -167,6 +233,8 @@ impl Theme {
             accent_solid: BLACK,
             danger: Color::oklch(0.55, 0.19, DANGER_HUE),
             danger_solid: Color::oklch(0.54, 0.18, DANGER_HUE),
+            ok: Color::oklch(0.52, 0.13, 150.0),
+            warn: Color::oklch(0.56, 0.12, 70.0),
         };
         let gloss = Gloss {
             rim: 0.5,
@@ -197,13 +265,24 @@ impl Theme {
             text: text(SANS),
             mono: text(MONO),
             gap: 6.0,
+            icons: Icons {
+                check: icons::CHECK,
+                mixed: icons::MINUS,
+            },
             control: Style::default(),
             button: Style::default(),
             primary: Style::default(),
             danger: Style::default(),
             quiet: Style::default(),
+            selected: Style::default(),
             field: Style::default(),
             slider: SliderStyles::default(),
+            checkbox: CheckboxStyles::default(),
+            radio: RadioStyles::default(),
+            switch: SwitchStyles::default(),
+            segmented: SegmentedStyles::default(),
+            meter: MeterStyles::default(),
+            badge: Style::default(),
             divider: Style::default(),
         };
         theme.set_accent(ACCENT_HUE);
@@ -249,6 +328,11 @@ pub(crate) fn rim(glint: Color, rest: Color) -> Fill {
     LinearGradient::new(LIGHT_ANGLE, &stops)
         .ends_within(64.0)
         .into()
+}
+
+/// Of what is filled and disabled. Opaque, so that what is under a thumb does not show through.
+pub(crate) fn off(theme: &Theme) -> Color {
+    theme.colors.ink_faint.mix(theme.colors.surface, 0.5)
 }
 
 pub(crate) fn fainter(color: Color, by: f32) -> Color {

@@ -1,0 +1,126 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use std::rc::Rc;
+
+use lorius_ui::{
+    Align, Built, Button, ChooseExt, Common, Condition, ElementExt, EventCx, Interact, InteractExt,
+    Interaction, Look, Paint, PaintExt, ViewCx, Widget, column, row, style,
+};
+
+use crate::checkbox::{SIDE, beside, square_with, tick};
+use crate::choice::{Choice, Choices};
+use crate::theme::{WHITE, theme};
+
+pub struct RadioGroup<T> {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    choices: Choices<T>,
+}
+
+/// Radio buttons below each other, one for each of `choices`, of which `chosen` is chosen. The
+/// view keeps it up to date from [`on_change`](RadioGroup::on_change). None is while `chosen` is
+/// the value of none.
+pub fn radio_group<T: Clone + PartialEq + 'static>(
+    chosen: T,
+    choices: impl IntoIterator<Item = Choice<T>>,
+) -> Box<RadioGroup<T>> {
+    Box::new(RadioGroup {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        choices: Choices::new(chosen, choices),
+    })
+}
+
+impl<T> RadioGroup<T> {
+    /// Runs with the value of another choice when the user takes it.
+    pub fn on_change(
+        mut self: Box<Self>,
+        handler: impl Fn(T, &mut EventCx) + 'static,
+    ) -> Box<Self> {
+        self.choices.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Paint for RadioGroup<T> {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Interact for RadioGroup<T> {
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let theme = theme(cx);
+        let styles = &theme.radio;
+        let disabled = self.interaction.condition().contains(Condition::DISABLED);
+        let (choose, tell) = (self.choices.choose(), self.choices.teller());
+        let mut value = String::new();
+        let mut items = Vec::new();
+        for (at, choice) in self.choices.all.into_iter().enumerate() {
+            let chosen = choose.chosen == Some(at);
+            let circle = style()
+                .size(SIDE, SIDE)
+                .style(tick(&theme, theme.colors.well).radius(SIDE / 2.0))
+                .style(styles.circle.clone());
+            let faint = theme.colors.surface;
+            let dot = style()
+                .size(5.0, 5.0)
+                .radius(2.5)
+                .background(WHITE)
+                .when(Condition::DISABLED, |v| v.background(faint))
+                .style(styles.dot.clone());
+            let dot = row([]).style(dot).inherit_state(Condition::DISABLED);
+            let circle = square_with(circle, chosen.then_some(dot));
+            let name = choice.called().to_owned();
+            let tell = tell.clone();
+            let mut item = beside(&theme, circle, choice.icon, choice.text)
+                .style(styles.item.clone())
+                .role("radio")
+                .selected(chosen)
+                .disabled(disabled || choice.disabled)
+                .state_source()
+                .on_click(move |click, cx| {
+                    if click.button == Button::Primary {
+                        tell(at, cx);
+                    }
+                });
+            if let Some(label) = &choice.name {
+                item = item.label(label);
+            }
+            if choose.current() == Some(at) {
+                item = item.inherit_state(Condition::FOCUS_VISIBLE);
+            }
+            if chosen {
+                value = name;
+            }
+            items.push(item);
+        }
+        let whole = style().gap(theme.gap).align(Align::Start);
+        let mut element = column([])
+            .children(items)
+            .style(whole)
+            .style(styles.whole.clone())
+            .look(self.look);
+        *element.interaction_mut() = self.interaction;
+        element
+            .value(&value)
+            .state_source()
+            .on_choose(choose, tell)
+            .into()
+    }
+}

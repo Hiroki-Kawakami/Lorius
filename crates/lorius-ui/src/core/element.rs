@@ -174,6 +174,14 @@ pub struct Interaction {
     pub(crate) inherit: Condition,
 }
 
+impl Interaction {
+    /// Which of [`SELECTED`](Condition::SELECTED) and [`DISABLED`](Condition::DISABLED) the
+    /// view asked for.
+    pub fn condition(&self) -> Condition {
+        self.condition
+    }
+}
+
 pub(crate) fn hash_of(key: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
