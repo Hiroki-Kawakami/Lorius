@@ -51,6 +51,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `row`, `column`, `spacer` | children in a line |
 | `text` | wraps; `max_lines` ends it with "…" |
 | `text_input` | a line of text to edit |
+| `icon` | an `Icon`: a character of a font made of pictures, in the color of text. It is a square a little larger than the text, unless a size is set |
 | `canvas` | a box to draw in with a `Painter` |
 | `scroll` | scrolls one element |
 | `collection` | scrolls many items, building only those near the view |
@@ -155,7 +156,7 @@ They are windows of the system, so they can reach beyond the window they belong 
 
 ## Drawing
 
-`canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text.
+`canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text, and `Painter::icon` icons.
 
 Windows draw only when something changed.
 

@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use lorius_gfx::Rect;
-use lorius_kit::{Theme, button, divider, load_fonts, slider, text_field};
+use lorius_kit::{Theme, button, divider, icons, load_fonts, slider, text_field};
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
 
@@ -121,6 +121,56 @@ fn a_wider_thumb_moves_less_far() {
     // From the middle, half of the 150 points the thumb can move.
     app.find("slider").drag(-75.0, 0.0);
     assert_eq!(values.level.get(), 0.0);
+}
+
+struct WithIcons {
+    shown: Icon,
+}
+
+impl Component for WithIcons {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        column([
+            button("Save").on_press(|_| {}),
+            button("Save")
+                .icon(self.shown)
+                .on_press(|_| {})
+                .label("Both"),
+            button("").icon(self.shown).on_press(|_| {}).label("Alone"),
+        ])
+        .align(Align::Start)
+    }
+}
+
+#[test]
+fn buttons_make_room_for_icons() {
+    let shown = icons::DEVICE_FLOPPY;
+    let mut app = open(WithIcons { shown }, 200.0, 100.0);
+    let mut width = |name: &str| app.find(name).frame().width;
+    // The icon and a gap.
+    let added = width("button 'Both'") - width("button 'Save'");
+    assert!((added - (14.0 + 5.0)).abs() < 0.01, "{added}");
+    assert_eq!(width("button 'Alone'"), 24.0);
+}
+
+#[test]
+fn icons_show_once_the_fonts_are_loaded() {
+    let picture = |name: &str, shown: Icon| {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let mut app = TestApp::start(move |app| {
+            load_fonts(app).unwrap();
+            app.open(window("Test").size(200.0, 100.0), WithIcons { shown });
+        });
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let empty = picture("no-icon.png", Icon::new("tabler-icons", ' '));
+    let one = picture("one-icon.png", icons::DEVICE_FLOPPY);
+    assert!(one != empty);
+    assert!(one != picture("other-icon.png", icons::TRASH));
 }
 
 struct Divided;

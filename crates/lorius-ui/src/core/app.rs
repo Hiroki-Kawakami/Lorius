@@ -93,9 +93,9 @@ impl App<'_> {
         self.runtime.keymap = Keymap::defaults().then(keymap);
     }
 
-    /// Makes the font in `data` draw [`Family::Named`](crate::Family::Named) text of its
-    /// family, and returns the family's name. A variable font takes the weight of the text
-    /// style.
+    /// Makes the font in `data` draw [`Family::Named`](crate::Family::Named) text and the
+    /// [`Icon`](crate::Icon)s of its family, and returns the family's name. A variable font takes
+    /// the weight of the text style. It can be compressed as WOFF or WOFF2.
     pub fn register_font(&mut self, data: &[u8]) -> std::result::Result<String, String> {
         self.runtime.drawing.text.register_font(data)
     }

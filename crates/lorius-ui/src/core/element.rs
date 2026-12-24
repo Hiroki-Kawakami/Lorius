@@ -21,7 +21,7 @@ use crate::core::focus::{Focusable, NodeHandle};
 use crate::core::geometry::{Insets, SafeArea, Sides};
 use crate::core::keymap::Action;
 use crate::core::popover::PopoverSpec;
-use crate::core::style::{Align, Condition, Direction, Edges, Justify, Layout, Look, Style};
+use crate::core::style::{Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style};
 use crate::render::Painter;
 
 pub type Element = Box<dyn Widget>;
@@ -132,6 +132,7 @@ pub(crate) enum Kind {
         max_lines: Option<usize>,
         trim: bool,
     },
+    Icon(Icon),
     Canvas(DrawFn),
     Arranged {
         arrange: Rc<dyn Arrange>,
@@ -517,6 +518,37 @@ impl Widget for Text {
             trim: self.trim,
         };
         Built::spec(kind, self.look, self.interaction)
+    }
+}
+
+pub struct IconElement {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    icon: Icon,
+}
+
+impl_widget!(IconElement);
+
+/// A square with `icon` in it, in the color of text. Its sides are a little longer than the text
+/// size, as icons leave a margin in it. In a box of another size, the icon is as large as fits,
+/// in the middle.
+pub fn icon(icon: Icon) -> Box<IconElement> {
+    Box::new(IconElement {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        icon,
+    })
+}
+
+impl Widget for IconElement {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+        Built::spec(Kind::Icon(self.icon), self.look, self.interaction)
     }
 }
 

@@ -270,6 +270,7 @@ fn draw_content(
                 painter.line(line, start, foreground);
             }
         }
+        &NodeKind::Icon(icon) => painter.icon(icon, view, foreground),
         NodeKind::Canvas(draw) => {
             let origin = painter.origin;
             painter.origin = Point {

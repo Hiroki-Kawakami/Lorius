@@ -43,7 +43,7 @@ What can be set on any element works on all of them too, with the same methods: 
 
 | | |
 |---|---|
-| `button` | `primary` for what is most likely wanted, `danger` for what cannot be undone, `quiet` for one without a box. `on_press` runs on a click, a tap, Space and Enter |
+| `button` | `primary` for what is most likely wanted, `danger` for what cannot be undone, `quiet` for one without a box. `icon` shows one before the label; without a label, `button("")` is a square, and `label` has to name it. `on_press` runs on a click, a tap, Space and Enter |
 | `text_field` | `leading` and `trailing` put an icon or a unit inside, `invalid` marks it. The rest is as on `text_input` |
 | `slider` | a value in a range, any or by `step`. Arrow keys, Home and End move it |
 | `divider` | a line between regions, across the row or column it is in. `basis` makes it thicker |
@@ -87,9 +87,32 @@ A new theme alone does not run a component again whose `same` says that nothing 
 
 The window's background, its text color and its text style are up to the app, as in the example above.
 
+## Icons
+
+All [Tabler Icons](https://tabler.io/icons) are in `kit::icons`, by their names there:
+
+```rust
+use lorius::kit::{button, icons};
+
+button("Save").icon(icons::DEVICE_FLOPPY)
+icon(icons::FOLDER).size(20.0, 20.0).foreground(theme.colors.accent)
+```
+
+`FOLDER_FILLED` is the filled `FOLDER`, where there is one. A name that starts with a digit has a `_` before it. The icons show once `load_fonts` ran.
+
+For icons of one's own, give a font of them to `App::register_font`, and name one with `Icon::new` by the font's family and the character.
+
+The font and the names come from one version of the Tabler package. To take another, set the version and the checksum in the script and run it in the development shell:
+
+```
+tools/generate-icons.sh
+```
+
+`--check` only tells whether they are up to date. Both ways, it downloads the package.
+
 ## Fonts
 
-Inter and JetBrains Mono are part of the crate, under the SIL Open Font License; their licenses are in `crates/lorius-kit/fonts/`. An app that is distributed has to include them. `load_fonts` makes them known. Without it, the system's fonts stand in and a message says so. Characters they lack, such as Japanese, come from the system's fonts.
+Tabler Icons are under the MIT License; what follows about licenses holds for them too. Inter and JetBrains Mono are part of the crate, under the SIL Open Font License; their licenses are in `crates/lorius-kit/fonts/`. An app that is distributed has to include them. `load_fonts` makes them known. Without it, the system's fonts stand in and a message says so. Characters they lack, such as Japanese, come from the system's fonts.
 
 ## The look
 

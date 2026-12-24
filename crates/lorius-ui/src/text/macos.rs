@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
+use lorius_gfx::Point;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSFont, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
@@ -127,7 +128,7 @@ impl SystemFonts {
     }
 }
 
-fn rasterize(font: &Font, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap> {
+fn rasterize(font: &Font, glyph: u16, scale: f32, shift: Point) -> Option<Bitmap> {
     let base = &font.font;
     let sized = unsafe {
         base.copy_with_attributes(base.size() * f64::from(scale), std::ptr::null(), None)
@@ -145,11 +146,13 @@ fn rasterize(font: &Font, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap> 
     if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
         return None;
     }
-    let start = bounds.origin.x + f64::from(shift);
+    // Here, y is upward.
+    let pen = CGPoint::new(f64::from(shift.x), -f64::from(shift.y));
+    let (start, lowest) = (bounds.origin.x + pen.x, bounds.origin.y + pen.y);
     let left = start.floor() - 1.0;
-    let bottom = bounds.origin.y.floor() - 1.0;
+    let bottom = lowest.floor() - 1.0;
     let width = ((start + bounds.size.width).ceil() + 1.0 - left) as u32;
-    let height = ((bounds.origin.y + bounds.size.height).ceil() + 1.0 - bottom) as u32;
+    let height = ((lowest + bounds.size.height).ceil() + 1.0 - bottom) as u32;
     let (space, bytes_per_pixel, alpha) = if font.colored {
         let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
         (srgb, 4, CGImageAlphaInfo::PremultipliedLast)
@@ -175,7 +178,7 @@ fn rasterize(font: &Font, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap> 
     CGContext::set_should_antialias(Some(&context), true);
     CGContext::set_should_subpixel_position_fonts(Some(&context), true);
     CGContext::set_should_subpixel_quantize_fonts(Some(&context), false);
-    let mut position = CGPoint::new(f64::from(shift) - left, -bottom);
+    let mut position = CGPoint::new(pen.x - left, pen.y - bottom);
     unsafe {
         sized.draw_glyphs(
             NonNull::from(&mut glyph),
@@ -231,7 +234,7 @@ impl Fonts for SystemFonts {
         Ok(family)
     }
 
-    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap> {
+    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: Point) -> Option<Bitmap> {
         rasterize(self.fonts.get(font.0 as usize)?, glyph, scale, shift)
     }
 }

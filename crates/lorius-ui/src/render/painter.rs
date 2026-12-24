@@ -7,8 +7,8 @@ use lorius_gfx::{
     Border, Canvas, Color, Corners, Device, ImageStyle, Point, Rect, Shadow, Shape, Size, Texture,
 };
 
-use crate::core::style::TextStyle;
-use crate::text::{ShapedText, TextSystem, paragraph};
+use crate::core::style::{Icon, TextStyle};
+use crate::text::{GlyphImage, ShapedText, TextSystem, paragraph};
 
 /// Draws in an element, in points from its top left.
 pub struct Painter<'a> {
@@ -133,6 +133,23 @@ impl Painter<'_> {
         }
     }
 
+    /// `icon` as large as fits `rect`, in the middle of it.
+    pub fn icon(&mut self, icon: Icon, rect: Rect, color: Color) {
+        let scale = self.scale();
+        let color = self.faded(color);
+        let rect = self.moved(rect);
+        // On whole pixels, for lines as sharp as the icon has them at that size.
+        let side = (rect.width.min(rect.height) * scale).round();
+        if side < 1.0 {
+            return;
+        }
+        let from = |start: f32, length: f32| ((start + length / 2.0) * scale - side / 2.0).round();
+        let (left, top) = (from(rect.x, rect.width), from(rect.y, rect.height));
+        if let Some(image) = self.text.icon(self.device, icon, side, scale) {
+            self.glyph(&image, left + image.left, top + image.top, color);
+        }
+    }
+
     /// `line` from `start` on, which is on its baseline.
     pub(super) fn line(&mut self, line: &ShapedText, start: Point, color: Color) {
         let scale = self.scale();
@@ -149,24 +166,30 @@ impl Painter<'_> {
             };
             // On whole pixels, which the glyph was rasterized for.
             let top = baseline + (glyph.y * scale).round() + image.top;
-            let rect = Rect::new(
-                image.left / scale,
-                top / scale,
-                image.source.width / scale,
-                image.source.height / scale,
-            );
-            if image.colored {
-                let style = ImageStyle {
-                    opacity: color.a,
-                    alpha: lorius_gfx::Alpha::Premultiplied,
-                    filter: lorius_gfx::Filter::Nearest,
-                    ..ImageStyle::default()
-                };
-                self.canvas
-                    .image(&image.texture, image.source, rect, &style);
-            } else {
-                self.canvas.mask(&image.texture, image.source, rect, color);
-            }
+            self.glyph(&image, image.left, top, color);
+        }
+    }
+
+    /// `image` with its top left at (`left`, `top`), in physical pixels.
+    fn glyph(&mut self, image: &GlyphImage, left: f32, top: f32, color: Color) {
+        let scale = self.scale();
+        let rect = Rect::new(
+            left / scale,
+            top / scale,
+            image.source.width / scale,
+            image.source.height / scale,
+        );
+        if image.colored {
+            let style = ImageStyle {
+                opacity: color.a,
+                alpha: lorius_gfx::Alpha::Premultiplied,
+                filter: lorius_gfx::Filter::Nearest,
+                ..ImageStyle::default()
+            };
+            self.canvas
+                .image(&image.texture, image.source, rect, &style);
+        } else {
+            self.canvas.mask(&image.texture, image.source, rect, color);
         }
     }
 }

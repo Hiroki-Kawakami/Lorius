@@ -7,11 +7,11 @@
 
 use std::collections::HashMap;
 
-use lorius_gfx::{Device, Rect, Texture, TextureFormat};
+use lorius_gfx::{Device, Point, Rect, Texture, TextureFormat};
 
 use super::atlas::{Atlas, Frames, Tile};
 use super::{Bitmap, FontId, Fonts, GlyphImage, ShapedText, Shaper, SystemFonts};
-use crate::core::style::TextStyle;
+use crate::core::style::{Family, Icon, TextStyle};
 
 const COVERAGE_PAGE: u32 = 2048;
 const COLOR_PAGE: u32 = 1024;
@@ -93,6 +93,17 @@ struct GlyphKey {
     /// Hundredths.
     scale: u32,
     quarter: u8,
+    /// How far below a whole pixel the pen is, in hundredths.
+    below: u8,
+}
+
+/// The glyph of an icon in a square.
+#[derive(Clone, Copy)]
+struct IconGlyph {
+    font: FontId,
+    glyph: u16,
+    /// Where the pen goes from the square's top left, in physical pixels.
+    pen: Point,
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +119,8 @@ struct Placed {
 pub(crate) struct TextSystem {
     fonts: SystemFonts,
     sheets: Sheets,
+    /// Keyed by the side of the square in physical pixels and hundredths of the scale too.
+    icons: HashMap<(Icon, u32, u32), Option<IconGlyph>>,
     failure_warned: bool,
 }
 
@@ -121,11 +134,35 @@ fn split(x: f32, scale: f32) -> (f32, u8) {
     (pixel, (quarters - pixel * 4.0) as u8)
 }
 
+fn hundredths(scale: f32) -> u32 {
+    (scale * 100.0).round() as u32
+}
+
+/// The square is as high as the font's lines, and the glyph in the middle of it.
+fn find_icon(fonts: &mut SystemFonts, icon: Icon, side: f32, scale: f32) -> Option<IconGlyph> {
+    let style = TextStyle {
+        family: Family::Named(icon.family),
+        size: side / scale,
+        ..TextStyle::default()
+    };
+    let shaped = fonts.shape(icon.character.encode_utf8(&mut [0; 4]), &style);
+    let glyph = shaped.glyphs.first()?;
+    Some(IconGlyph {
+        font: glyph.font,
+        glyph: glyph.glyph,
+        pen: Point {
+            x: (side - shaped.width * scale) / 2.0 + glyph.x * scale,
+            y: shaped.baseline(side / scale) * scale,
+        },
+    })
+}
+
 impl TextSystem {
     pub(crate) fn new() -> Self {
         Self {
             fonts: SystemFonts::new(),
             sheets: Sheets::new(),
+            icons: HashMap::new(),
             failure_warned: false,
         }
     }
@@ -133,6 +170,7 @@ impl TextSystem {
     /// Makes the font in `data` the one `Family::Named` with its family name draws with, and
     /// returns that name.
     pub(crate) fn register_font(&mut self, data: &[u8]) -> Result<String, String> {
+        self.icons.clear();
         self.fonts.register(data)
     }
 
@@ -161,9 +199,56 @@ impl TextSystem {
         let key = GlyphKey {
             font,
             glyph,
-            scale: (scale * 100.0).round() as u32,
+            scale: hundredths(scale),
             quarter,
+            below: 0,
         };
+        let image = self.image(device, key, scale)?;
+        Some(GlyphImage {
+            left: pixel + image.left,
+            ..image
+        })
+    }
+
+    /// `icon` for a square with sides of `side` physical pixels, `scale` of them per point. It
+    /// is placed from the square's top left.
+    pub(crate) fn icon(
+        &mut self,
+        device: &Device,
+        icon: Icon,
+        side: f32,
+        scale: f32,
+    ) -> Option<GlyphImage> {
+        let key = (icon, side as u32, hundredths(scale));
+        let found = match self.icons.get(&key) {
+            Some(known) => *known,
+            None => {
+                let found = find_icon(&mut self.fonts, icon, side, scale);
+                self.icons.insert(key, found);
+                found
+            }
+        };
+        let IconGlyph { font, glyph, pen } = found?;
+        let (left, quarter) = split(pen.x, scale);
+        let down = (pen.y * 100.0).round();
+        let top = (down / 100.0).floor();
+        let key = GlyphKey {
+            font,
+            glyph,
+            scale: hundredths(scale),
+            quarter,
+            below: (down - top * 100.0) as u8,
+        };
+        let image = self.image(device, key, scale)?;
+        Some(GlyphImage {
+            left: left + image.left,
+            top: top + image.top,
+            ..image
+        })
+    }
+
+    /// The glyph of `key`, placed from the whole pixel its pen is after.
+    fn image(&mut self, device: &Device, key: GlyphKey, scale: f32) -> Option<GlyphImage> {
         let known = match self.sheets.placed.get(&key) {
             Some(None) => return None,
             Some(Some(placed)) => Some(*placed),
@@ -181,8 +266,11 @@ impl TextSystem {
         let placed = match known {
             Some(placed) => placed,
             None => {
-                let shift = f32::from(quarter) / 4.0;
-                let Some(bitmap) = self.fonts.rasterize(font, glyph, scale, shift) else {
+                let shift = Point {
+                    x: f32::from(key.quarter) / 4.0,
+                    y: f32::from(key.below) / 100.0,
+                };
+                let Some(bitmap) = self.fonts.rasterize(key.font, key.glyph, scale, shift) else {
                     self.sheets.placed.insert(key, None);
                     return None;
                 };
@@ -200,7 +288,7 @@ impl TextSystem {
                 placed.width as f32,
                 placed.height as f32,
             ),
-            left: pixel + placed.left,
+            left: placed.left,
             top: placed.top,
             colored: placed.colored,
         })
@@ -366,5 +454,37 @@ mod tests {
         let moved = middle(0.5) - middle(0.0);
         // The middle of a stem not much wider than a pixel moves in uneven steps.
         assert!((moved - 0.5).abs() < 0.15, "{moved}");
+    }
+
+    #[test]
+    fn icons_keep_to_the_pixels_they_are_drawn_for() {
+        let device = Device::new().unwrap();
+        let mut text = TextSystem::new();
+        let _done = text.begin_frame();
+        let font = include_bytes!("../../tests/fonts/square.woff2");
+        assert_eq!(text.register_font(font).unwrap(), "Square");
+        // A box from 3 to 21 of 24 pixels, with lines 2 wide.
+        let square = Icon::new("Square", 'a');
+        for scale in [1.0, 1.75, 2.0] {
+            let image = text.icon(&device, square, 24.0, scale).unwrap();
+            let pixels = image.texture.read();
+            let covered = |x: f32, y: f32| {
+                let (x, y) = (x - image.left, y - image.top);
+                let (width, height) = (image.source.width, image.source.height);
+                if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
+                    return 0;
+                }
+                let (x, y) = (image.source.x + x, image.source.y + y);
+                pixels[y as usize * image.texture.width() as usize + x as usize]
+            };
+            let across = [1.0, 2.0, 3.0, 4.0, 12.0, 19.0, 20.0, 21.0, 22.0];
+            let expected = [0, 255, 255, 0, 0, 0, 255, 255, 0];
+            for (at, expected) in across.into_iter().zip(expected) {
+                for found in [covered(at, 12.0), covered(12.0, at)] {
+                    let off = i16::from(found) - expected;
+                    assert!(off.abs() < 12, "{found} at {at} for a scale of {scale}");
+                }
+            }
+        }
     }
 }

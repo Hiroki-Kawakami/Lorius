@@ -18,6 +18,8 @@ use crate::core::style::{Align, Direction, Justify, Layout};
 use crate::core::tree::{NodeKind, Tree};
 use crate::text::{Paragraph, Shaper, paragraph};
 
+const ICON_TO_TEXT: f32 = 7.0 / 6.0;
+
 /// The room a node is offered; `None` is no limit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Offer {
@@ -192,6 +194,18 @@ impl<'p> Pass<'p> {
                         }
                         _ => paragraph.height(&node.text_style),
                     },
+                }
+            }
+            NodeKind::Icon(_) => {
+                let set = |side: Option<f32>, padding: f32| side.map(|side| side - padding);
+                let side = set(layout.width, padding.horizontal())
+                    .or(set(layout.height, padding.vertical()))
+                    .unwrap_or_else(|| {
+                        (self.tree.node(index).text_style.size * ICON_TO_TEXT).round()
+                    });
+                Size {
+                    width: side,
+                    height: side,
                 }
             }
             NodeKind::TextInput(_) => self.measure_field(index),
@@ -467,7 +481,7 @@ impl<'p> Pass<'p> {
                 self.place_absolute(index, content, inner);
                 self.place_children(index, direction, content, inner);
             }
-            NodeKind::Empty | NodeKind::Canvas(_) | NodeKind::Popover(_) => {}
+            NodeKind::Empty | NodeKind::Icon(_) | NodeKind::Canvas(_) | NodeKind::Popover(_) => {}
         }
     }
 

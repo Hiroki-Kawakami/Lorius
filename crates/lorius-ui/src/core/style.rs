@@ -350,6 +350,20 @@ pub enum Family {
     Named(&'static str),
 }
 
+/// A picture in the color of text, one of those in a font made of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Icon {
+    pub(crate) family: &'static str,
+    pub(crate) character: char,
+}
+
+impl Icon {
+    /// What `character` shows in `family`, which is as in [`Family::Named`].
+    pub const fn new(family: &'static str, character: char) -> Self {
+        Self { family, character }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
     pub family: Family,

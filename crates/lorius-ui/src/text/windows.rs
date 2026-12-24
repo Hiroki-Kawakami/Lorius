@@ -8,8 +8,10 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
+use lorius_gfx::Point;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -300,13 +302,23 @@ impl SystemFonts {
 
     fn try_register(&mut self, data: &[u8]) -> Result<String> {
         let factory = &self.factories.factory;
+        let memory = &self.factories.memory;
+        let (start, length) = (data.as_ptr().cast::<c_void>(), data.len() as u32);
         unsafe {
-            let file = self.factories.memory.CreateInMemoryFontFileReference(
-                factory,
-                data.as_ptr().cast(),
-                data.len() as u32,
-                None,
-            )?;
+            let container = factory.AnalyzeContainerType(start, length);
+            let file = if container == DWRITE_CONTAINER_TYPE_UNKNOWN {
+                memory.CreateInMemoryFontFileReference(factory, start, length, None)?
+            } else {
+                let unpacked = factory.UnpackFontFile(container, start, length)?;
+                let size = unpacked.GetFileSize()?;
+                let (mut start, mut fragment) = (std::ptr::null_mut(), std::ptr::null_mut());
+                unpacked.ReadFileFragment(&mut start, 0, size, &mut fragment)?;
+                // Without an owner, it makes a copy.
+                let file =
+                    memory.CreateInMemoryFontFileReference(factory, start, size as u32, None);
+                unpacked.ReleaseFileFragment(fragment);
+                file?
+            };
             let builder: IDWriteFontSetBuilder1 = factory.CreateFontSetBuilder()?.cast()?;
             builder.AddFontFile(&file)?;
             let fonts = builder.CreateFontSet()?;
@@ -332,7 +344,7 @@ impl Fonts for SystemFonts {
             .map_err(|e| format!("not a font: {e}"))
     }
 
-    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap> {
+    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: Point) -> Option<Bitmap> {
         let font = self.fonts.get(font.0 as usize)?;
         let size = font.size * scale;
         let factory = &self.factories.factory;
@@ -340,9 +352,9 @@ impl Fonts for SystemFonts {
         let run = OneGlyph::new(&face, glyph, size);
         let drawn = if font.colored {
             color_layers(factory, &run, shift)
-                .or_else(|| Some(coverage(factory, &run.run(), shift, 0.0)))
+                .or_else(|| Some(coverage(factory, &run.run(), shift.x, shift.y)))
         } else {
-            Some(coverage(factory, &run.run(), shift, 0.0))
+            Some(coverage(factory, &run.run(), shift.x, shift.y))
         };
         drawn?.unwrap_or_else(|e| {
             eprintln!("[lorius] glyph {glyph} is not drawn: {e}");
@@ -481,14 +493,14 @@ fn coverage(
 fn color_layers(
     factory: &IDWriteFactory6,
     glyph: &OneGlyph,
-    shift: f32,
+    shift: Point,
 ) -> Option<Result<Option<Bitmap>>> {
     let factory2: IDWriteFactory2 = factory.cast().ok()?;
     // Fails for a glyph without colors.
     let layers = unsafe {
         factory2.TranslateColorGlyphRun(
-            shift,
-            0.0,
+            shift.x,
+            shift.y,
             &glyph.run(),
             None,
             DWRITE_MEASURING_MODE_NATURAL,

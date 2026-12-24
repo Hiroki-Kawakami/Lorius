@@ -375,6 +375,32 @@ fn what_is_around_the_focus_knows_of_it() {
     assert_eq!(["all", "around", "a"].map(|l| within(&test, l)), [false; 3]);
 }
 
+#[test]
+fn icons_are_square_and_follow_the_text() {
+    const SHOWN: Icon = Icon::new("Icons", 'a');
+    let test = Test::new(200.0, 200.0, |_, _| {
+        let large = TextStyle {
+            size: 24.0,
+            ..TextStyle::default()
+        };
+        row([
+            icon(SHOWN).label("text"),
+            icon(SHOWN).text_style(large).label("large"),
+            icon(SHOWN).width(20.0).label("wide"),
+            icon(SHOWN).height(22.0).padding(3.0).label("high"),
+        ])
+        .align(Align::Start)
+    });
+    let sizes = ["text", "large", "wide", "high"].map(|label| {
+        let frame = test.frame(label);
+        (frame.width, frame.height)
+    });
+    assert_eq!(
+        sizes,
+        [(15.0, 15.0), (28.0, 28.0), (20.0, 20.0), (22.0, 22.0)]
+    );
+}
+
 struct Reader;
 
 impl Component for Reader {

@@ -27,7 +27,7 @@ use crate::core::layout::Measured;
 use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::scroll::ScrollState;
 use crate::core::state::{ComponentId, Dirty, Subscriber, state};
-use crate::core::style::{Condition, Direction, Layout, Look, TextStyle, Visual};
+use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
 use crate::platform::{Controls, Metrics};
 use crate::text::Paragraph;
 
@@ -38,6 +38,7 @@ pub(crate) enum NodeKind {
         title_bar: bool,
     },
     Text(TextNode),
+    Icon(Icon),
     Canvas(DrawFn),
     Arranged(Rc<dyn Arrange>),
     /// Holds the root of the component's view as its only child, and lays out as that child.
@@ -559,6 +560,7 @@ impl Tree {
                 };
                 (NodeKind::Text(node), Vec::new())
             }
+            Kind::Icon(icon) => (NodeKind::Icon(icon), Vec::new()),
             Kind::Canvas(draw) => (NodeKind::Canvas(draw), Vec::new()),
             Kind::Arranged { arrange, children } => (NodeKind::Arranged(arrange), children),
             Kind::Popover(spec) => {
@@ -590,10 +592,16 @@ impl Tree {
             Some(index) => {
                 let node = self.node_mut(index);
                 let restyled = std::mem::replace(&mut node.text_style, text_style) != text_style;
+                // Laying out paints too.
+                let repaint = match (&node.kind, &kind) {
+                    (NodeKind::Icon(old), NodeKind::Icon(new)) => old != new,
+                    // It may draw anything new.
+                    (_, NodeKind::Canvas(_)) => true,
+                    _ => false,
+                };
                 let relayout = update_kind(&mut node.kind, kind, restyled);
                 self.layout_dirty |= relayout || restyled;
-                // A canvas may draw anything new, and laying out paints.
-                self.paint_dirty |= matches!(self.node(index).kind, NodeKind::Canvas(_));
+                self.paint_dirty |= repaint;
                 index
             }
             None => {

@@ -2,7 +2,7 @@
 name = "lorius-kit"
 version.workspace = true
 edition.workspace = true
-# The fonts are under OFL-1.1.
+# The fonts for text are under OFL-1.1.
 license = "MIT AND OFL-1.1"
 repository.workspace = true
 description = "Themed buttons, fields and sliders for lorius-ui"

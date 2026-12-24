@@ -7,6 +7,8 @@
 
 mod button;
 mod divider;
+#[path = "generated/icons.rs"]
+pub mod icons;
 mod slider;
 mod text_field;
 mod theme;
@@ -19,15 +21,18 @@ pub use slider::{Slider, slider};
 pub use text_field::{TextField, text_field};
 pub use theme::{Colors, Gloss, SliderStyles, Theme, theme};
 
-/// Makes the fonts of the parts known to the app. Without it, the system's stand in.
+/// Makes the fonts of the parts and the [`icons`] known to the app. Without it, the system's
+/// fonts stand in, and they lack the icons.
 pub fn load_fonts(app: &mut App) -> Result<(), String> {
     app.register_font(SANS_FONT)?;
     app.register_font(MONO_FONT)?;
+    app.register_font(ICON_FONT)?;
     Ok(())
 }
 
 const SANS_FONT: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
 const MONO_FONT: &[u8] = include_bytes!("../fonts/JetBrainsMono-Variable.ttf");
+const ICON_FONT: &[u8] = include_bytes!("../fonts/tabler-icons.woff2");
 
 #[cfg(test)]
 mod tests {

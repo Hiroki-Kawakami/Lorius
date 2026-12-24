@@ -26,8 +26,9 @@ pub use core::component::{
     Component, ComponentElement, EventCx, InitCx, Sender, ViewCx, WindowInfo, component,
 };
 pub use core::element::{
-    Built, Canvas, Common, Element, ElementExt, Empty, Flex, Interact, InteractExt, Interaction,
-    IntoElement, Paint, Text, Widget, canvas, column, empty, row, spacer, text, title_bar,
+    Built, Canvas, Common, Element, ElementExt, Empty, Flex, IconElement, Interact, InteractExt,
+    Interaction, IntoElement, Paint, Text, Widget, canvas, column, empty, icon, row, spacer, text,
+    title_bar,
 };
 pub use core::events::{Click, CloseRequest, Drag, DragPhase};
 pub use core::focus::{Focusable, NodeHandle, ScrollTarget};
@@ -41,8 +42,8 @@ pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at}
 pub use core::scroll::{Scroll, scroll};
 pub use core::state::{Source, State, Subscriber, Subscribers, state};
 pub use core::style::{
-    Align, Condition, Direction, Edges, Family, Justify, Layout, Look, Outline, PaintExt, Style,
-    TextStyle, Visual, style,
+    Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,
+    Style, TextStyle, Visual, style,
 };
 pub use platform::{Appearance, Button, Key, Modifiers, PointerKind, WindowOptions, window};
 pub use render::Painter;

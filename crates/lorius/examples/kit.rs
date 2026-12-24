@@ -5,7 +5,7 @@
 
 //! The parts of lorius-kit, and what a theme changes of them.
 
-use lorius::kit::{Theme, button, divider, slider, text_field};
+use lorius::kit::{Theme, button, divider, icons, slider, text_field};
 use lorius::*;
 
 const TITLE_BAR: f32 = 44.0;
@@ -129,12 +129,46 @@ impl Kit {
                         .foreground(theme.colors.ink_secondary),
                 ],
             ),
+            part(
+                "Icon",
+                theme,
+                [
+                    button("Record")
+                        .icon(icons::PLAYER_RECORD_FILLED)
+                        .primary()
+                        .on_press(press("Record")),
+                    button("Save")
+                        .icon(icons::DEVICE_FLOPPY)
+                        .on_press(press("Save")),
+                    button("")
+                        .icon(icons::PLUS)
+                        .label("Add")
+                        .on_press(press("Add")),
+                    button("")
+                        .icon(icons::DOTS)
+                        .label("Options")
+                        .quiet()
+                        .on_press(press("Options")),
+                    button("")
+                        .icon(icons::TRASH)
+                        .label("Remove")
+                        .on_press(|_| {})
+                        .disabled(true),
+                    icon(icons::FOLDER),
+                    icon(icons::FOLDER_FILLED)
+                        .size(24.0, 24.0)
+                        .foreground(theme.colors.accent),
+                ],
+            ),
             divider(),
             part(
                 "Field",
                 theme,
                 [
-                    text_field("").placeholder("Empty").width(112.0),
+                    text_field("")
+                        .placeholder("Empty")
+                        .leading(icon(icons::SEARCH))
+                        .width(112.0),
                     text_field(cx.read(&s.name))
                         .placeholder("Name")
                         .on_change(move |text, _| typed.set(text.into()))

@@ -5,8 +5,8 @@
 
 use lorius_gfx::{Color, Point};
 use lorius_ui::{
-    Align, Built, Common, Condition, Interact, Interaction, Justify, Look, Paint, PaintExt, Style,
-    TextStyle, ViewCx, Widget, row, style, text,
+    Align, Built, Common, Condition, Element, Icon, Interact, Interaction, Justify, Look, Paint,
+    PaintExt, Style, TextStyle, ViewCx, Widget, icon, row, style, text,
 };
 
 use crate::theme::{BLACK, Theme, WHITE, control, face, fainter, rim, theme};
@@ -26,21 +26,31 @@ pub struct Button {
     look: Look,
     interaction: Interaction,
     label: String,
+    icon: Option<Icon>,
     kind: Kind,
 }
 
-/// A button saying `label`, for [`on_press`](lorius_ui::PressExt::on_press).
+/// A button saying `label`, for [`on_press`](lorius_ui::PressExt::on_press). One that says
+/// nothing is a square for an [`icon`](Button::icon), and needs a
+/// [`label`](lorius_ui::ElementExt::label).
 pub fn button(label: impl Into<String>) -> Box<Button> {
     Box::new(Button {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
         label: label.into(),
+        icon: None,
         kind: Kind::Plain,
     })
 }
 
 impl Button {
+    /// Shows `icon` before the label.
+    pub fn icon(mut self: Box<Self>, icon: Icon) -> Box<Self> {
+        self.icon = Some(icon);
+        self
+    }
+
     /// Stands out as what is most likely wanted. One in a view is enough.
     pub fn primary(mut self: Box<Self>) -> Box<Self> {
         self.kind = Kind::Primary;
@@ -81,6 +91,7 @@ impl Widget for Button {
         let theme = theme(cx);
         let shape = control()
             .padding_xy(10.0, 0.0)
+            .gap(5.0)
             .align(Align::Center)
             .justify(Justify::Center)
             .text_style(TextStyle {
@@ -93,7 +104,7 @@ impl Widget for Button {
                 .style(theme.button.clone())
         };
         // What the theme sets for all buttons goes under the face of the kinds that stand out.
-        let look = match self.kind {
+        let mut look = match self.kind {
             Kind::Plain => all(shape.style(plain(&theme))),
             Kind::Primary => all(shape)
                 .style(solid(&theme, theme.colors.accent_solid))
@@ -103,9 +114,16 @@ impl Widget for Button {
                 .style(theme.danger.clone()),
             Kind::Quiet => all(shape).style(quiet(&theme)).style(theme.quiet.clone()),
         };
-        let mut element = row([text(self.label).max_lines(1)])
-            .style(look)
-            .look(self.look);
+        let mut shown: Vec<Element> = Vec::new();
+        if let Some(of) = self.icon {
+            shown.push(icon(of));
+        }
+        if self.label.is_empty() {
+            look = look.padding(0.0).aspect_ratio(1.0);
+        } else {
+            shown.push(text(self.label).max_lines(1));
+        }
+        let mut element = row([]).children(shown).style(look).look(self.look);
         *element.interaction_mut() = self.interaction;
         element.into()
     }

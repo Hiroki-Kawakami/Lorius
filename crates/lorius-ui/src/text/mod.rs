@@ -13,7 +13,7 @@ mod system;
 #[cfg(windows)]
 mod windows;
 
-use lorius_gfx::{Rect, Texture};
+use lorius_gfx::{Point, Rect, Texture};
 #[cfg(target_os = "macos")]
 use macos::SystemFonts;
 pub(crate) use system::TextSystem;
@@ -86,8 +86,8 @@ trait Fonts: Shaper {
     fn register(&mut self, data: &[u8]) -> Result<String, String>;
 
     /// The glyph at `scale` physical pixels per point, with the pen `shift` of a pixel right of
-    /// a whole one; `None` for one with no pixels.
-    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap>;
+    /// and below a whole one; `None` for one with no pixels.
+    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: Point) -> Option<Bitmap>;
 }
 
 /// A glyph rasterized, rows packed: coverage, or if `colored`, premultiplied RGBA. `left` and
