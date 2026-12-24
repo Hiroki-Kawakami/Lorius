@@ -26,6 +26,12 @@ impl Painter<'_> {
         self.canvas.scale()
     }
 
+    /// What textures to draw here are made with. It is another, for which
+    /// [`Device::is_same`] tells, once the GPU was lost.
+    pub fn device(&self) -> &Device {
+        self.device
+    }
+
     fn moved(&self, rect: Rect) -> Rect {
         Rect {
             x: rect.x + self.origin.x,
@@ -134,14 +140,17 @@ impl Painter<'_> {
         let x = self.origin.x + start.x;
         let baseline = ((self.origin.y + start.y) * scale).round();
         for glyph in &line.glyphs {
-            let Some(image) = self.text.glyph(self.device, glyph.font, glyph.glyph, scale) else {
+            let pen = (x + glyph.x) * scale;
+            let image = self
+                .text
+                .glyph(self.device, glyph.font, glyph.glyph, scale, pen);
+            let Some(image) = image else {
                 continue;
             };
             // On whole pixels, which the glyph was rasterized for.
-            let left = ((x + glyph.x) * scale).round() + image.left;
             let top = baseline + (glyph.y * scale).round() + image.top;
             let rect = Rect::new(
-                left / scale,
+                image.left / scale,
                 top / scale,
                 image.source.width / scale,
                 image.source.height / scale,

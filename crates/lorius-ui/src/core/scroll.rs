@@ -104,26 +104,34 @@ impl Tree {
     /// Moves the innermost scroller at `point` that can move by `delta`.
     pub(crate) fn scroll_at(&mut self, point: Point, delta: Point) {
         for index in self.path_at(point).into_iter().rev() {
-            if !self.node(index).scrolls() {
-                continue;
-            }
-            let from = self.node(index).scroll.offset;
-            let to = self.within_content(
-                index,
-                Point {
-                    x: from.x - delta.x,
-                    y: from.y - delta.y,
-                },
-            );
-            if to != from {
-                let now = self.now;
-                let scroll = &mut self.node_mut(index).scroll;
-                scroll.offset = to;
-                scroll.moved = Some(now);
-                self.layout_dirty = true;
+            if self.node(index).scrolls() && self.scroll_node(index, delta) {
                 return;
             }
         }
+    }
+
+    /// The offset of scroller `index` once its content moved by `delta`, as far as that goes.
+    pub(crate) fn scrolled(&self, index: usize, delta: Point) -> Point {
+        let from = self.node(index).scroll.offset;
+        let to = Point {
+            x: from.x - delta.x,
+            y: from.y - delta.y,
+        };
+        self.within_content(index, to)
+    }
+
+    /// Moves the content of scroller `index` by `delta`. Returns whether it moved.
+    pub(crate) fn scroll_node(&mut self, index: usize, delta: Point) -> bool {
+        let to = self.scrolled(index, delta);
+        let now = self.now;
+        let scroll = &mut self.node_mut(index).scroll;
+        if to == scroll.offset {
+            return false;
+        }
+        scroll.offset = to;
+        scroll.moved = Some(now);
+        self.layout_dirty = true;
+        true
     }
 
     /// Whether a scrollbar looks different from the last time this was asked.

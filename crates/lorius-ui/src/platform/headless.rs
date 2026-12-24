@@ -178,6 +178,8 @@ impl Platform for Headless {
 
     fn set_text_state(&self, _: WindowId, _: Option<TextState>) {}
 
+    fn show_keyboard(&self, _: WindowId) {}
+
     fn is_key(&self, _: WindowId) -> bool {
         true
     }

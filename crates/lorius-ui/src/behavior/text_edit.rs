@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-#[cfg(feature = "automation")]
+#[cfg(any(feature = "automation", windows))]
 use crate::platform::{Key, KeyEvent};
 use crate::text::cluster;
 
@@ -25,6 +25,8 @@ pub(crate) enum Motion {
 
 /// What the system's text input asks a field to do with the keys it interpreted.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Not every system asks for all of it.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) enum EditCommand {
     Move { motion: Motion, extend: bool },
     Delete(Motion),
@@ -36,7 +38,7 @@ pub(crate) enum EditCommand {
 
 impl EditCommand {
     /// What `key` does in a field, where the system does not say.
-    #[cfg(feature = "automation")]
+    #[cfg(any(feature = "automation", windows))]
     pub(crate) fn of(event: &KeyEvent) -> Option<Self> {
         let modifiers = event.modifiers;
         let word = modifiers.alt || modifiers.control;
@@ -190,6 +192,15 @@ impl TextEdit {
         }
     }
 
+    /// Selects `range`, which what is typed or composed next replaces.
+    pub(crate) fn pick(&mut self, range: Range<usize>) {
+        let clamp = |at: usize| self.text.floor_char_boundary(at.min(self.text.len()));
+        let (start, end) = (clamp(range.start), clamp(range.end));
+        self.marked = None;
+        self.anchor = start;
+        self.head = end;
+    }
+
     /// Keeps the composed text as typed.
     pub(crate) fn unmark(&mut self) {
         if let Some(range) = self.marked.take() {
@@ -254,6 +265,20 @@ impl TextEdit {
         self.head = self.text.floor_char_boundary(at.min(self.text.len()));
         if !extend {
             self.anchor = self.head;
+        }
+    }
+
+    /// Has the caret at the start or the end of what is selected, for the selection to change
+    /// there.
+    pub(crate) fn take_end(&mut self, start: bool) {
+        let Range { start: from, end } = self.selection();
+        (self.anchor, self.head) = if start { (end, from) } else { (from, end) };
+    }
+
+    /// Moves the end of the selection the caret is at to `at`, leaving something selected.
+    pub(crate) fn select_to(&mut self, at: usize) {
+        if at != self.anchor {
+            self.place(at, true);
         }
     }
 
@@ -342,6 +367,18 @@ mod tests {
         edit.set_marked("x", 1..1);
         edit.set_marked("", 0..0);
         assert_eq!((edit.text(), edit.marked()), ("A", None));
+    }
+
+    #[test]
+    fn text_typed_before_can_be_composed_anew() {
+        let mut edit = TextEdit::new("貴社の記者");
+        edit.pick(9..15);
+        edit.set_marked("汽車", 0..6);
+        assert_eq!((edit.text(), edit.marked()), ("貴社の汽車", Some(9..15)));
+        edit.insert("帰社");
+        assert_eq!((edit.text(), edit.caret()), ("貴社の帰社", 15));
+        edit.undo();
+        assert_eq!(edit.text(), "貴社の記者");
     }
 
     #[test]

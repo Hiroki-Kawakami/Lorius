@@ -22,5 +22,6 @@ pub(crate) mod state;
 pub(crate) mod style;
 #[cfg(test)]
 mod tests;
+mod touch;
 pub(crate) mod tree;
 pub(crate) mod window;

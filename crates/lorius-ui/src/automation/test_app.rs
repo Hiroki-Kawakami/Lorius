@@ -223,27 +223,51 @@ impl Target<'_> {
         self.app.run(Operation::Tap { target, x, y });
     }
 
-    /// Moves a finger from its middle by `x` and `y`.
+    /// Touches its middle for as long as a long press takes.
+    #[track_caller]
+    pub fn long_press(self) {
+        let target = self.query;
+        self.app.run(Operation::LongPress { target });
+    }
+
+    /// Moves a finger from its middle by `x` and `y`, and has it rest there before it is
+    /// lifted.
     #[track_caller]
     pub fn swipe(self, x: f32, y: f32) {
-        self.swipe_with(x, y, false);
+        self.swipe_with((0.0, 0.0), (x, y), false);
+    }
+
+    /// Swipes by `by` from a place `from` away from its middle, which may be outside it.
+    #[track_caller]
+    pub fn swipe_off(self, from: (f32, f32), by: (f32, f32)) {
+        self.swipe_with(from, by, false);
     }
 
     /// Swipes, and has the system take the finger away before it is lifted.
     #[track_caller]
     pub fn cancelled_swipe(self, x: f32, y: f32) {
-        self.swipe_with(x, y, true);
+        self.swipe_with((0.0, 0.0), (x, y), true);
     }
 
     #[track_caller]
-    fn swipe_with(self, x: f32, y: f32, cancel: bool) {
+    fn swipe_with(self, from: (f32, f32), by: (f32, f32), cancel: bool) {
         let target = self.query;
         self.app.run(Operation::Swipe {
             target,
-            x,
-            y,
+            from_x: from.0,
+            from_y: from.1,
+            x: by.0,
+            y: by.1,
             cancel,
         });
+    }
+
+    /// Moves a finger from its middle by `x` and `y` within a tenth of a second, and lifts it
+    /// while it moves. What scrolls goes on as time [advances](TestApp::advance).
+    #[track_caller]
+    pub fn flick(self, x: f32, y: f32) {
+        let target = self.query;
+        self.app.run(Operation::Flick { target, x, y });
     }
 
     #[track_caller]

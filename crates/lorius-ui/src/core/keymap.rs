@@ -318,11 +318,15 @@ impl Keymap {
         } else {
             "mod-y"
         };
-        keymap()
-            .bind("tab", FocusNext, "")
+        // Windows has no key to quit an app, only Alt+F4 to close a window.
+        let quit = if cfg!(windows) {
+            keymap()
+        } else {
+            keymap().bind("mod-q", Quit, "")
+        };
+        quit.bind("tab", FocusNext, "")
             .bind("shift-tab", FocusPrevious, "")
             .bind("escape", Blur, "")
-            .bind("mod-q", Quit, "")
             .bind("down", FocusNext, "Popover && !TextInput")
             .bind("up", FocusPrevious, "Popover && !TextInput")
             .bind("left", FocusLeft, "Collection && !TextInput")

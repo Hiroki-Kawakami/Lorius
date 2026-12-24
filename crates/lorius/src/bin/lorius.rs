@@ -19,8 +19,10 @@ usage: lorius COMMAND
   wait TARGET [SECONDS]      wait until there is one such element, 5 seconds by default
   click TARGET               also double-click and secondary-click
   tap TARGET [X Y]           with a finger, X and Y from its middle
-  swipe TARGET X Y           move a finger from its middle by X and Y; also cancelled-swipe,
-                             where the system takes the finger away
+  long-press TARGET          with a finger
+  swipe TARGET [FX FY] X Y   move a finger by X and Y, from FX and FY off its middle
+  cancelled-swipe TARGET X Y have the system take the finger away at the end
+  flick TARGET X Y           lift the finger while it moves, for scrolling to go on
   hover TARGET
   drag TARGET X Y            hold the button from its middle on, moving by X and Y
   scroll TARGET X Y          show what is X further right and Y further down
@@ -77,9 +79,27 @@ fn parse(args: &[String]) -> Option<Command> {
         },
         [swipe @ ("swipe" | "cancelled-swipe"), target, x, y] => Operation::Swipe {
             target: target.into(),
+            from_x: 0.0,
+            from_y: 0.0,
             x: x.parse().ok()?,
             y: y.parse().ok()?,
             cancel: swipe == "cancelled-swipe",
+        },
+        ["swipe", target, from_x, from_y, x, y] => Operation::Swipe {
+            target: target.into(),
+            from_x: from_x.parse().ok()?,
+            from_y: from_y.parse().ok()?,
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+            cancel: false,
+        },
+        ["flick", target, x, y] => Operation::Flick {
+            target: target.into(),
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+        },
+        ["long-press", target] => Operation::LongPress {
+            target: target.into(),
         },
         ["hover", target] => Operation::Hover {
             target: target.into(),

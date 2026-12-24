@@ -1,6 +1,6 @@
 # lorius-gfx
 
-2D drawing on the GPU, with the same result on every platform. It draws boxes, shadows, images and masks given a color. It knows nothing of windows, layout or text: glyphs come to it as masks, and what a control looks like is up to its user. Only macOS (Metal) is implemented.
+2D drawing on the GPU, with the same result on every platform. It draws boxes, shadows, images and masks given a color. It knows nothing of windows, layout or text: glyphs come to it as masks, and what a control looks like is up to its user. It uses Metal on macOS and Direct3D 11 on Windows.
 
 ## Drawing
 
@@ -87,7 +87,7 @@ The sources are in `crates/lorius-gfx/shaders`, and what is built is the generat
 tools/generate-shaders.sh
 ```
 
-It also makes sure that the sources translate to HLSL (shader model 5.0), SPIR-V and WGSL, without keeping the result. `--check` only tells whether the generated code is up to date.
+It generates Metal code and HLSL (shader model 5.0), and makes sure that the sources translate to SPIR-V and WGSL, without keeping those. `--check` only tells whether the generated code is up to date.
 
 ## Checking
 

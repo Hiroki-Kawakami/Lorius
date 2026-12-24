@@ -1,6 +1,6 @@
 # lorius-ui
 
-Elements, state, layout, text, input and windows for desktop apps. It has no buttons or themes of its own: it has what they are made of, and [lorius-kit](kit.md) makes them. Only macOS is implemented.
+Elements, state, layout, text, input and windows for desktop apps. It has no buttons or themes of its own: it has what they are made of, and [lorius-kit](kit.md) makes them. It runs on macOS and on Windows 10 22H2 or later.
 
 ```rust
 use lorius::*;
@@ -97,14 +97,14 @@ An `Arrange` measures its children and places them by itself.
 
 ### The safe area
 
-What the system puts over the edges of a window, such as a title bar's buttons, is its safe area. The layout knows of it everywhere, but keeps clear of it only where asked:
+What the system puts over the edges of a window, such as a title bar's buttons or an on-screen keyboard, is its safe area. The layout knows of it everywhere, but keeps clear of it only where asked:
 
 - `safe_area()` pads an element on the sides where it reaches the edges of the window, and nowhere else. It says what to do, not where: the same element in the middle of the window is not padded.
 - A background is not kept back, so it goes under what the system shows.
 - `scroll` and `collection` always pad their content, and scroll it under.
 - `covered_by` adds an area of one's own, such as a toolbar over a list.
 
-`window(…).content_title_bar(height)` gives the content the whole window. Put a `title_bar` at its top: it keeps clear of the system's buttons, and dragging it moves the window. On macOS the buttons are centered in that height, as far in from the left as from the top, but at most 19 points: in a higher title bar they stay near the corner.
+`window(…).content_title_bar(height)` gives the content the whole window. Put a `title_bar` at its top: it keeps clear of the system's buttons, and dragging it moves the window. On macOS the buttons are centered in that height, as far in from the left as from the top, but at most 19 points: in a higher title bar they stay near the corner. On Windows they are as high as the title bar, and their symbols are light or dark as its text is.
 
 ## Input
 
@@ -120,10 +120,12 @@ The same handlers serve a mouse, a pen and fingers, with these differences for f
 - Nothing is hovered.
 - What is smaller than 40 points can be pressed from a little outside, the nearest first. How it looks and is laid out does not change.
 - The focus moves and the caret is placed when the finger lifts, not when it goes down.
-- A finger that moves away in a direction something around can scroll no longer presses anything.
+- A finger that moves away in a direction something around can scroll no longer presses anything, but scrolls that. Lifted while it moves, it lets the scrolling go on and slow down, until it ends, a finger touches the window or the content reaches its end.
 - An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so.
+- A long press is a click of the secondary button, for `on_secondary_click`. In a text field it selects a word, and the selection gets a handle at each end to change it with.
+- A tap on a text field shows the on-screen keyboard, where the system has one. The field scrolls out from under it, if something around it scrolls.
 
-One finger is followed at a time. No system sends fingers yet, and they do not scroll by themselves; [automation](automation.md) can simulate them.
+One finger is followed at a time. [Automation](automation.md#fingers) can simulate them.
 
 ### Keys
 
@@ -172,6 +174,8 @@ Everything above `platform/` is the same on every system. Time comes through tha
 On macOS, a window shows IOSurfaces as the contents of a `CALayer`. While a window is resized, drawing waits for the GPU, so that the content follows the window's edge closely; it can still be a frame late at times. When a view changes size inside a window that does not, the content changes in the same frame, where a `CAMetalLayer` is one frame late.
 
 macOS draws what is its own, such as window buttons, by the SDK an app is linked against: before 26, in the old design and smaller. The development shell of this repository has a newer one; an app that uses Lorius has to see to its own.
+
+On Windows, a window shows a swap chain through DirectComposition, and a change of size waits until the picture for it is on the screen. Text comes from DirectWrite, without colored edges, and input methods work through the Text Services Framework. The library draws the window buttons of `content_title_bar`; a press on them, snap layouts included, is the system's.
 
 ## Checking
 

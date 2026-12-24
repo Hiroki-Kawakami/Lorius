@@ -351,6 +351,122 @@ fn a_finger_slides_along_and_scrolls_across() {
     assert_eq!(value.get(), 7.0);
 }
 
+/// A field and what takes the secondary click, above more than the window has room for.
+fn tall_app(clicks: State<String>) -> TestApp {
+    show(String::from("lower third"), move |value, _, cx| {
+        let (typed, pressed, held) = (value.clone(), clicks.clone(), clicks.clone());
+        let content = column([
+            text_input(cx.read(value))
+                .on_change(move |text, _| typed.set(text.into()))
+                .height(20.0),
+            row([])
+                .label("ground")
+                .height(60.0)
+                .on_press(move |_| pressed.update(|c| c.push_str("press ")))
+                .on_secondary_click(move |click, _| {
+                    held.update(|c| c.push_str(&format!("{:?} {:?} ", click.pointer, click.button)))
+                }),
+            row([]).height(3000.0),
+        ]);
+        scroll(Direction::Column, content)
+    })
+}
+
+#[test]
+fn a_finger_scrolls_and_what_it_flicks_goes_on() {
+    let mut app = tall_app(state(String::new()));
+    let top = |app: &mut TestApp| app.find("'ground'").frame().y;
+    let start = top(&mut app);
+    app.find("'ground'").swipe(0.0, -40.0);
+    let moved = start - top(&mut app);
+    assert!((25.0..=40.0).contains(&moved), "{moved}");
+    app.advance(Duration::from_secs(1));
+    assert_eq!(start - top(&mut app), moved);
+    app.find("'ground'").swipe(0.0, 300.0);
+    assert_eq!(top(&mut app), start);
+
+    app.find("'ground'").flick(0.0, -40.0);
+    let lifted = top(&mut app);
+    app.advance(Duration::from_millis(200));
+    let later = top(&mut app);
+    assert!(later < lifted - 30.0, "{lifted} {later}");
+    app.advance(Duration::from_secs(5));
+    let ended = top(&mut app);
+    // 400 points per second, slowing down over half a second.
+    assert!((lifted - ended - 195.0).abs() < 5.0, "{lifted} {ended}");
+    app.advance(Duration::from_secs(1));
+    assert_eq!(top(&mut app), ended);
+}
+
+#[test]
+fn a_finger_stops_what_glides_without_pressing() {
+    let clicks = state(String::new());
+    let mut app = tall_app(clicks.clone());
+    app.find("'ground'").flick(0.0, -10.0);
+    app.advance(Duration::from_millis(20));
+    app.find("'ground'").tap();
+    let stopped = app.find("'ground'").frame().y;
+    app.advance(Duration::from_secs(1));
+    assert_eq!(app.find("'ground'").frame().y, stopped);
+    assert_eq!(clicks.get(), "");
+    app.find("'ground'").tap();
+    assert_eq!(clicks.get(), "press ");
+}
+
+#[test]
+fn a_long_press_is_the_secondary_click_alone() {
+    let clicks = state(String::new());
+    let mut app = tall_app(clicks.clone());
+    app.find("'ground'").long_press();
+    assert_eq!(clicks.get(), "Touch Secondary ");
+    app.find("'ground'").tap();
+    assert_eq!(clicks.get(), "Touch Secondary press ");
+}
+
+#[test]
+fn a_long_press_selects_a_word_and_handles_change_that() {
+    let mut app = tall_app(state(String::new()));
+    let field = app.find("text-input").frame();
+    app.find("text-input")
+        .tap_off(20.0 - field.width / 2.0, 0.0);
+    app.key("home");
+    let copied = |app: &mut TestApp| {
+        app.key("mod-c");
+        app.clipboard().unwrap()
+    };
+    app.find("text-input").long_press();
+    // The middle of the field is past the text.
+    assert_eq!(copied(&mut app), "third");
+    app.find("text-input").long_press();
+    // The end of the text is far left of the middle, and the handle below it.
+    let from = (-field.width / 2.0 + 65.0, 18.0);
+    app.find("text-input").swipe_off(from, (-30.0, 0.0));
+    let shorter = copied(&mut app);
+    assert!("third".starts_with(&shorter) || "lower ".ends_with(&shorter));
+    assert_ne!(shorter, "third");
+    assert!(!shorter.is_empty());
+}
+
+#[test]
+fn a_field_comes_out_from_under_what_hides_it() {
+    let mut app = show((), |_, _, _| {
+        scroll(
+            Direction::Column,
+            column([
+                row([]).height(170.0),
+                text_input("").height(20.0).into_element(),
+                row([]).height(100.0),
+            ]),
+        )
+    });
+    app.find("text-input").tap();
+    let mut area = SafeArea::default();
+    area.hidden.bottom = 120.0;
+    app.set_safe_area(area);
+    let field = app.find("text-input").frame();
+    assert!(field.y + field.height <= 80.0, "{field:?}");
+}
+
 #[test]
 fn what_is_beside_the_text_of_a_field_belongs_to_it() {
     let mut app = show(String::new(), |value, _, cx| {

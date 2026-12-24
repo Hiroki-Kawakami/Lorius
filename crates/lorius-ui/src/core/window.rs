@@ -16,13 +16,14 @@ use crate::core::component::{AnyComponent, EventCx, Held};
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::keymap::Keymap;
 use crate::core::popover::{Form, PopoverNode};
-use crate::core::style::{Condition, Direction};
+use crate::core::style::Condition;
+use crate::core::touch::{Finger, Glide, TAP_REACH};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{
-    Button, Frame, KeyEvent, Metrics, Panel, Platform, Pointer, PointerButton, TextState,
+    Button, Frame, KeyEvent, Metrics, Over, Panel, Platform, Pointer, PointerButton, TextState,
     WindowEvent, WindowId, WindowOptions,
 };
-use crate::render::{Drawer, ground};
+use crate::render::{Drawer, ground, title_bar_color};
 use crate::text::TextSystem;
 
 /// Around what is in a popover, for the shadow it draws. A dialog has the system's.
@@ -36,6 +37,8 @@ pub(crate) struct Gpu {
 pub(crate) struct Drawing {
     gpu: Option<Gpu>,
     pub(crate) text: TextSystem,
+    /// How many times the GPU was lost.
+    losses: u64,
 }
 
 impl Drawing {
@@ -43,7 +46,20 @@ impl Drawing {
         Self {
             gpu: None,
             text: TextSystem::new(),
+            losses: 0,
         }
+    }
+
+    /// Lets go of a GPU that was lost, and tells how many times that happened: what windows
+    /// show was lost with it.
+    fn losses(&mut self) -> u64 {
+        if let Some(Err(e)) = self.gpu.as_ref().map(|gpu| gpu.device.check()) {
+            eprintln!("[lorius] {e}; drawing anew");
+            self.gpu = None;
+            self.text.forget_device();
+            self.losses += 1;
+        }
+        self.losses
     }
 
     pub(crate) fn open(&mut self) -> Result<(&Gpu, &mut TextSystem)> {
@@ -66,23 +82,20 @@ pub(crate) struct Shared<'a> {
 }
 
 /// The system's window a popover is drawn in.
-struct Overlay {
-    id: WindowId,
+pub(super) struct Overlay {
+    pub(super) id: WindowId,
     /// In the window's coordinates, with the margin.
     frame: Rect,
     dialog: bool,
     stale: bool,
 }
 
-/// How far a finger moves, in points, before it is no longer a tap.
-const TAP_REACH: f32 = 10.0;
-
 /// A button or finger that is down on a node.
-struct Press {
-    node: usize,
+pub(super) struct Press {
+    pub(super) node: usize,
     /// As it went down.
     down: PointerButton,
-    /// It may still become a tap, a drag or scrolling.
+    /// It may still become a tap or a drag, or end for what else a finger does.
     undecided: bool,
     held: Option<Held>,
 }
@@ -93,12 +106,16 @@ pub(crate) struct Window {
     pub(crate) title: String,
     pub(crate) tree: Tree,
     /// By popover.
-    overlays: BTreeMap<usize, Overlay>,
+    pub(super) overlays: BTreeMap<usize, Overlay>,
     /// What shows is not what the tree says.
     stale: bool,
+    /// How many times the GPU had been lost when it was last looked at.
+    losses: u64,
     pointer: Option<Point>,
     hovered: Option<usize>,
-    pressed: Option<Press>,
+    pub(super) pressed: Option<Press>,
+    pub(super) finger: Option<Finger>,
+    pub(super) glide: Option<Glide>,
     /// What the system was last told of the field with the focus, and for which of the window
     /// and its overlays.
     text_state: (WindowId, Option<TextState>),
@@ -123,9 +140,12 @@ impl Window {
             tree,
             overlays: BTreeMap::new(),
             stale: true,
+            losses: 0,
             pointer: None,
             hovered: None,
             pressed: None,
+            finger: None,
+            glide: None,
             text_state: (id, None),
             caret_shown: false,
         }
@@ -168,6 +188,10 @@ impl Window {
             }
             WindowEvent::Changed(metrics) => return !own || self.change(metrics, shared),
             WindowEvent::Frame => return !own || self.frame(false, shared),
+            WindowEvent::Redraw => {
+                self.tree.paint_dirty = true;
+                return true;
+            }
             WindowEvent::CloseRequested if !own => {
                 let popover = self.overlays.iter().find(|(_, o)| o.id == surface);
                 return match popover {
@@ -181,6 +205,9 @@ impl Window {
             if let WindowEvent::PointerMoved(_) | WindowEvent::PointerLeft = event {
                 self.pointer = None;
                 self.hover();
+            }
+            if let WindowEvent::PointerUp(_) | WindowEvent::PointerCancelled(_) = event {
+                self.finger = None;
             }
             return true;
         }
@@ -226,10 +253,14 @@ impl Window {
             WindowEvent::Scroll { position, delta } => {
                 let position = at(position);
                 self.pointer = Some(position);
+                self.glide = None;
                 self.tree.scroll_at(position, delta);
                 true
             }
-            WindowEvent::Changed(_) | WindowEvent::Frame | WindowEvent::Moved => true,
+            WindowEvent::Changed(_)
+            | WindowEvent::Frame
+            | WindowEvent::Redraw
+            | WindowEvent::Moved => true,
         }
     }
 
@@ -239,6 +270,10 @@ impl Window {
         }
         self.tree.window.appearance.set(metrics.appearance);
         self.tree.window.safe_area.set(metrics.safe_area);
+        // Such as an on-screen keyboard, which came for the field.
+        if metrics.safe_area.hidden.bottom > self.tree.metrics.safe_area.hidden.bottom {
+            self.tree.reveal = self.tree.focused_field().or(self.tree.reveal);
+        }
         self.tree.metrics = metrics;
         self.tree.layout_dirty = true;
         self.frame(true, shared)
@@ -304,8 +339,16 @@ impl Window {
         self.hover();
     }
 
+    /// Remembers whether a finger gives the input, which selected text shows.
+    fn touched(&mut self, touch: bool) {
+        self.tree.paint_dirty |= std::mem::replace(&mut self.tree.touch_last, touch) != touch;
+    }
+
     fn pointer_moved(&mut self, pointer: Pointer) -> bool {
         self.point(pointer);
+        if pointer.is_touch() && self.finger_moved(pointer) {
+            return true;
+        }
         let at = pointer.position;
         let Some(mut press) = self.pressed.take_if(|p| p.down.pointer.is(&pointer)) else {
             return true;
@@ -315,21 +358,8 @@ impl Window {
         }
         if press.undecided {
             let from = press.down.pointer.position;
-            let (x, y) = (at.x - from.x, at.y - from.y);
-            if x.hypot(y) < TAP_REACH {
+            if (at.x - from.x).hypot(at.y - from.y) < TAP_REACH {
                 return self.keep(press, None);
-            }
-            let toward = if x.abs() >= y.abs() {
-                Direction::Row
-            } else {
-                Direction::Column
-            };
-            let on = &self.tree.node(press.node).on;
-            let own = on.on_drag.is_some() && on.drag_along == Some(toward);
-            if !own && self.tree.scrolls_along(press.node, toward) {
-                self.tree
-                    .set_condition(press.node, Condition::PRESSED, false);
-                return true;
             }
             press.undecided = false;
             let started = self.drag(&mut press, DragPhase::Start, from);
@@ -356,15 +386,20 @@ impl Window {
         self.point(down.pointer);
         let at = down.pointer.position;
         let touch = down.pointer.is_touch();
-        if self.pressed.is_some() {
+        if self.pressed.is_some() || self.finger.is_some() {
             return true;
         }
+        self.touched(touch);
         if let Some(&top) = self.tree.popovers().last()
             && !self.tree.is_dialog(top)
             && self.tree.pointer_root(at) != Some(top)
         {
             return self.dismiss_popovers();
         }
+        if touch && self.finger_down(surface, down) {
+            return true;
+        }
+        self.glide = None;
         if down.button == Button::Secondary
             && let Some(node) = self.tree.secondary_at(at)
             && let Some(handler) = self.tree.node(node).on.on_secondary_click.clone()
@@ -379,6 +414,7 @@ impl Window {
         };
         let primary = down.button == Button::Primary;
         if primary && !(touch && hit.is_some()) && self.tree.drags_window(at) {
+            self.finger = None;
             if down.count == 2 && surface == self.id {
                 platform.title_bar_double_click(surface);
             } else {
@@ -401,6 +437,7 @@ impl Window {
             return self.keep(press, None);
         }
         if touch {
+            self.finger_presses();
             self.tree.focus_pressed(node);
         }
         if primary && self.tree.is_field(node) {
@@ -418,6 +455,8 @@ impl Window {
         let touch = up.pointer.is_touch();
         if !touch {
             self.pointer = Some(at);
+        } else if self.finger_up(up.pointer) {
+            return true;
         }
         let Some(mut press) = self
             .pressed
@@ -435,6 +474,7 @@ impl Window {
             if self.tree.is_field(node) {
                 self.tree.field_press(node, at, up.count, false);
                 self.sync_text(platform);
+                platform.show_keyboard(self.key_surface());
                 return true;
             }
             let from = press.down.pointer.position;
@@ -460,6 +500,9 @@ impl Window {
     }
 
     fn pointer_cancelled(&mut self, pointer: Pointer) -> bool {
+        if pointer.is_touch() {
+            self.finger = None;
+        }
         let Some(mut press) = self.pressed.take_if(|p| p.down.pointer.is(&pointer)) else {
             return true;
         };
@@ -476,7 +519,11 @@ impl Window {
     }
 
     /// Returns false when the handler asked to close the window.
-    fn click(&mut self, handler: &dyn Fn(&Click, &mut EventCx), by: &PointerButton) -> bool {
+    pub(super) fn click(
+        &mut self,
+        handler: &dyn Fn(&Click, &mut EventCx),
+        by: &PointerButton,
+    ) -> bool {
         let click = Click {
             pointer: by.pointer.kind,
             button: by.button,
@@ -491,6 +538,8 @@ impl Window {
     }
 
     fn key_down(&mut self, key: &KeyEvent, shared: &mut Shared) -> bool {
+        self.touched(false);
+        self.glide = None;
         let mut cx = EventCx::default();
         let handled = self.tree.key_down(key, shared.keymap, &mut cx);
         self.tree.exchange_clipboard(shared.platform, &mut cx);
@@ -514,6 +563,9 @@ impl Window {
             return false;
         }
         self.pressed.take_if(|press| !self.tree.is_live(press.node));
+        if !self.finger_time(platform) {
+            return false;
+        }
         // Another window or app took the keyboard: popovers go, as menus do.
         if !self.tree.popovers().is_empty() && !platform.is_key(self.key_surface()) {
             if !self.dismiss_popovers() {
@@ -535,6 +587,8 @@ impl Window {
         let caret = self.tree.focused_field().is_some() && self.tree.caret_on();
         self.tree.paint_dirty |= std::mem::replace(&mut self.caret_shown, caret) != caret;
         self.tree.paint_dirty |= self.tree.fade_scrollbars();
+        let losses = shared.drawing.losses();
+        self.tree.paint_dirty |= std::mem::replace(&mut self.losses, losses) != losses;
         if std::mem::take(&mut self.tree.paint_dirty) {
             self.stale = true;
             for overlay in self.overlays.values_mut() {
@@ -568,8 +622,9 @@ impl Window {
                 text: &mut *text,
                 device: &gpu.device,
             };
-            let mut record = |commands: &mut Commands, target: &Texture| {
-                let canvas = make(&mut drawer);
+            let mut record = |commands: &mut Commands, target: &Texture, over: Over| {
+                let mut canvas = make(&mut drawer);
+                over(&mut canvas, title_bar_color(&self.tree));
                 gpu.renderer.draw(commands, target, Some(clear), &canvas)
             };
             let frame = Frame {
@@ -612,6 +667,7 @@ impl Window {
     /// and the pixels as BGRA, premultiplied.
     #[cfg(feature = "automation")]
     pub(crate) fn picture(&self, drawing: &mut Drawing) -> Result<(u32, u32, Vec<u8>)> {
+        drawing.losses();
         let (gpu, text) = drawing.open()?;
         let finished = text.begin_frame();
         let scale = self.tree.metrics.scale;
@@ -734,7 +790,7 @@ impl Window {
 
     /// Tells the system what the field with the focus holds, when that changed, for where the
     /// keyboard goes.
-    fn sync_text(&mut self, platform: &dyn Platform) {
+    pub(super) fn sync_text(&mut self, platform: &dyn Platform) {
         let surface = self.key_surface();
         let state = self.tree.text_state().map(|mut state| {
             let origin = self.in_window(surface, Point::default());

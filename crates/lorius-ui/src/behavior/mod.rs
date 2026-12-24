@@ -8,4 +8,5 @@
 pub(crate) mod press;
 pub(crate) mod slide;
 pub(crate) mod text_edit;
+pub(crate) mod text_handles;
 pub(crate) mod text_input;

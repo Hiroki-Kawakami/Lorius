@@ -4,11 +4,11 @@
  */
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::connection::Connection;
 use super::operation::{Operation, Reply};
 
 const POLL: Duration = Duration::from_millis(50);
@@ -16,7 +16,7 @@ const POLL: Duration = Duration::from_millis(50);
 /// Drives an app that runs with the feature `automation` and the environment variable
 /// `LORIUS_AUTOMATION`, which holds the path it listens at.
 pub struct Client {
-    reader: BufReader<UnixStream>,
+    reader: BufReader<Connection>,
 }
 
 impl Client {
@@ -24,10 +24,10 @@ impl Client {
     pub fn connect(path: impl AsRef<Path>, timeout: Duration) -> io::Result<Self> {
         let until = Instant::now() + timeout;
         loop {
-            match UnixStream::connect(&path) {
-                Ok(stream) => {
+            match Connection::connect(path.as_ref()) {
+                Ok(connection) => {
                     return Ok(Self {
-                        reader: BufReader::new(stream),
+                        reader: BufReader::new(connection),
                     });
                 }
                 Err(e) if Instant::now() >= until => return Err(e),

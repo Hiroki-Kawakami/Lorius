@@ -9,11 +9,18 @@ mod atlas;
 pub(crate) mod cluster;
 #[cfg(target_os = "macos")]
 mod macos;
-
-#[cfg(target_os = "macos")]
-pub(crate) use macos::TextSystem;
+mod system;
+#[cfg(windows)]
+mod windows;
 
 use lorius_gfx::{Rect, Texture};
+#[cfg(target_os = "macos")]
+use macos::SystemFonts;
+pub(crate) use system::TextSystem;
+#[cfg(windows)]
+use windows::SystemFonts;
+#[cfg(windows)]
+pub(crate) use windows::symbol;
 
 use crate::core::style::TextStyle;
 
@@ -72,8 +79,30 @@ pub(crate) trait Shaper {
     fn breaks(&mut self, text: &str, style: &TextStyle, width: f32, limit: usize) -> Vec<usize>;
 }
 
-/// A glyph in a texture, in physical pixels. `left` and `top` place its top left corner from
-/// the pen on the baseline, y downward.
+/// What a system does with its fonts.
+trait Fonts: Shaper {
+    /// Makes the font in `data` the one `Family::Named` with its family name shapes with, and
+    /// returns that name.
+    fn register(&mut self, data: &[u8]) -> Result<String, String>;
+
+    /// The glyph at `scale` physical pixels per point, with the pen `shift` of a pixel right of
+    /// a whole one; `None` for one with no pixels.
+    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap>;
+}
+
+/// A glyph rasterized, rows packed: coverage, or if `colored`, premultiplied RGBA. `left` and
+/// `top` place its top left corner from the pen's whole pixel on the baseline, y downward.
+pub(crate) struct Bitmap {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    left: f32,
+    top: f32,
+    colored: bool,
+    pub(crate) pixels: Vec<u8>,
+}
+
+/// A glyph in a texture, in physical pixels. `left` is where its left edge goes, and `top` its
+/// top edge from the baseline, y downward.
 pub(crate) struct GlyphImage {
     pub(crate) texture: Texture,
     pub(crate) source: Rect,

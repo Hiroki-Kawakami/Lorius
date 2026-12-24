@@ -14,7 +14,26 @@ const GRADIENTS: usize = 3;
 const SPRITES: usize = 4;
 const IMAGE: usize = 8;
 
-const SHADER: ShaderSource = ShaderSource::new().metal(include_str!("../generated/canvas.metal"));
+const SHADER: ShaderSource = ShaderSource::new()
+    .metal(include_str!("../generated/canvas.metal"))
+    .hlsl(&[
+        (
+            "shape_vertex",
+            include_str!("../generated/shape_vertex.hlsl"),
+        ),
+        (
+            "shape_fragment",
+            include_str!("../generated/shape_fragment.hlsl"),
+        ),
+        (
+            "sprite_vertex",
+            include_str!("../generated/sprite_vertex.hlsl"),
+        ),
+        (
+            "sprite_fragment",
+            include_str!("../generated/sprite_fragment.hlsl"),
+        ),
+    ]);
 
 /// Draws canvases. Making one compiles its shaders, so keep it.
 pub struct Renderer {
@@ -72,9 +91,9 @@ impl Renderer {
     /// Shaders must have the buffer even if there is nothing in it.
     fn buffer<T: Plain + Default>(&self, items: &[T]) -> Result<Buffer> {
         if items.is_empty() {
-            self.device.buffer(bytes(&[T::default()]))
+            self.device.buffer(bytes(&[T::default()]), size_of::<T>())
         } else {
-            self.device.buffer(bytes(items))
+            self.device.buffer(bytes(items), size_of::<T>())
         }
     }
 }

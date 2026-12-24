@@ -89,7 +89,7 @@ impl Stage {
         let buffer = &mut self.buffers[at];
         buffer.number = number;
         let mut commands = device.commands()?;
-        (frame.record)(&mut commands, &buffer.texture)?;
+        (frame.record)(&mut commands, &buffer.texture, &|_, _| {})?;
         let finished = frame.finished;
         if frame.with_window {
             let done = commands.commit_and_wait();
@@ -152,7 +152,7 @@ fn surface(width: u32, height: u32) -> Result<CFRetained<IOSurfaceRef>> {
     };
     let properties = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
     let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
-        .ok_or_else(|| Error(format!("{width}x{height} IOSurface failed")))?;
+        .ok_or_else(|| Error::Failed(format!("{width}x{height} IOSurface failed")))?;
     // Untagged, colors would be taken for those of the display.
     let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
     if let Some(srgb) = srgb.and_then(|space| space.property_list()) {

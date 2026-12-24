@@ -12,7 +12,7 @@ mod view;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -30,21 +30,16 @@ use objc2_foundation::{
 };
 use window::{OpenWindow, native, rect_of, to_screen, window_changed};
 
+use super::queue::{self, after_handler, automated, next_window};
 use super::{
     Controls, Event, Frame, KeyEvent, Panel, Platform, TextState, WindowId, WindowOptions,
 };
 
-type Handler = Box<dyn FnMut(&dyn Platform, Event)>;
-
 thread_local! {
     static STARTED: OnceCell<Instant> = const { OnceCell::new() };
-    static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
     /// Windows closed while their own objects were calling in, released at the next event.
     static CLOSED: RefCell<Vec<OpenWindow>> = const { RefCell::new(Vec::new()) };
-    /// Events raised while the handler runs, delivered once it returns.
-    static PENDING: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static WINDOWS: RefCell<BTreeMap<WindowId, OpenWindow>> = const { RefCell::new(BTreeMap::new()) };
-    static NEXT_WINDOW: Cell<u64> = const { Cell::new(0) };
     /// The event of the button going down now, which a window drag starts from.
     static MOUSE_DOWN: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
     /// The event of the key going down now, for text input to interpret if the app leaves it.
@@ -54,19 +49,10 @@ thread_local! {
     static TEXT_STATES: RefCell<BTreeMap<WindowId, TextState>> = const { RefCell::new(BTreeMap::new()) };
     /// An event of the system's text input is being handled.
     static TEXT_FROM_SYSTEM: Cell<bool> = const { Cell::new(false) };
-    /// Work the handler asked for that runs AppKit's own loops, as a zoom's animation does,
-    /// run once it returns: events raised meanwhile are then delivered as they come, instead
-    /// of waiting in `PENDING` until the loop ends.
-    static AFTER_HANDLER: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
     /// By parent, the panels that take the keyboard, bottom to top.
     static KEY_PANELS: RefCell<BTreeMap<WindowId, Vec<WindowId>>> = const { RefCell::new(BTreeMap::new()) };
     /// Set once the app itself ends, so that AppKit's question whether it may goes through.
     static TERMINATING: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Whether the app is driven from outside, and so stays out of the way of the user's.
-fn automated() -> bool {
-    cfg!(feature = "automation") && std::env::var_os("LORIUS_AUTOMATION").is_some()
 }
 
 /// Runs `work` on the main thread soon. Any thread may call it.
@@ -86,31 +72,11 @@ fn on_main(work: impl Fn(MainThreadMarker) + Send + 'static) {
     main.wake_up();
 }
 
-/// Delivers `event`, or queues it when the handler is already running further up the stack.
 fn dispatch(mtm: MainThreadMarker, event: Event) {
-    PENDING.with_borrow_mut(|pending| pending.push_back(event));
-    let Some(mut handler) = HANDLER.with_borrow_mut(Option::take) else {
-        return;
-    };
-    CLOSED.with_borrow_mut(Vec::clear);
-    let system = System { mtm };
-    while let Some(event) = PENDING.with_borrow_mut(VecDeque::pop_front) {
-        handler(&system, event);
+    if !queue::is_busy() {
+        CLOSED.with_borrow_mut(Vec::clear);
     }
-    HANDLER.with_borrow_mut(|slot| *slot = Some(handler));
-    for work in AFTER_HANDLER.with_borrow_mut(std::mem::take) {
-        work();
-    }
-}
-
-fn after_handler(work: impl FnOnce() + 'static) {
-    AFTER_HANDLER.with_borrow_mut(|after| after.push(Box::new(work)));
-}
-
-fn next_window() -> WindowId {
-    let id = WindowId(NEXT_WINDOW.get());
-    NEXT_WINDOW.set(id.0 + 1);
-    id
+    queue::dispatch(&System { mtm }, event);
 }
 
 struct System {
@@ -228,6 +194,8 @@ impl Platform for System {
         });
     }
 
+    fn show_keyboard(&self, _: WindowId) {}
+
     fn set_text_state(&self, window: WindowId, state: Option<TextState>) {
         let composes = |state: &Option<TextState>| {
             let marked = state.as_ref().and_then(|state| state.marked.as_ref());
@@ -339,7 +307,7 @@ impl Platform for System {
 pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
     let mtm = MainThreadMarker::new().expect("the UI runs on the main thread");
     signals::quit_on_signals();
-    HANDLER.with_borrow_mut(|slot| *slot = Some(Box::new(handler)));
+    queue::set_handler(handler);
     // Made before anything asks for the shared application, so that it is this class.
     let app: Retained<NSApplication> =
         unsafe { msg_send![<Application as ClassType>::class(), sharedApplication] };

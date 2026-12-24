@@ -47,11 +47,11 @@ pub struct Device {
 
 impl Device {
     pub fn new() -> Result<Self> {
-        let device =
-            MTLCreateSystemDefaultDevice().ok_or_else(|| Error("no Metal device".into()))?;
+        let device = MTLCreateSystemDefaultDevice()
+            .ok_or_else(|| Error::Failed("no Metal device".into()))?;
         let queue = device
             .newCommandQueue()
-            .ok_or_else(|| Error("newCommandQueue failed".into()))?;
+            .ok_or_else(|| Error::Failed("newCommandQueue failed".into()))?;
         let sampler = |filter: MTLSamplerMinMagFilter| {
             let descriptor = MTLSamplerDescriptor::new();
             descriptor.setMinFilter(filter);
@@ -59,7 +59,7 @@ impl Device {
             device
                 .newSamplerStateWithDescriptor(&descriptor)
                 .map(Shared)
-                .ok_or_else(|| Error("newSamplerState failed".into()))
+                .ok_or_else(|| Error::Failed("newSamplerState failed".into()))
         };
         let samplers = [
             sampler(MTLSamplerMinMagFilter::Linear)?,
@@ -72,6 +72,11 @@ impl Device {
         })
     }
 
+    /// Whether textures made with one can be drawn with the other.
+    pub fn is_same(&self, other: &Device) -> bool {
+        Retained::as_ptr(&self.device.0) == Retained::as_ptr(&other.device.0)
+    }
+
     /// A pipeline drawing into [`TextureFormat::Target`], blending premultiplied colors over
     /// what is there. `vertex` and `fragment` name functions of `source`.
     pub fn pipeline(
@@ -82,13 +87,13 @@ impl Device {
     ) -> Result<Pipeline> {
         let source = source
             .metal
-            .ok_or_else(|| Error(format!("{vertex}/{fragment}: no Metal source")))?;
+            .ok_or_else(|| Error::Failed(format!("{vertex}/{fragment}: no Metal source")))?;
         let library = self
             .device
             .0
             .newLibraryWithSource_options_error(&NSString::from_str(source), None)
             .map_err(|e| {
-                Error(format!(
+                Error::Failed(format!(
                     "shader compile failed: {}",
                     e.localizedDescription()
                 ))
@@ -96,7 +101,7 @@ impl Device {
         let function = |name: &str| {
             library
                 .newFunctionWithName(&NSString::from_str(name))
-                .ok_or_else(|| Error(format!("missing shader function {name}")))
+                .ok_or_else(|| Error::Failed(format!("missing shader function {name}")))
         };
         let descriptor = MTLRenderPipelineDescriptor::new();
         let (vertex_function, fragment_function) = (function(vertex)?, function(fragment)?);
@@ -114,7 +119,7 @@ impl Device {
             .0
             .newRenderPipelineStateWithDescriptor_error(&descriptor)
             .map_err(|e| {
-                Error(format!(
+                Error::Failed(format!(
                     "pipeline {vertex}/{fragment}: {}",
                     e.localizedDescription()
                 ))
@@ -122,8 +127,15 @@ impl Device {
         Ok(Pipeline(Shared(state)))
     }
 
-    /// A buffer holding a copy of `bytes`, which must not be empty.
-    pub fn buffer(&self, bytes: &[u8]) -> Result<Buffer> {
+    /// Tells with [`Error::DeviceLost`] once the GPU is gone or was reset.
+    pub fn check(&self) -> Result<()> {
+        // Metal keeps the device usable through resets.
+        Ok(())
+    }
+
+    /// A buffer holding a copy of `bytes`, items of `stride` bytes each and at least one.
+    pub fn buffer(&self, bytes: &[u8], stride: usize) -> Result<Buffer> {
+        assert!(!bytes.is_empty() && bytes.len().is_multiple_of(stride));
         let pointer = NonNull::new(bytes.as_ptr() as *mut c_void).expect("slice pointer");
         let buffer = unsafe {
             self.device.0.newBufferWithBytes_length_options(
@@ -132,7 +144,7 @@ impl Device {
                 MTLResourceOptions::StorageModeShared,
             )
         }
-        .ok_or_else(|| Error(format!("buffer of {} bytes failed", bytes.len())))?;
+        .ok_or_else(|| Error::Failed(format!("buffer of {} bytes failed", bytes.len())))?;
         Ok(Buffer(Shared(buffer)))
     }
 
@@ -142,7 +154,7 @@ impl Device {
             .device
             .0
             .newTextureWithDescriptor(&texture_descriptor(width, height, format))
-            .ok_or_else(|| Error(format!("{width}x{height} texture failed")))?;
+            .ok_or_else(|| Error::Failed(format!("{width}x{height} texture failed")))?;
         Ok(Texture {
             texture: Shared(texture),
             format,
@@ -163,7 +175,9 @@ impl Device {
                 surface,
                 0,
             )
-            .ok_or_else(|| Error(format!("{width}x{height} texture for IOSurface failed")))?;
+            .ok_or_else(|| {
+                Error::Failed(format!("{width}x{height} texture for IOSurface failed"))
+            })?;
         Ok(Texture {
             texture: Shared(texture),
             format,
@@ -175,7 +189,7 @@ impl Device {
             .queue
             .0
             .commandBuffer()
-            .ok_or_else(|| Error("commandBuffer failed".into()))?;
+            .ok_or_else(|| Error::Failed("commandBuffer failed".into()))?;
         Ok(Commands {
             buffer,
             samplers: self.samplers.clone(),
@@ -332,7 +346,7 @@ impl Commands {
         let encoder = self
             .buffer
             .renderCommandEncoderWithDescriptor(&descriptor)
-            .ok_or_else(|| Error("renderCommandEncoder failed".into()))?;
+            .ok_or_else(|| Error::Failed("renderCommandEncoder failed".into()))?;
         for (index, sampler) in self.samplers.iter().enumerate() {
             unsafe { encoder.setFragmentSamplerState_atIndex(Some(&sampler.0), index) };
         }
@@ -373,7 +387,7 @@ impl Commands {
 
 fn outcome(completed: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<()> {
     match completed.error() {
-        Some(e) => Err(Error(format!(
+        Some(e) => Err(Error::Failed(format!(
             "GPU work failed: {}",
             e.localizedDescription()
         ))),

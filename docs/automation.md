@@ -24,7 +24,7 @@ fn adding() {
 
 ## From outside
 
-Start the app with the path of a socket to listen at. A `lorius` command connects to it.
+Start the app with the path of a socket to listen at, or on Windows the name of a pipe, such as `\\.\pipe\counter`. A `lorius` command connects to it.
 
 ```
 export LORIUS_AUTOMATION=/tmp/counter.sock
@@ -83,7 +83,15 @@ Before the pointer goes to an element, what it is in scrolls to show it. The ope
 
 ## Fingers
 
-`tap` touches an element and `swipe` moves a finger from its middle, also on a computer without a touch screen. `tap` can miss the middle by a distance, to try what is reached from outside. `cancelled_swipe` ends with the system taking the finger away. What is different for fingers is in [ui.md](ui.md#fingers).
+These work on a computer without a touch screen too:
+
+- `tap` touches an element. It can miss the middle by a distance, to try what is reached from outside.
+- `long_press` holds a finger on it for as long as that takes, without waiting.
+- `swipe` moves a finger and has it rest before it is lifted, so what scrolls stays where it is. It starts at the middle, or with `swipe_off` at a distance from it, such as on a handle of selected text.
+- `flick` lifts the finger while it moves, so scrolling goes on.
+- `cancelled_swipe` ends with the system taking the finger away.
+
+What is different for fingers is in [ui.md](ui.md#fingers).
 
 ## Pictures
 

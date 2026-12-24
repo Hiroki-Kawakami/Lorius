@@ -7,6 +7,7 @@
 //! and a [`Client`] drives an app that runs. See `docs/automation.md`.
 
 mod client;
+mod connection;
 mod operation;
 mod png;
 pub(crate) mod server;

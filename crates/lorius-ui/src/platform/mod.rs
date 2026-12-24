@@ -10,15 +10,20 @@
 pub(crate) mod headless;
 #[cfg(target_os = "macos")]
 mod macos;
+mod queue;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::run;
+#[cfg(windows)]
+pub(crate) use windows::run;
 
 use std::ops::Range;
 use std::time::Duration;
 
 use lorius_gfx::gpu::Commands;
-use lorius_gfx::{Device, Point, Rect, Result, Size, Texture};
+use lorius_gfx::{Canvas, Color, Device, Point, Rect, Result, Size, Texture};
 
 use crate::behavior::text_edit::EditCommand;
 use crate::core::geometry::SafeArea;
@@ -219,6 +224,9 @@ pub(crate) enum WindowEvent {
     Changed(Metrics),
     /// Time to draw, once per refresh of the display.
     Frame,
+    /// What the platform draws over the content is to look different.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Redraw,
     /// The user asked to close the window, which stays until the app closes it.
     CloseRequested,
     /// The window moved on the screen, by itself or with its parent.
@@ -247,10 +255,22 @@ pub(crate) enum WindowEvent {
 pub(crate) enum TextEvent {
     Insert(String),
     /// What an input method composes, with the part it marks as selected.
+    #[cfg_attr(windows, allow(dead_code))]
     SetMarked {
         text: String,
         selected: Range<usize>,
     },
+    /// Puts `text` in place of `range`: typed, or with `selected`, as what an input method
+    /// composes.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Replace {
+        range: Range<usize>,
+        text: String,
+        selected: Option<Range<usize>>,
+    },
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Select(Range<usize>),
+    #[cfg_attr(windows, allow(dead_code))]
     Unmark,
     Command(EditCommand),
 }
@@ -290,6 +310,8 @@ pub(crate) enum Event {
     /// A button went down in one of the app's windows but outside the content it draws.
     PressOutsideContent,
     /// The user asked for the app again while it runs.
+    // Not every system sends it.
+    #[cfg_attr(windows, allow(dead_code))]
     Reopen,
     /// A [`Waker`] was called.
     #[cfg(feature = "automation")]
@@ -304,13 +326,16 @@ pub(crate) enum Event {
 #[cfg(feature = "automation")]
 pub(crate) type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
+/// Draws over the content, in points, with the color of text in the title bar.
+pub(crate) type Over<'a> = &'a dyn Fn(&mut Canvas, Color);
+
 /// How [`Platform::draw`] puts a picture on a window.
 pub(crate) struct Frame<'a> {
     /// The picture must show together with the change of the window being handled.
     pub(crate) with_window: bool,
     /// Runs on any thread once the GPU is done with the picture.
     pub(crate) finished: Box<dyn FnOnce() + Send>,
-    pub(crate) record: &'a mut dyn FnMut(&mut Commands, &Texture) -> Result<()>,
+    pub(crate) record: &'a mut dyn FnMut(&mut Commands, &Texture, Over) -> Result<()>,
 }
 
 /// What the system does for the app. Windows are named by the ids it hands out; one that is
@@ -351,6 +376,10 @@ pub(crate) trait Platform {
 
     /// Tells text input what the field with the focus in `window` holds, or that none has it.
     fn set_text_state(&self, window: WindowId, state: Option<TextState>);
+
+    /// Shows the on-screen keyboard, where there is one, for the field with the focus in
+    /// `window`, which a finger pointed at. What it hides counts to the safe area.
+    fn show_keyboard(&self, window: WindowId);
 
     /// Whether `window` has the keyboard.
     fn is_key(&self, window: WindowId) -> bool;

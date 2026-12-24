@@ -321,6 +321,18 @@ impl Tree {
             TextEvent::SetMarked { text, selected } => {
                 self.edit_field(field, cx, |edit| edit.set_marked(&text, selected));
             }
+            TextEvent::Replace {
+                range,
+                text,
+                selected,
+            } => self.edit_field(field, cx, |edit| {
+                edit.pick(range);
+                match selected {
+                    Some(selected) => edit.set_marked(&text, selected),
+                    None => edit.insert(&one_line(&text)),
+                }
+            }),
+            TextEvent::Select(range) => self.edit_field(field, cx, |edit| edit.pick(range)),
             TextEvent::Unmark => self.edit_field(field, cx, TextEdit::unmark),
             TextEvent::Command(command) => match command {
                 EditCommand::Move { motion, extend } => {
@@ -425,6 +437,17 @@ impl Tree {
     pub(crate) fn field_drag(&mut self, index: usize, point: Point) {
         let at = self.field_offset(index, point);
         self.edit_field(index, &mut EventCx::default(), |edit| edit.place(at, true));
+    }
+
+    /// Has the caret at the start or the end of what is selected in the field.
+    pub(crate) fn take_end(&mut self, index: usize, start: bool) {
+        self.edit_field(index, &mut EventCx::default(), |edit| edit.take_end(start));
+    }
+
+    /// Moves the end of the selection the caret is at to `point`, leaving something selected.
+    pub(crate) fn select_to(&mut self, index: usize, point: Point) {
+        let at = self.field_offset(index, point);
+        self.edit_field(index, &mut EventCx::default(), |edit| edit.select_to(at));
     }
 
     /// What the system's text input needs to know of the field with the focus.

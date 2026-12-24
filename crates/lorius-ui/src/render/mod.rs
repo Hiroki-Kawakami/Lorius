@@ -10,6 +10,7 @@ mod painter;
 use lorius_gfx::{Border, Canvas, Color, Corners, Device, Point, Rect, Shape};
 pub use painter::Painter;
 
+use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::behavior::text_input::Field;
 use crate::core::geometry::RectExt;
 use crate::core::scroll::{SCROLLBAR_FADE, SCROLLBAR_SHOWN};
@@ -37,6 +38,29 @@ fn text_color(appearance: Appearance) -> Color {
         Appearance::Light => Color::rgb(0x000000),
         Appearance::Dark => Color::rgb(0xffffff),
     }
+}
+
+/// Of text right in the title bar.
+pub(crate) fn title_bar_color(tree: &Tree) -> Color {
+    let title_bar = tree.nodes.iter().position(|node| {
+        let kind = node.as_ref().map(|node| &node.kind);
+        matches!(
+            kind,
+            Some(NodeKind::Flex {
+                title_bar: true,
+                ..
+            })
+        )
+    });
+    let mut at = title_bar.or(tree.root);
+    while let Some(index) = at {
+        let node = tree.node(index);
+        if let Some(color) = node.look.at(node.condition).foreground {
+            return color;
+        }
+        at = node.parent;
+    }
+    text_color(tree.metrics.appearance)
 }
 
 /// What a node takes from those around it.
@@ -97,6 +121,37 @@ impl Drawer<'_> {
             source: Condition::NONE,
         };
         visit(self.tree, index, &mut painter, from);
+        draw_handles(self.tree, index, &mut painter);
+    }
+}
+
+/// The handles of selected text, over all else in the window or popover `root`.
+fn draw_handles(tree: &Tree, root: usize, painter: &mut Painter) {
+    const STEM: f32 = 2.0;
+    let Some((field, handles)) = tree.handles() else {
+        return;
+    };
+    let mut over = field;
+    while let Some(parent) = tree.node(over).parent.filter(|_| !tree.is_popover(over)) {
+        over = parent;
+    }
+    if over != root {
+        return;
+    }
+    let node = tree.node(field);
+    let color = node.look.at(node.condition).selection;
+    let fill = color.unwrap_or(SELECTION).alpha(1.0);
+    for handle in handles {
+        let height = handle.bottom - handle.top;
+        let stem = Rect::new(handle.x - STEM / 2.0, handle.top, STEM, height);
+        for (rect, radius) in [(stem, 0.0), (handle.circle(), HANDLE_RADIUS)] {
+            let shape = Shape {
+                fill: fill.into(),
+                radius: Corners::all(radius),
+                ..Shape::default()
+            };
+            painter.shape(rect, &shape);
+        }
     }
 }
 

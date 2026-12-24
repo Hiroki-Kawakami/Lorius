@@ -1,0 +1,370 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! The system's fonts together with the textures that hold the glyphs drawn lately.
+
+use std::collections::HashMap;
+
+use lorius_gfx::{Device, Rect, Texture, TextureFormat};
+
+use super::atlas::{Atlas, Frames, Tile};
+use super::{Bitmap, FontId, Fonts, GlyphImage, ShapedText, Shaper, SystemFonts};
+use crate::core::style::TextStyle;
+
+const COVERAGE_PAGE: u32 = 2048;
+const COLOR_PAGE: u32 = 1024;
+
+/// Below this many physical pixels per point, moving each glyph to a whole pixel would show as
+/// uneven spacing.
+const WHOLE_PIXELS_FROM: f32 = 2.0;
+
+struct Sheet {
+    atlas: Atlas,
+    pages: Vec<Texture>,
+    size: u32,
+    format: TextureFormat,
+}
+
+impl Sheet {
+    fn new(size: u32, format: TextureFormat) -> Self {
+        Self {
+            atlas: Atlas::new(size),
+            pages: Vec::new(),
+            size,
+            format,
+        }
+    }
+
+    fn add(&mut self, device: &Device, frames: &Frames, bitmap: &Bitmap) -> Result<Tile, String> {
+        let tile = self
+            .atlas
+            .allocate(bitmap.width, bitmap.height, frames)
+            .ok_or("no room in the atlas")?;
+        while self.pages.len() <= tile.page {
+            let page = device.texture(self.size, self.size, self.format);
+            self.pages.push(page.map_err(|e| e.to_string())?);
+        }
+        self.pages[tile.page].write(
+            tile.x,
+            tile.y,
+            bitmap.width,
+            bitmap.height,
+            &bitmap.pixels,
+            bitmap.width as usize * self.format.bytes_per_pixel(),
+        );
+        Ok(tile)
+    }
+}
+
+/// The glyphs that were drawn, in textures of one device.
+struct Sheets {
+    coverage: Sheet,
+    color: Sheet,
+    frames: Frames,
+    /// `None` for those with no pixels, such as a space.
+    placed: HashMap<GlyphKey, Option<Placed>>,
+}
+
+impl Sheets {
+    fn new() -> Self {
+        Self {
+            coverage: Sheet::new(COVERAGE_PAGE, TextureFormat::R8),
+            color: Sheet::new(COLOR_PAGE, TextureFormat::Rgba8),
+            frames: Frames::default(),
+            placed: HashMap::new(),
+        }
+    }
+
+    fn sheet(&mut self, colored: bool) -> &mut Sheet {
+        if colored {
+            &mut self.color
+        } else {
+            &mut self.coverage
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GlyphKey {
+    font: FontId,
+    glyph: u16,
+    /// Hundredths.
+    scale: u32,
+    quarter: u8,
+}
+
+#[derive(Clone, Copy)]
+struct Placed {
+    tile: Tile,
+    width: u32,
+    height: u32,
+    left: f32,
+    top: f32,
+    colored: bool,
+}
+
+pub(crate) struct TextSystem {
+    fonts: SystemFonts,
+    sheets: Sheets,
+    failure_warned: bool,
+}
+
+/// `x` in physical pixels as a whole pixel and how many quarters of one after it.
+fn split(x: f32, scale: f32) -> (f32, u8) {
+    if scale >= WHOLE_PIXELS_FROM {
+        return (x.round(), 0);
+    }
+    let quarters = (x * 4.0).round();
+    let pixel = (quarters / 4.0).floor();
+    (pixel, (quarters - pixel * 4.0) as u8)
+}
+
+impl TextSystem {
+    pub(crate) fn new() -> Self {
+        Self {
+            fonts: SystemFonts::new(),
+            sheets: Sheets::new(),
+            failure_warned: false,
+        }
+    }
+
+    /// Makes the font in `data` the one `Family::Named` with its family name draws with, and
+    /// returns that name.
+    pub(crate) fn register_font(&mut self, data: &[u8]) -> Result<String, String> {
+        self.fonts.register(data)
+    }
+
+    /// Starts a picture to draw glyphs into. What is returned is to run once the GPU is done
+    /// with it.
+    pub(crate) fn begin_frame(&mut self) -> Box<dyn FnOnce() + Send> {
+        self.sheets.frames.begin()
+    }
+
+    /// Lets go of what was made with a device, before another is drawn with.
+    pub(crate) fn forget_device(&mut self) {
+        self.sheets = Sheets::new();
+    }
+
+    /// The glyph at `scale` physical pixels per point, for a pen at `x` physical pixels; `None`
+    /// for one with no pixels, or when it cannot be drawn.
+    pub(crate) fn glyph(
+        &mut self,
+        device: &Device,
+        font: FontId,
+        glyph: u16,
+        scale: f32,
+        x: f32,
+    ) -> Option<GlyphImage> {
+        let (pixel, quarter) = split(x, scale);
+        let key = GlyphKey {
+            font,
+            glyph,
+            scale: (scale * 100.0).round() as u32,
+            quarter,
+        };
+        let known = match self.sheets.placed.get(&key) {
+            Some(None) => return None,
+            Some(Some(placed)) => Some(*placed),
+            None => None,
+        };
+        let known = known.filter(|placed| {
+            let sheets = &mut self.sheets;
+            let sheet = if placed.colored {
+                &mut sheets.color
+            } else {
+                &mut sheets.coverage
+            };
+            sheet.atlas.draw(&placed.tile, &sheets.frames)
+        });
+        let placed = match known {
+            Some(placed) => placed,
+            None => {
+                let shift = f32::from(quarter) / 4.0;
+                let Some(bitmap) = self.fonts.rasterize(font, glyph, scale, shift) else {
+                    self.sheets.placed.insert(key, None);
+                    return None;
+                };
+                let placed = self.place(device, &bitmap)?;
+                self.sheets.placed.insert(key, Some(placed));
+                placed
+            }
+        };
+        let sheet = self.sheets.sheet(placed.colored);
+        Some(GlyphImage {
+            texture: sheet.pages[placed.tile.page].clone(),
+            source: Rect::new(
+                placed.tile.x as f32,
+                placed.tile.y as f32,
+                placed.width as f32,
+                placed.height as f32,
+            ),
+            left: pixel + placed.left,
+            top: placed.top,
+            colored: placed.colored,
+        })
+    }
+
+    fn place(&mut self, device: &Device, bitmap: &Bitmap) -> Option<Placed> {
+        let sheets = &mut self.sheets;
+        let sheet = if bitmap.colored {
+            &mut sheets.color
+        } else {
+            &mut sheets.coverage
+        };
+        match sheet.add(device, &sheets.frames, bitmap) {
+            Ok(tile) => Some(Placed {
+                tile,
+                width: bitmap.width,
+                height: bitmap.height,
+                left: bitmap.left,
+                top: bitmap.top,
+                colored: bitmap.colored,
+            }),
+            Err(e) => {
+                if !std::mem::replace(&mut self.failure_warned, true) {
+                    eprintln!(
+                        "[lorius] glyph of {}x{} pixels is not drawn: {e}",
+                        bitmap.width, bitmap.height
+                    );
+                }
+                None
+            }
+        }
+    }
+}
+
+impl Shaper for TextSystem {
+    fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText {
+        self.fonts.shape(text, style)
+    }
+
+    fn breaks(&mut self, text: &str, style: &TextStyle, width: f32, limit: usize) -> Vec<usize> {
+        self.fonts.breaks(text, style, width, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::style::Family;
+    use crate::text::paragraph;
+
+    #[test]
+    fn pens_land_on_quarters_where_pixels_are_large() {
+        assert_eq!(split(10.3, 1.0), (10.0, 1));
+        assert_eq!(split(10.9, 1.0), (11.0, 0));
+        assert_eq!(split(-0.3, 1.5), (-1.0, 3));
+        assert_eq!(split(10.3, 2.0), (10.0, 0));
+    }
+
+    #[test]
+    fn missing_families_fall_back_to_the_system_font() {
+        let style = TextStyle {
+            family: Family::Named("No Such Family"),
+            ..TextStyle::default()
+        };
+        assert!(TextSystem::new().shape("Text", &style).width > 0.0);
+    }
+
+    #[test]
+    fn heavier_text_is_wider() {
+        let mut text = TextSystem::new();
+        let bold = TextStyle {
+            weight: 700,
+            ..TextStyle::default()
+        };
+        let regular = text.shape("Divertimento", &TextStyle::default());
+        assert!(text.shape("Divertimento", &bold).width > regular.width);
+    }
+
+    #[test]
+    fn letter_spacing_adds_to_that_of_the_font() {
+        let mut text = TextSystem::new();
+        let spaced = TextStyle {
+            letter_spacing: 1.0,
+            ..TextStyle::default()
+        };
+        let plain = text.shape("AVATAR", &TextStyle::default()).width;
+        let added = text.shape("AVATAR", &spaced).width - plain;
+        assert!((added - 6.0).abs() < 0.01, "{added}");
+    }
+
+    #[test]
+    fn carets_do_not_go_inside_characters() {
+        let shaped = TextSystem::new().shape("a👨‍👩‍👧か\u{3099}", &TextStyle::default());
+        assert_eq!(shaped.carets.len(), 4);
+        assert!(shaped.carets.is_sorted_by(|a, b| a.1 < b.1));
+    }
+
+    #[test]
+    fn lines_fit_and_hold_all_of_the_text() {
+        let mut system = TextSystem::new();
+        let style = TextStyle::default();
+        let text = "日本語の文章は単語の間でなくても折り返す。Words do not. 👨‍👩‍👧";
+        let ends = system.breaks(text, &style, 90.0, usize::MAX);
+        assert_eq!(ends.last(), Some(&text.len()));
+        let lines = paragraph(&mut system, text, &style, Some(90.0), None);
+        assert_eq!(lines.lines.len(), ends.len());
+        assert!(lines.width <= 90.5, "{}", lines.width);
+        let two = paragraph(&mut system, text, &style, Some(90.0), Some(2));
+        assert_eq!(two.lines.len(), 2);
+        assert!(two.width <= 90.5);
+    }
+
+    #[test]
+    fn emoji_have_colors_and_letters_do_not() {
+        let device = Device::new().unwrap();
+        let mut text = TextSystem::new();
+        let _done = text.begin_frame();
+        let shaped = text.shape("a🍎", &TextStyle::default());
+        let images: Vec<GlyphImage> = shaped
+            .glyphs
+            .iter()
+            .filter_map(|g| text.glyph(&device, g.font, g.glyph, 2.0, 0.0))
+            .collect();
+        assert_eq!(images.len(), 2);
+        assert!(!images[0].colored && images[1].colored);
+        let apple = &images[1];
+        let pixels = apple.texture.read();
+        let (x, y) = (
+            (apple.source.x + apple.source.width / 2.0) as usize,
+            (apple.source.y + apple.source.height / 2.0) as usize,
+        );
+        let at = (y * apple.texture.width() as usize + x) * 4;
+        let [r, _, b, a] = pixels[at..at + 4].try_into().unwrap();
+        assert!(a == 255 && r > b + 60, "an apple is red: {r} {b} {a}");
+    }
+
+    #[test]
+    fn a_quarter_of_a_pixel_moves_the_coverage() {
+        let device = Device::new().unwrap();
+        let mut text = TextSystem::new();
+        let _done = text.begin_frame();
+        let shaped = text.shape("l", &TextStyle::default());
+        let glyph = shaped.glyphs[0];
+        // The middle of what is covered, from the pen's whole pixel.
+        let mut middle = |x: f32| {
+            let image = text.glyph(&device, glyph.font, glyph.glyph, 1.0, x);
+            let image = image.unwrap();
+            let pixels = image.texture.read();
+            let (mut total, mut weighted) = (0.0, 0.0);
+            for row in 0..image.source.height as usize {
+                for column in 0..image.source.width as usize {
+                    let (x, y) = (
+                        image.source.x as usize + column,
+                        image.source.y as usize + row,
+                    );
+                    let covered = f32::from(pixels[y * image.texture.width() as usize + x]);
+                    total += covered;
+                    weighted += covered * (image.left + column as f32);
+                }
+            }
+            weighted / total
+        };
+        let moved = middle(0.5) - middle(0.0);
+        // The middle of a stem not much wider than a pixel moves in uneven steps.
+        assert!((moved - 0.5).abs() < 0.15, "{moved}");
+    }
+}

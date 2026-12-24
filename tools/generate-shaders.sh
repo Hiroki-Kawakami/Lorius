@@ -10,24 +10,25 @@ set -euo pipefail
 cd "$(dirname "$0")/../crates/lorius-gfx"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+mkdir "$work/generated"
 
 compile() {
     slangc shaders/canvas.slang -line-directive-mode none -warnings-as-errors all "$@"
 }
 
-compile -target metal -o "$work/canvas.metal"
+compile -target metal -o "$work/generated/canvas.metal"
 compile -target spirv -fvk-invert-y -o "$work/canvas.spv"
 compile -target wgsl -o "$work/canvas.wgsl"
 for name in shape sprite; do
     for stage in vertex fragment; do
         compile -target hlsl -profile sm_5_0 -entry "${name}_$stage" -stage "$stage" \
-            -o "$work/${name}_$stage.hlsl"
+            -o "$work/generated/${name}_$stage.hlsl"
     done
 done
 
 if [ "${1:-}" = "--check" ]; then
-    diff -u src/generated/canvas.metal "$work/canvas.metal"
+    diff -ru src/generated "$work/generated"
 else
-    mkdir -p src/generated
-    cp "$work/canvas.metal" src/generated/canvas.metal
+    rm -rf src/generated
+    cp -R "$work/generated" src/generated
 fi

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use lorius_gfx::{Point, Rect};
+use lorius_gfx::Point;
 use serde::{Deserialize, Serialize};
 
 use super::png;
@@ -49,15 +49,25 @@ pub enum Operation {
         #[serde(default)]
         y: f32,
     },
-    /// Moves a finger from the middle of the element by `x` and `y`.
+    /// Touches the middle of the element for as long as a long press takes.
+    LongPress { target: String },
+    /// Moves a finger by `x` and `y`, and has it rest there before it is lifted.
     Swipe {
         target: String,
+        /// Where it starts, from the middle of the element.
+        #[serde(default)]
+        from_x: f32,
+        #[serde(default)]
+        from_y: f32,
         x: f32,
         y: f32,
         /// Has the system take the finger away at the end instead of lifting it.
         #[serde(default)]
         cancel: bool,
     },
+    /// Moves a finger from the middle of the element by `x` and `y` within a tenth of a second,
+    /// and lifts it while it moves.
+    Flick { target: String, x: f32, y: f32 },
     /// Moves the pointer over the element.
     Hover { target: String },
     /// Turns the wheel over the element, to show what is `x` further right and `y` further
@@ -188,19 +198,47 @@ impl Operator<'_> {
                 let end = self.hold(window, mouse(from), *x, *y);
                 self.release(window, end, Button::Primary, 1);
             }
+            Operation::LongPress { target } => {
+                let (window, at) = self.point_at(target, true)?;
+                self.press(window, finger(at), Button::Primary, 1);
+                self.window(window)?.hold_finger();
+                self.settle();
+                self.release(window, finger(at), Button::Primary, 1);
+            }
             Operation::Swipe {
                 target,
+                from_x,
+                from_y,
                 x,
                 y,
                 cancel,
             } => {
-                let (window, from) = self.point_at(target, true)?;
-                let end = self.hold(window, finger(from), *x, *y);
+                let (window, middle) = self.point_at(target, true)?;
+                let from = finger(Point {
+                    x: middle.x + from_x,
+                    y: middle.y + from_y,
+                });
+                let end = self.hold(window, from, *x, *y);
                 if *cancel {
                     self.point(window, end, WindowEvent::PointerCancelled);
                 } else {
+                    if let Ok(window) = self.window(window) {
+                        window.set_finger_speed(Point::default());
+                    }
                     self.release(window, end, Button::Primary, 1);
                 }
+            }
+            Operation::Flick { target, x, y } => {
+                const TIME: f32 = 0.1;
+                let (window, from) = self.point_at(target, true)?;
+                let end = self.hold(window, finger(from), *x, *y);
+                if let Ok(window) = self.window(window) {
+                    window.set_finger_speed(Point {
+                        x: x / TIME,
+                        y: y / TIME,
+                    });
+                }
+                self.release(window, end, Button::Primary, 1);
             }
             Operation::Scroll { target, x, y } => {
                 let (window, at) = self.point_at(target, false)?;
@@ -409,27 +447,5 @@ impl Operator<'_> {
             })
         });
         self.settle();
-    }
-}
-
-impl crate::core::tree::Tree {
-    /// The part of node `index` not clipped away by those around it.
-    fn shown_part(&self, index: usize) -> Rect {
-        let mut shown = self.node(index).frame;
-        let mut around = self.node(index).parent;
-        let mut over_window = self.is_popover(index);
-        while let Some(at) = around.filter(|_| !over_window) {
-            let node = self.node(at);
-            if let Some((clip, _)) = node.clip_shape(&node.look.at(node.condition)) {
-                shown = shown.intersection(clip);
-            }
-            over_window = self.is_popover(at);
-            around = node.parent;
-        }
-        if !over_window {
-            let size = self.metrics.size;
-            shown = shown.intersection(Rect::new(0.0, 0.0, size.width, size.height));
-        }
-        shown
     }
 }

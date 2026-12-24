@@ -1,0 +1,497 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Win32: one window for each window and panel, all of it filled by DirectComposition.
+
+mod buttons;
+mod keys;
+mod proc;
+mod screen_keyboard;
+mod stage;
+mod text_store;
+mod window;
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use lorius_gfx::{Canvas, Color, Device, Rect, Result};
+use window::{OpenWindow, native, window_changed};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Console::{
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, w};
+
+use super::queue::{self, after_handler, automated, next_window};
+use super::{
+    Controls, Event, Frame, KeyEvent, Panel, Platform, TextEvent, TextState, WindowEvent, WindowId,
+    WindowOptions,
+};
+use crate::behavior::text_edit::EditCommand;
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// Sent to the window without a screen that work for the main thread goes through.
+const RUN_WORK: u32 = WM_APP;
+const TICK: u32 = WM_APP + 1;
+
+static WORK: Mutex<Vec<Work>> = Mutex::new(Vec::new());
+static MESSAGES: AtomicIsize = AtomicIsize::new(0);
+/// A tick was sent and not yet handled.
+static TICKING: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static STARTED: OnceCell<Instant> = const { OnceCell::new() };
+    /// Not dropped as the process ends: letting go of what the system made can hang then.
+    static WINDOWS: RefCell<ManuallyDrop<BTreeMap<WindowId, OpenWindow>>> =
+        const { RefCell::new(ManuallyDrop::new(BTreeMap::new())) };
+    /// By parent, the panels that take the keyboard, bottom to top.
+    static KEY_PANELS: RefCell<BTreeMap<WindowId, Vec<WindowId>>> = const { RefCell::new(BTreeMap::new()) };
+    /// The key going down now, for the system to turn into text if the app leaves it.
+    static KEY_DOWN: Cell<Option<MSG>> = const { Cell::new(None) };
+}
+
+fn messages() -> HWND {
+    HWND(MESSAGES.load(Ordering::Acquire) as *mut _)
+}
+
+/// Runs `work` on the main thread soon. Any thread may call it.
+fn on_main(work: impl FnOnce() + Send + 'static) {
+    let mut waiting = WORK.lock().unwrap_or_else(PoisonError::into_inner);
+    waiting.push(Box::new(work));
+    drop(waiting);
+    let _ = unsafe { PostMessageW(Some(messages()), RUN_WORK, WPARAM(0), LPARAM(0)) };
+}
+
+fn dispatch(event: Event) {
+    queue::dispatch(&System, event);
+}
+
+struct System;
+
+impl Platform for System {
+    fn now(&self) -> Duration {
+        STARTED.with(|started| started.get_or_init(Instant::now).elapsed())
+    }
+
+    #[cfg(feature = "automation")]
+    fn waker(&self) -> super::Waker {
+        std::sync::Arc::new(|| on_main(|| dispatch(Event::Woken)))
+    }
+
+    fn open_window(&self, options: &WindowOptions) -> WindowId {
+        let id = next_window();
+        if let Err(e) = window::open_window(id, options) {
+            eprintln!("[lorius] opening a window: {e}");
+        }
+        window_changed(id);
+        // By then the first picture is on it.
+        after_handler(move || show(id));
+        id
+    }
+
+    fn open_panel(&self, parent: WindowId, frame: Rect, panel: Panel) -> WindowId {
+        let id = next_window();
+        let Some(over) = native(parent) else {
+            return id;
+        };
+        let takes_keys = matches!(panel, Panel::Dialog { .. });
+        if let Err(e) = window::open_panel(id, parent, over, frame, panel) {
+            eprintln!("[lorius] opening a panel: {e}");
+            return id;
+        }
+        if takes_keys {
+            KEY_PANELS.with_borrow_mut(|panels| panels.entry(parent).or_default().push(id));
+        }
+        after_handler(move || show(id));
+        id
+    }
+
+    fn panel_frame(&self, parent: WindowId, panel: WindowId) -> Option<Rect> {
+        window::panel_frame(parent, panel)
+    }
+
+    fn set_panel_frame(&self, parent: WindowId, panel: WindowId, frame: Rect) {
+        window::place_panel(parent, panel, frame, SET_WINDOW_POS_FLAGS(0));
+    }
+
+    fn dialog_title_bar(&self) -> (f32, Controls) {
+        let controls = Controls {
+            leading: 0.0,
+            trailing: buttons::WIDTH,
+        };
+        (window::DIALOG_TITLE_BAR, controls)
+    }
+
+    fn screen_area(&self, window: WindowId) -> Option<Rect> {
+        window::screen_area(window)
+    }
+
+    fn has_screen(&self) -> bool {
+        true
+    }
+
+    fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool> {
+        let open = WINDOWS.with_borrow(|windows| windows.get(&window).cloned());
+        let Some(OpenWindow {
+            hwnd,
+            stage: Some(stage),
+            ..
+        }) = open
+        else {
+            return Ok(true);
+        };
+        let buttons = window::buttons_of(window);
+        let over = |canvas: &mut Canvas, ink: Color| {
+            if let Some((places, look)) = &buttons {
+                buttons::draw(canvas, device, places.iter().copied(), look, ink);
+            }
+        };
+        let size = window::pixels(hwnd);
+        // Hidden, there is no change of the window to go along with.
+        let with_window = frame.with_window && unsafe { IsWindowVisible(hwnd) }.as_bool();
+        let frame = Frame {
+            with_window,
+            ..frame
+        };
+        stage.borrow_mut().draw(size, device, frame, &over)
+    }
+
+    fn interpret_key(&self, window: WindowId, key: &KeyEvent) {
+        let send = |event| {
+            let event = WindowEvent::Text(event);
+            dispatch(Event::Window { window, event });
+        };
+        if let Some(command) = EditCommand::of(key) {
+            send(TextEvent::Command(command));
+            return;
+        }
+        match KEY_DOWN.get() {
+            // Its text comes as a message of its own.
+            Some(press) if press.message == WM_KEYDOWN => {
+                let _ = unsafe { TranslateMessage(&press) };
+            }
+            Some(_) => {}
+            // It did not come from the system, which then has nothing to interpret.
+            None =>
+            {
+                #[cfg(feature = "automation")]
+                if let Some(text) = TextEvent::of(key) {
+                    send(text);
+                }
+            }
+        }
+    }
+
+    fn set_text_state(&self, window: WindowId, state: Option<TextState>) {
+        let none = state.is_none();
+        text_store::set_state(window, state);
+        if none {
+            screen_keyboard::hide(window);
+        }
+    }
+
+    fn show_keyboard(&self, window: WindowId) {
+        screen_keyboard::show(window);
+    }
+
+    fn is_key(&self, window: WindowId) -> bool {
+        automated() || native(window) == Some(unsafe { GetForegroundWindow() })
+    }
+
+    fn close_window(&self, window: WindowId) {
+        let Some(open) = WINDOWS.with_borrow_mut(|windows| windows.remove(&window)) else {
+            return;
+        };
+        let next = KEY_PANELS.with_borrow_mut(|panels| {
+            let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&window))?;
+            stack.retain(|&panel| panel != window);
+            let next = stack.last().copied().unwrap_or(parent);
+            if stack.is_empty() {
+                panels.remove(&parent);
+            }
+            Some(next)
+        });
+        unsafe {
+            // Before it goes, as the system would pick a window of another app.
+            if GetForegroundWindow() == open.hwnd
+                && let Some(next) = next.and_then(native)
+            {
+                let _ = SetActiveWindow(next);
+            }
+            screen_keyboard::forget(window);
+            drop(open.stage);
+            // Fails for a panel that went with the one that owned it.
+            let _ = DestroyWindow(open.hwnd);
+        }
+    }
+
+    fn activate_window(&self, window: WindowId) {
+        let Some(hwnd) = native(window).filter(|_| !automated()) else {
+            return;
+        };
+        after_handler(move || unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        });
+    }
+
+    fn drag_window(&self, window: WindowId) {
+        if let Some(hwnd) = native(window) {
+            proc::drag(hwnd);
+        }
+    }
+
+    fn title_bar_double_click(&self, window: WindowId) {
+        let Some(hwnd) = native(window) else {
+            return;
+        };
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_MAXIMIZEBOX.0 == 0 {
+            return;
+        }
+        after_handler(move || unsafe {
+            let to = if IsZoomed(hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_MAXIMIZE
+            };
+            let _ = ShowWindow(hwnd, to);
+        });
+    }
+
+    fn read_clipboard(&self) -> Option<String> {
+        let _open = Clipboard::open()?;
+        unsafe {
+            let data = GetClipboardData(u32::from(CF_UNICODETEXT.0)).ok()?;
+            let memory = HGLOBAL(data.0);
+            let units = GlobalLock(memory).cast::<u16>();
+            if units.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(units, GlobalSize(memory) / 2);
+            let text = units.split(|&unit| unit == 0).next().unwrap_or_default();
+            let text = String::from_utf16_lossy(text);
+            let _ = GlobalUnlock(memory);
+            Some(text)
+        }
+    }
+
+    fn write_clipboard(&self, text: &str) {
+        let Some(_open) = Clipboard::open() else {
+            return;
+        };
+        let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let write = || -> windows::core::Result<()> {
+            unsafe {
+                EmptyClipboard()?;
+                let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(&units[..]))?;
+                let to = GlobalLock(memory).cast::<u16>();
+                if to.is_null() {
+                    return Err(windows::core::Error::from_thread());
+                }
+                to.copy_from_nonoverlapping(units.as_ptr(), units.len());
+                let _ = GlobalUnlock(memory);
+                // From then on the memory is the system's.
+                SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0)))?;
+            }
+            Ok(())
+        };
+        if let Err(e) = write() {
+            eprintln!("[lorius] writing the clipboard: {e}");
+        }
+    }
+
+    fn quit(&self) {
+        unsafe { PostQuitMessage(0) };
+    }
+}
+
+struct Clipboard;
+
+impl Clipboard {
+    fn open() -> Option<Self> {
+        const TRIES: u32 = 5;
+        // Another app may have it open for a moment.
+        for _ in 0..TRIES {
+            if unsafe { OpenClipboard(Some(messages())) }.is_ok() {
+                return Some(Self);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let e = windows::core::Error::from_thread();
+        eprintln!("[lorius] opening the clipboard: {e}");
+        None
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+fn show(id: WindowId) {
+    let Some((hwnd, kind)) = native(id).zip(window::kind_of(id)) else {
+        return;
+    };
+    let quiet = automated() || matches!(kind, window::Kind::Popover { .. });
+    unsafe {
+        let how = if quiet { SW_SHOWNOACTIVATE } else { SW_SHOW };
+        let _ = ShowWindow(hwnd, how);
+        if automated() && kind.parent().is_none() {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+        }
+    }
+}
+
+unsafe extern "system" fn messages_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        RUN_WORK => {
+            let waiting = std::mem::take(&mut *WORK.lock().unwrap_or_else(PoisonError::into_inner));
+            for work in waiting {
+                work();
+            }
+        }
+        TICK => {
+            let windows: Vec<WindowId> = WINDOWS.with_borrow(|windows| {
+                let own = windows.iter().filter(|(_, w)| w.kind.parent().is_none());
+                own.map(|(&id, _)| id).collect()
+            });
+            for window in windows {
+                let event = WindowEvent::Frame;
+                dispatch(Event::Window { window, event });
+            }
+            TICKING.store(false, Ordering::Release);
+        }
+        _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+/// Sends a tick for each refresh of the display, unless the one before is still waiting.
+fn tick() {
+    const REFRESH: Duration = Duration::from_micros(16_667);
+    loop {
+        let from = Instant::now();
+        let flushed = unsafe { DwmFlush() };
+        // It returns at once while the display is off.
+        if flushed.is_err() || from.elapsed() < Duration::from_millis(1) {
+            thread::sleep(REFRESH);
+        }
+        if !TICKING.swap(true, Ordering::AcqRel) {
+            let sent = unsafe { PostMessageW(Some(messages()), TICK, WPARAM(0), LPARAM(0)) };
+            if sent.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Has Ctrl+C, and closing the console, quit the app as it quits by itself; a second one ends
+/// it at once.
+unsafe extern "system" fn console_event(event: u32) -> BOOL {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT) {
+        return false.into();
+    }
+    if ASKED.swap(true, Ordering::AcqRel) {
+        eprintln!("[lorius] asked to end again, exiting now");
+        std::process::exit(1);
+    }
+    on_main(|| dispatch(Event::QuitRequested { ask: false }));
+    if event == CTRL_CLOSE_EVENT {
+        // The system ends the process once this returns.
+        thread::sleep(Duration::from_secs(5));
+    }
+    true.into()
+}
+
+/// Runs the app on the calling thread, which must be the main thread, until it quits. The
+/// handler gets [`Event::Started`] first.
+pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
+    unsafe {
+        if let Err(e) = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) {
+            // The manifest of the app may have set it already.
+            eprintln!("[lorius] SetProcessDpiAwarenessContext: {e}");
+        }
+        window::register_class();
+        let instance = GetModuleHandleW(None).unwrap_or_default().into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(messages_proc),
+            hInstance: instance,
+            lpszClassName: w!("LoriusMessages"),
+            ..WNDCLASSW::default()
+        };
+        RegisterClassW(&class);
+        let messages = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class.lpszClassName,
+            None,
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance),
+            None,
+        )
+        .expect("a window for messages needs nothing");
+        MESSAGES.store(messages.0 as isize, Ordering::Release);
+        if let Err(e) = SetConsoleCtrlHandler(Some(console_event), true) {
+            eprintln!("[lorius] SetConsoleCtrlHandler: {e}");
+        }
+    }
+    // Never undone: objects of the app may still use it as the process ends.
+    if let Err(e) = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok() {
+        eprintln!("[lorius] CoInitializeEx: {e}");
+    }
+    text_store::start();
+    queue::set_handler(handler);
+    dispatch(Event::Started);
+    thread::spawn(tick);
+    let mut message = MSG::default();
+    // Negative when it fails, which it does only for windows that are not there.
+    while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+        if !text_store::takes_key(&message) {
+            unsafe { DispatchMessageW(&message) };
+        }
+    }
+    text_store::stop();
+    screen_keyboard::stop();
+    queue::drop_handler();
+    drop(WINDOWS.with_borrow_mut(|windows| std::mem::take(&mut **windows)));
+    buttons::forget_symbols();
+}

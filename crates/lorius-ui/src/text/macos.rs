@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use lorius_gfx::{Device, Rect, Texture, TextureFormat};
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSFont, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
@@ -28,12 +27,8 @@ use objc2_core_text::{
     kCTTrackingAttributeName,
 };
 
-use super::atlas::{Atlas, Frames, Tile};
-use super::{FontId, GlyphImage, ShapedGlyph, ShapedText, Shaper, cluster};
+use super::{Bitmap, FontId, Fonts, ShapedGlyph, ShapedText, Shaper, cluster};
 use crate::core::style::{Family, TextStyle};
-
-const COVERAGE_PAGE: u32 = 2048;
-const COLOR_PAGE: u32 = 1024;
 
 /// The weight axis of variable fonts, `wght`.
 const WEIGHT_AXIS: i64 = 0x7767_6874;
@@ -43,73 +38,12 @@ struct Font {
     colored: bool,
 }
 
-struct Sheet {
-    atlas: Atlas,
-    pages: Vec<Texture>,
-    size: u32,
-    format: TextureFormat,
-}
-
-impl Sheet {
-    fn new(size: u32, format: TextureFormat) -> Self {
-        Self {
-            atlas: Atlas::new(size),
-            pages: Vec::new(),
-            size,
-            format,
-        }
-    }
-
-    fn add(&mut self, device: &Device, frames: &Frames, bitmap: &Bitmap) -> Result<Tile, String> {
-        let tile = self
-            .atlas
-            .allocate(bitmap.width, bitmap.height, frames)
-            .ok_or("no room in the atlas")?;
-        while self.pages.len() <= tile.page {
-            let page = device.texture(self.size, self.size, self.format);
-            self.pages.push(page.map_err(|e| e.to_string())?);
-        }
-        self.pages[tile.page].write(
-            tile.x,
-            tile.y,
-            bitmap.width,
-            bitmap.height,
-            &bitmap.pixels,
-            bitmap.width as usize * self.format.bytes_per_pixel(),
-        );
-        Ok(tile)
-    }
-}
-
-struct Bitmap {
-    width: u32,
-    height: u32,
-    left: f32,
-    top: f32,
-    pixels: Vec<u8>,
-}
-
-#[derive(Clone, Copy)]
-struct Placed {
-    tile: Tile,
-    width: u32,
-    height: u32,
-    left: f32,
-    top: f32,
-}
-
-pub(crate) struct TextSystem {
+pub(super) struct SystemFonts {
     /// By id, at the size text was shaped with.
     fonts: Vec<Font>,
     /// Keyed by PostScript name, size and variation, as instances of one variable font share
     /// their name.
     font_ids: HashMap<(String, u32, String), FontId>,
-    /// `None` for those with no pixels, such as a space.
-    glyphs: HashMap<(FontId, u16, u32), Option<Placed>>,
-    coverage: Sheet,
-    color: Sheet,
-    frames: Frames,
-    failure_warned: bool,
     families: HashMap<String, CFRetained<CTFontDescriptor>>,
     base_fonts: HashMap<(Family, u32, u16), CFRetained<CTFont>>,
     missing_warned: HashSet<&'static str>,
@@ -119,39 +53,15 @@ fn hundredths(value: f64) -> u32 {
     (value * 100.0).round() as u32
 }
 
-impl TextSystem {
-    pub(crate) fn new() -> Self {
+impl SystemFonts {
+    pub(super) fn new() -> Self {
         Self {
             fonts: Vec::new(),
             font_ids: HashMap::new(),
-            glyphs: HashMap::new(),
-            coverage: Sheet::new(COVERAGE_PAGE, TextureFormat::R8),
-            color: Sheet::new(COLOR_PAGE, TextureFormat::Rgba8),
-            frames: Frames::default(),
-            failure_warned: false,
             families: HashMap::new(),
             base_fonts: HashMap::new(),
             missing_warned: HashSet::new(),
         }
-    }
-
-    /// Makes the font in `data` the one `Family::Named` with its family name draws with, and
-    /// returns that name.
-    pub(crate) fn register_font(&mut self, data: &[u8]) -> Result<String, String> {
-        let data = CFData::from_bytes(data);
-        let descriptor =
-            unsafe { CTFontManagerCreateFontDescriptorFromData(&data) }.ok_or("not a font")?;
-        let font = unsafe { CTFont::with_font_descriptor(&descriptor, 12.0, std::ptr::null()) };
-        let family = unsafe { font.family_name() }.to_string();
-        self.families.insert(family.clone(), descriptor);
-        self.base_fonts.clear();
-        Ok(family)
-    }
-
-    /// Starts a picture to draw glyphs into. What is returned is to run once the GPU is done
-    /// with it.
-    pub(crate) fn begin_frame(&mut self) -> Box<dyn FnOnce() + Send> {
-        self.frames.begin()
     }
 
     /// The style's font; CoreText finds other fonts for what it lacks.
@@ -201,72 +111,6 @@ impl TextSystem {
         id
     }
 
-    /// The glyph at `scale` physical pixels per point; `None` for one with no pixels, or when
-    /// it cannot be drawn.
-    pub(crate) fn glyph(
-        &mut self,
-        device: &Device,
-        font: FontId,
-        glyph: u16,
-        scale: f32,
-    ) -> Option<GlyphImage> {
-        let colored = self.fonts.get(font.0 as usize)?.colored;
-        let key = (font, glyph, hundredths(f64::from(scale)));
-        let sheet = if colored {
-            &mut self.color
-        } else {
-            &mut self.coverage
-        };
-        let known = match self.glyphs.get(&key) {
-            Some(None) => return None,
-            Some(Some(placed)) if sheet.atlas.draw(&placed.tile, &self.frames) => Some(*placed),
-            _ => None,
-        };
-        let placed = match known {
-            Some(placed) => placed,
-            None => {
-                let font = &self.fonts[font.0 as usize];
-                let Some(bitmap) = rasterize(font, glyph, scale) else {
-                    self.glyphs.insert(key, None);
-                    return None;
-                };
-                let tile = match sheet.add(device, &self.frames, &bitmap) {
-                    Ok(tile) => tile,
-                    Err(e) => {
-                        if !std::mem::replace(&mut self.failure_warned, true) {
-                            eprintln!(
-                                "[lorius] glyph of {}x{} pixels is not drawn: {e}",
-                                bitmap.width, bitmap.height
-                            );
-                        }
-                        return None;
-                    }
-                };
-                let placed = Placed {
-                    tile,
-                    width: bitmap.width,
-                    height: bitmap.height,
-                    left: bitmap.left,
-                    top: bitmap.top,
-                };
-                self.glyphs.insert(key, Some(placed));
-                placed
-            }
-        };
-        Some(GlyphImage {
-            texture: sheet.pages[placed.tile.page].clone(),
-            source: Rect::new(
-                placed.tile.x as f32,
-                placed.tile.y as f32,
-                placed.width as f32,
-                placed.height as f32,
-            ),
-            left: placed.left,
-            top: placed.top,
-            colored,
-        })
-    }
-
     fn attributed(
         &mut self,
         text: &str,
@@ -283,7 +127,7 @@ impl TextSystem {
     }
 }
 
-fn rasterize(font: &Font, glyph: u16, scale: f32) -> Option<Bitmap> {
+fn rasterize(font: &Font, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap> {
     let base = &font.font;
     let sized = unsafe {
         base.copy_with_attributes(base.size() * f64::from(scale), std::ptr::null(), None)
@@ -301,9 +145,10 @@ fn rasterize(font: &Font, glyph: u16, scale: f32) -> Option<Bitmap> {
     if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
         return None;
     }
-    let left = bounds.origin.x.floor() - 1.0;
+    let start = bounds.origin.x + f64::from(shift);
+    let left = start.floor() - 1.0;
     let bottom = bounds.origin.y.floor() - 1.0;
-    let width = ((bounds.origin.x + bounds.size.width).ceil() + 1.0 - left) as u32;
+    let width = ((start + bounds.size.width).ceil() + 1.0 - left) as u32;
     let height = ((bounds.origin.y + bounds.size.height).ceil() + 1.0 - bottom) as u32;
     let (space, bytes_per_pixel, alpha) = if font.colored {
         let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
@@ -328,7 +173,9 @@ fn rasterize(font: &Font, glyph: u16, scale: f32) -> Option<Bitmap> {
     }
     CGContext::set_allows_font_smoothing(Some(&context), false);
     CGContext::set_should_antialias(Some(&context), true);
-    let mut position = CGPoint::new(-left, -bottom);
+    CGContext::set_should_subpixel_position_fonts(Some(&context), true);
+    CGContext::set_should_subpixel_quantize_fonts(Some(&context), false);
+    let mut position = CGPoint::new(f64::from(shift) - left, -bottom);
     unsafe {
         sized.draw_glyphs(
             NonNull::from(&mut glyph),
@@ -343,6 +190,7 @@ fn rasterize(font: &Font, glyph: u16, scale: f32) -> Option<Bitmap> {
         height,
         left: left as f32,
         top: -(bottom as f32 + height as f32),
+        colored: font.colored,
         pixels,
     })
 }
@@ -371,7 +219,24 @@ const ALL: CFRange = CFRange {
     length: 0,
 };
 
-impl Shaper for TextSystem {
+impl Fonts for SystemFonts {
+    fn register(&mut self, data: &[u8]) -> Result<String, String> {
+        let data = CFData::from_bytes(data);
+        let descriptor =
+            unsafe { CTFontManagerCreateFontDescriptorFromData(&data) }.ok_or("not a font")?;
+        let font = unsafe { CTFont::with_font_descriptor(&descriptor, 12.0, std::ptr::null()) };
+        let family = unsafe { font.family_name() }.to_string();
+        self.families.insert(family.clone(), descriptor);
+        self.base_fonts.clear();
+        Ok(family)
+    }
+
+    fn rasterize(&mut self, font: FontId, glyph: u16, scale: f32, shift: f32) -> Option<Bitmap> {
+        rasterize(self.fonts.get(font.0 as usize)?, glyph, scale, shift)
+    }
+}
+
+impl Shaper for SystemFonts {
     fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText {
         let font = self.base_font(style);
         let cap_height = unsafe { font.cap_height() } as f32;
@@ -461,89 +326,5 @@ impl Shaper for TextSystem {
             ends.push(start);
         }
         ends
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::text::paragraph;
-
-    #[test]
-    fn missing_families_fall_back_to_the_system_font() {
-        let style = TextStyle {
-            family: Family::Named("No Such Family"),
-            ..TextStyle::default()
-        };
-        assert!(TextSystem::new().shape("Text", &style).width > 0.0);
-    }
-
-    #[test]
-    fn heavier_text_is_wider() {
-        let mut text = TextSystem::new();
-        let bold = TextStyle {
-            weight: 700,
-            ..TextStyle::default()
-        };
-        let regular = text.shape("Divertimento", &TextStyle::default());
-        assert!(text.shape("Divertimento", &bold).width > regular.width);
-    }
-
-    #[test]
-    fn letter_spacing_adds_to_that_of_the_font() {
-        let mut text = TextSystem::new();
-        let spaced = TextStyle {
-            letter_spacing: 1.0,
-            ..TextStyle::default()
-        };
-        let plain = text.shape("AVATAR", &TextStyle::default()).width;
-        let added = text.shape("AVATAR", &spaced).width - plain;
-        assert!((added - 6.0).abs() < 0.01, "{added}");
-    }
-
-    #[test]
-    fn carets_do_not_go_inside_characters() {
-        let shaped = TextSystem::new().shape("a👨‍👩‍👧か\u{3099}", &TextStyle::default());
-        assert_eq!(shaped.carets.len(), 4);
-        assert!(shaped.carets.is_sorted_by(|a, b| a.1 < b.1));
-    }
-
-    #[test]
-    fn lines_fit_and_hold_all_of_the_text() {
-        let mut system = TextSystem::new();
-        let style = TextStyle::default();
-        let text = "日本語の文章は単語の間でなくても折り返す。Words do not. 👨‍👩‍👧";
-        let ends = system.breaks(text, &style, 90.0, usize::MAX);
-        assert_eq!(ends.last(), Some(&text.len()));
-        let lines = paragraph(&mut system, text, &style, Some(90.0), None);
-        assert_eq!(lines.lines.len(), ends.len());
-        assert!(lines.width <= 90.5, "{}", lines.width);
-        let two = paragraph(&mut system, text, &style, Some(90.0), Some(2));
-        assert_eq!(two.lines.len(), 2);
-        assert!(two.width <= 90.5);
-    }
-
-    #[test]
-    fn emoji_have_colors_and_letters_do_not() {
-        let device = Device::new().unwrap();
-        let mut text = TextSystem::new();
-        let _done = text.begin_frame();
-        let shaped = text.shape("a🍎", &TextStyle::default());
-        let images: Vec<GlyphImage> = shaped
-            .glyphs
-            .iter()
-            .filter_map(|g| text.glyph(&device, g.font, g.glyph, 2.0))
-            .collect();
-        assert_eq!(images.len(), 2);
-        assert!(!images[0].colored && images[1].colored);
-        let apple = &images[1];
-        let pixels = apple.texture.read();
-        let (x, y) = (
-            (apple.source.x + apple.source.width / 2.0) as usize,
-            (apple.source.y + apple.source.height / 2.0) as usize,
-        );
-        let at = (y * apple.texture.width() as usize + x) * 4;
-        let [r, _, b, a] = pixels[at..at + 4].try_into().unwrap();
-        assert!(a == 255 && r > b + 60, "an apple is red: {r} {b} {a}");
     }
 }

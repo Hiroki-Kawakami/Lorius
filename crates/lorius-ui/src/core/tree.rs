@@ -174,7 +174,7 @@ impl Node {
 const TOUCH_TARGET: f32 = 40.0;
 
 /// Where a finger reaches what is in `frame`.
-fn touch_area(frame: Rect) -> Rect {
+pub(crate) fn touch_area(frame: Rect) -> Rect {
     let x = (TOUCH_TARGET - frame.width).max(0.0) / 2.0;
     let y = (TOUCH_TARGET - frame.height).max(0.0) / 2.0;
     frame.inset(Insets::xy(-x, -y))
@@ -285,6 +285,8 @@ pub(crate) struct Tree {
     pub(crate) reveal: Option<usize>,
     /// When the caret last moved, which its blinking starts from.
     pub(crate) caret_since: Duration,
+    /// Whether a finger came last of all that gives input.
+    pub(crate) touch_last: bool,
 }
 
 impl Tree {
@@ -316,6 +318,7 @@ impl Tree {
             focus_item: None,
             reveal: None,
             caret_since: Duration::ZERO,
+            touch_last: false,
         }
     }
 
@@ -938,10 +941,17 @@ impl Tree {
         touch_area(self.node(index).frame).contains(point)
     }
 
-    /// Whether something around node `index` has more to show along `direction`.
-    pub(crate) fn scrolls_along(&self, index: usize, direction: Direction) -> bool {
-        let mut around = self.node(index).parent;
-        while let Some(at) = around.filter(|&at| !self.is_popover(at)) {
+    /// The scroller at or around node `index` to move by `delta`, along `direction`: the
+    /// innermost that can, else the innermost with more to show that way.
+    pub(crate) fn scroller_along(
+        &self,
+        index: usize,
+        direction: Direction,
+        delta: Point,
+    ) -> Option<usize> {
+        let mut first = None;
+        let mut around = Some(index);
+        while let Some(at) = around {
             let node = self.node(at);
             let along = match node.kind {
                 NodeKind::Scroll { direction: along } => along == direction,
@@ -953,11 +963,40 @@ impl Tree {
                 Direction::Column => (node.scroll.content.height, node.frame.height),
             };
             if along && content > view {
-                return true;
+                let from = node.scroll.offset;
+                let to = self.scrolled(at, delta);
+                let moves = match direction {
+                    Direction::Row => to.x != from.x,
+                    Direction::Column => to.y != from.y,
+                };
+                if moves {
+                    return Some(at);
+                }
+                first.get_or_insert(at);
             }
+            around = node.parent.filter(|_| !self.is_popover(at));
+        }
+        first
+    }
+
+    /// The part of node `index` not clipped away by those around it.
+    pub(crate) fn shown_part(&self, index: usize) -> Rect {
+        let mut shown = self.node(index).frame;
+        let mut around = self.node(index).parent;
+        let mut over_window = self.is_popover(index);
+        while let Some(at) = around.filter(|_| !over_window) {
+            let node = self.node(at);
+            if let Some((clip, _)) = node.clip_shape(&node.look.at(node.condition)) {
+                shown = shown.intersection(clip);
+            }
+            over_window = self.is_popover(at);
             around = node.parent;
         }
-        false
+        if !over_window {
+            let size = self.metrics.size;
+            shown = shown.intersection(Rect::new(0.0, 0.0, size.width, size.height));
+        }
+        shown
     }
 
     pub(crate) fn secondary_at(&self, point: Point) -> Option<usize> {
