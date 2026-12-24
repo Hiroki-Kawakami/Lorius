@@ -32,7 +32,7 @@ use window::{OpenWindow, native, rect_of, to_screen, window_changed};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, KeyEvent, Panel, Platform, TextState, WindowId, WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, Panel, Platform, TextState, WindowId, WindowOptions,
 };
 
 thread_local! {
@@ -195,6 +195,12 @@ impl Platform for System {
     }
 
     fn show_keyboard(&self, _: WindowId) {}
+
+    fn follow_finger(&self, _: WindowId, _: Hold) -> bool {
+        false
+    }
+
+    fn stop_gliding(&self) {}
 
     fn set_text_state(&self, window: WindowId, state: Option<TextState>) {
         let composes = |state: &Option<TextState>| {

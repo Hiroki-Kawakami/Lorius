@@ -48,6 +48,19 @@ impl TestApp {
         app
     }
 
+    #[cfg(test)]
+    pub(crate) fn platform(&self) -> &Headless {
+        &self.platform
+    }
+
+    /// Sends what the system would to the first window, which then draws.
+    #[cfg(test)]
+    pub(crate) fn send(&mut self, event: crate::platform::WindowEvent) {
+        let window = crate::platform::WindowId(0);
+        self.platform.send(Event::Window { window, event });
+        self.advance(Duration::ZERO);
+    }
+
     fn deliver(&mut self) {
         let runtime = &mut self.runtime;
         self.platform

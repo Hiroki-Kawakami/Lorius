@@ -6,23 +6,15 @@
 //! What a finger does besides pressing: it scrolls, which goes on for a while as it lifts, it is
 //! held for the secondary click, and it moves the ends of selected text.
 
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use lorius_gfx::Point;
 
+use crate::core::gesture::Recognizer;
 use crate::core::style::{Condition, Direction};
 use crate::core::window::Window;
-use crate::platform::{Button, Platform, Pointer, PointerButton, WindowId};
+use crate::platform::{Button, Gesture, Hold, Platform, Pointer, PointerButton, WindowId};
 
-/// How far a finger moves, in points, before it is no longer a tap.
-pub(super) const TAP_REACH: f32 = 10.0;
-const HOLD: Duration = Duration::from_millis(500);
-
-/// The part of a movement that tells how fast it is.
-const RECENT: Duration = Duration::from_millis(100);
-/// A finger that stays this long before it lifts has stopped.
-const RESTED: Duration = Duration::from_millis(50);
 /// How long it takes, in seconds, for scrolling to slow down to 1/e of its speed.
 const GLIDE_TIME: f32 = 0.5;
 /// In points per second: from which speed scrolling goes on, where it ends, and the most.
@@ -30,47 +22,14 @@ const GLIDE_FROM: f32 = 50.0;
 const GLIDE_TO: f32 = 10.0;
 const GLIDE_MOST: f32 = 8000.0;
 
-/// Where a finger was lately.
-#[derive(Default)]
-struct Track(VecDeque<(Duration, Point)>);
-
-impl Track {
-    fn add(&mut self, now: Duration, at: Point) {
-        while self
-            .0
-            .front()
-            .is_some_and(|(then, _)| now.saturating_sub(*then) > RECENT)
-        {
-            self.0.pop_front();
-        }
-        self.0.push_back((now, at));
-    }
-
-    /// In points per second.
-    fn speed(&self, now: Duration) -> Point {
-        let (Some(&(from, a)), Some(&(to, b))) = (self.0.front(), self.0.back()) else {
-            return Point::default();
-        };
-        let time = to.saturating_sub(from).as_secs_f32();
-        if time <= 0.0 || now.saturating_sub(to) > RESTED {
-            return Point::default();
-        }
-        Point {
-            x: (b.x - a.x) / time,
-            y: (b.y - a.y) / time,
-        }
-    }
-}
-
+#[derive(Clone, Copy, PartialEq)]
 enum Doing {
     /// It may still become a tap, a drag, scrolling or a long press.
-    Undecided {
-        /// When it has been held for a long press; `None` once that did nothing.
-        due: Option<Duration>,
-    },
+    Undecided,
+    /// It was held where something takes the secondary click, which may still come.
+    Held,
     Scrolling {
         scroller: usize,
-        last: Point,
     },
     /// Moves an end of the selected text of `field`, which is `by` from the finger.
     Selecting {
@@ -88,44 +47,97 @@ pub(super) struct Finger {
     /// As it went down.
     down: PointerButton,
     surface: WindowId,
+    at: Point,
     doing: Doing,
-    track: Track,
+    /// `None` where the platform sends the gestures, or while nothing depends on them.
+    recognizer: Option<Recognizer>,
 }
 
 /// Scrolling that goes on without a finger.
 pub(super) struct Glide {
     scroller: usize,
-    speed: Point,
-    at: Duration,
     /// Where it left the scroller, to notice when something else moves that.
     offset: Point,
+    /// `None` while the platform tells of each move.
+    own: Option<Slowing>,
+}
+
+struct Slowing {
+    speed: Point,
+    at: Duration,
 }
 
 impl Window {
     /// Takes a finger that goes down. Returns whether it does not press anything.
-    pub(super) fn finger_down(&mut self, surface: WindowId, down: PointerButton) -> bool {
+    pub(super) fn finger_down(
+        &mut self,
+        surface: WindowId,
+        down: PointerButton,
+        platform: &dyn Platform,
+    ) -> bool {
         let at = down.pointer.position;
         let caught = self.glide.take().map(|glide| glide.scroller);
         let caught = caught.filter(|&s| self.tree.is_live(s) && self.tree.path_at(at).contains(&s));
         let doing = if let Some(scroller) = caught {
-            Doing::Scrolling { scroller, last: at }
+            Doing::Scrolling { scroller }
         } else if let Some((field, by)) = self.tree.grab_handle(at) {
             Doing::Selecting { field, by }
         } else {
-            Doing::Undecided {
-                due: Some(self.tree.now + HOLD),
-            }
+            Doing::Undecided
         };
-        let pressing = matches!(doing, Doing::Undecided { .. });
-        let mut track = Track::default();
-        track.add(self.tree.now, at);
         self.finger = Some(Finger {
             down,
             surface,
+            at,
             doing,
-            track,
+            recognizer: None,
         });
-        !pressing
+        if let Doing::Scrolling { .. } = doing {
+            self.follow_finger(platform);
+        }
+        doing != Doing::Undecided
+    }
+
+    /// Has gestures come from the finger that just went down and pressed what it is to press.
+    pub(super) fn follow_finger(&mut self, platform: &dyn Platform) {
+        let hold = self.hold_means();
+        let Some(finger) = &mut self.finger else {
+            return;
+        };
+        let sliding = matches!(finger.doing, Doing::Scrolling { .. });
+        let hold = if sliding { Hold::Nothing } else { hold };
+        if platform.follow_finger(finger.surface, hold) {
+            return;
+        }
+        let (at, now) = (finger.at, self.tree.now);
+        finger.recognizer = Some(if sliding {
+            Recognizer::sliding(at, now)
+        } else {
+            Recognizer::new(at, now, hold != Hold::Nothing)
+        });
+    }
+
+    /// What a long press would do where the finger went down.
+    fn hold_means(&self) -> Hold {
+        let Some(finger) = &self.finger else {
+            return Hold::Nothing;
+        };
+        if self.pressed_field().is_some() {
+            Hold::Selects
+        } else if self
+            .tree
+            .secondary_at(finger.down.pointer.position)
+            .is_some()
+        {
+            Hold::SecondaryTap
+        } else {
+            Hold::Nothing
+        }
+    }
+
+    fn pressed_field(&self) -> Option<usize> {
+        let pressed = self.pressed.as_ref().map(|press| press.node);
+        pressed.filter(|&node| self.tree.is_live(node) && self.tree.is_field(node))
     }
 
     /// Leaves the finger to what it pressed.
@@ -136,30 +148,16 @@ impl Window {
     }
 
     /// Returns whether the movement is not for what the finger pressed.
-    pub(super) fn finger_moved(&mut self, pointer: Pointer) -> bool {
+    pub(super) fn finger_moved(&mut self, pointer: Pointer, platform: &dyn Platform) -> bool {
         let now = self.tree.now;
         let Some(finger) = self.finger.as_mut().filter(|f| f.down.pointer.is(&pointer)) else {
             return false;
         };
         let at = pointer.position;
-        finger.track.add(now, at);
-        match &mut finger.doing {
-            Doing::Pressing => false,
-            Doing::Done => true,
-            Doing::Scrolling { scroller, last } => {
-                let scroller = *scroller;
-                let last = std::mem::replace(last, at);
-                if self.tree.is_live(scroller) {
-                    let delta = Point {
-                        x: at.x - last.x,
-                        y: at.y - last.y,
-                    };
-                    self.tree.scroll_node(scroller, delta);
-                }
-                true
-            }
+        finger.at = at;
+        match finger.doing {
+            Doing::Pressing => return false,
             Doing::Selecting { field, by } => {
-                let (field, by) = (*field, *by);
                 if self.tree.is_field(field) {
                     let to = Point {
                         x: at.x + by.x,
@@ -167,21 +165,86 @@ impl Window {
                     };
                     self.tree.select_to(field, to);
                 }
-                true
+                return true;
             }
-            Doing::Undecided { .. } => {
-                let from = finger.down.pointer.position;
-                self.decide(from, at)
-            }
+            _ => {}
         }
+        let gesture = finger.recognizer.as_mut().and_then(|r| r.moved(at, now));
+        if let Some(gesture) = gesture {
+            self.gesture(gesture, platform);
+        }
+        !self.finger_is_pressing()
     }
 
-    /// Finds what a finger that moves from `from` to `at` is to do.
-    fn decide(&mut self, from: Point, at: Point) -> bool {
-        let (x, y) = (at.x - from.x, at.y - from.y);
-        if x.hypot(y) < TAP_REACH {
+    fn finger_is_pressing(&self) -> bool {
+        let finger = self.finger.as_ref();
+        finger.is_some_and(|finger| finger.doing == Doing::Pressing)
+    }
+
+    /// Does what a gesture that the platform tells of is for. Returns false when a handler
+    /// asked to close the window.
+    pub(super) fn platform_gesture(&mut self, gesture: Gesture, platform: &dyn Platform) -> bool {
+        let pressed = self.finger_is_pressing();
+        if !self.gesture(gesture, platform) {
             return false;
         }
+        if pressed || !self.finger_is_pressing() {
+            return true;
+        }
+        // The move that made it a press was withheld from what is pressed.
+        let Some(finger) = &self.finger else {
+            return true;
+        };
+        let pointer = Pointer {
+            position: finger.at,
+            ..finger.down.pointer
+        };
+        self.pointer_moved(pointer, platform)
+    }
+
+    /// Returns false when a handler asked to close the window.
+    fn gesture(&mut self, gesture: Gesture, platform: &dyn Platform) -> bool {
+        let doing = self.finger.as_ref().map(|finger| finger.doing);
+        match (gesture, doing) {
+            (Gesture::SlideStart, Some(Doing::Undecided | Doing::Held)) => self.decide(),
+            (Gesture::Slide(by), Some(Doing::Scrolling { scroller })) => {
+                if self.tree.is_live(scroller) {
+                    self.tree.scroll_node(scroller, by);
+                }
+            }
+            (Gesture::SlideEnd(speed), Some(Doing::Scrolling { scroller })) => {
+                self.start_gliding(scroller, speed);
+            }
+            (Gesture::Glide(by), _) => {
+                let moved = self.glide.as_mut().is_some_and(|glide| {
+                    self.tree.is_live(glide.scroller)
+                        && self.tree.node(glide.scroller).scroll.offset == glide.offset
+                        && self.tree.scroll_node(glide.scroller, by)
+                });
+                if moved && let Some(glide) = &mut self.glide {
+                    glide.offset = self.tree.node(glide.scroller).scroll.offset;
+                } else {
+                    self.glide = None;
+                    platform.stop_gliding();
+                }
+            }
+            (Gesture::GlideEnd, _) => self.glide = None,
+            (Gesture::Hold, Some(Doing::Undecided)) => self.held(platform),
+            (Gesture::SecondaryTap, Some(Doing::Undecided | Doing::Held)) => {
+                return self.secondary_tap();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Finds what a finger that starts to slide is to do.
+    fn decide(&mut self) {
+        let Some(finger) = &self.finger else {
+            return;
+        };
+        let (from, at) = (finger.down.pointer.position, finger.at);
+        let (x, y) = (at.x - from.x, at.y - from.y);
         let toward = if x.abs() >= y.abs() {
             Direction::Row
         } else {
@@ -198,8 +261,7 @@ impl Window {
             .filter(|_| !drags)
             .and_then(|start| self.tree.scroller_along(start, toward, Point { x, y }));
         let doing = match scroller {
-            // From here on, so that the content does not jump.
-            Some(scroller) => Doing::Scrolling { scroller, last: at },
+            Some(scroller) => Doing::Scrolling { scroller },
             None => Doing::Pressing,
         };
         if let Some(finger) = &mut self.finger {
@@ -208,7 +270,6 @@ impl Window {
         if scroller.is_some() {
             self.unpress();
         }
-        scroller.is_some()
     }
 
     /// Has what is pressed be as if it had not been.
@@ -220,31 +281,18 @@ impl Window {
     }
 
     /// Returns whether the finger did not press anything as it lifts.
-    pub(super) fn finger_up(&mut self, pointer: Pointer) -> bool {
-        let Some(finger) = self.finger.take_if(|f| f.down.pointer.is(&pointer)) else {
+    pub(super) fn finger_up(&mut self, pointer: Pointer, platform: &dyn Platform) -> bool {
+        let now = self.tree.now;
+        let Some(finger) = self.finger.as_ref().filter(|f| f.down.pointer.is(&pointer)) else {
             return false;
         };
-        match finger.doing {
-            Doing::Undecided { .. } | Doing::Pressing => false,
-            Doing::Selecting { .. } | Doing::Done => true,
-            Doing::Scrolling { scroller, .. } => {
-                let speed = finger.track.speed(self.tree.now);
-                let total = speed.x.hypot(speed.y);
-                if total >= GLIDE_FROM && self.tree.is_live(scroller) {
-                    let slower = (GLIDE_MOST / total).min(1.0);
-                    self.glide = Some(Glide {
-                        scroller,
-                        speed: Point {
-                            x: speed.x * slower,
-                            y: speed.y * slower,
-                        },
-                        at: self.tree.now,
-                        offset: self.tree.node(scroller).scroll.offset,
-                    });
-                }
-                true
-            }
+        let gesture = finger.recognizer.as_ref().and_then(|r| r.lifted(now));
+        let presses = matches!(finger.doing, Doing::Undecided | Doing::Pressing);
+        if let Some(gesture) = gesture {
+            self.gesture(gesture, platform);
         }
+        self.finger = None;
+        !presses
     }
 
     /// Does what time brings about. Returns false when a handler asked to close the window.
@@ -255,34 +303,28 @@ impl Window {
         });
         self.go_on_gliding();
         let now = self.tree.now;
-        let Some(finger) = &mut self.finger else {
-            return true;
-        };
-        let Doing::Undecided { due } = &mut finger.doing else {
-            return true;
-        };
-        if due.take_if(|due| *due <= now).is_none() {
+        let recognizer = self.finger.as_mut().and_then(|f| f.recognizer.as_mut());
+        if !recognizer.is_some_and(|r| r.is_held(now)) {
             return true;
         }
-        let down = finger.down;
-        self.held(down, platform)
+        self.gesture(Gesture::Hold, platform) && self.gesture(Gesture::SecondaryTap, platform)
     }
 
-    fn held(&mut self, down: PointerButton, platform: &dyn Platform) -> bool {
-        let at = down.pointer.position;
-        let field = self.pressed.as_ref().map(|press| press.node);
-        let field = field.filter(|&node| self.tree.is_field(node));
-        let secondary = if field.is_none() {
-            self.tree.secondary_at(at)
-        } else {
-            None
+    fn held(&mut self, platform: &dyn Platform) {
+        let Some(at) = self.finger.as_ref().map(|f| f.down.pointer.position) else {
+            return;
         };
-        if field.is_none() && secondary.is_none() {
-            return true;
-        }
+        let field = self.pressed_field();
+        let doing = if field.is_some() {
+            Doing::Done
+        } else if self.tree.secondary_at(at).is_some() {
+            Doing::Held
+        } else {
+            return;
+        };
         self.unpress();
         if let Some(finger) = &mut self.finger {
-            finger.doing = Doing::Done;
+            finger.doing = doing;
         }
         if let Some(field) = field {
             self.tree.focus_pressed(field);
@@ -290,15 +332,47 @@ impl Window {
             self.sync_text(platform);
             platform.show_keyboard(self.key_surface());
         }
-        let handler = secondary.and_then(|node| self.tree.node(node).on.on_secondary_click.clone());
-        handler.is_none_or(|handler| {
-            let by = PointerButton {
-                button: Button::Secondary,
-                count: 1,
-                ..down
-            };
-            self.click(&*handler, &by)
-        })
+    }
+
+    fn secondary_tap(&mut self) -> bool {
+        let Some(finger) = &mut self.finger else {
+            return true;
+        };
+        let by = PointerButton {
+            button: Button::Secondary,
+            count: 1,
+            ..finger.down
+        };
+        let Some(node) = self.tree.secondary_at(by.pointer.position) else {
+            return true;
+        };
+        finger.doing = Doing::Done;
+        self.unpress();
+        let handler = self.tree.node(node).on.on_secondary_click.clone();
+        handler.is_none_or(|handler| self.click(&*handler, &by))
+    }
+
+    /// `speed` is `None` where the platform tells of each move.
+    fn start_gliding(&mut self, scroller: usize, speed: Option<Point>) {
+        if !self.tree.is_live(scroller) {
+            return;
+        }
+        let total = speed.map(|speed| speed.x.hypot(speed.y));
+        if total.is_some_and(|total| total < GLIDE_FROM) {
+            return;
+        }
+        let slower = total.map_or(1.0, |total| (GLIDE_MOST / total).min(1.0));
+        self.glide = Some(Glide {
+            scroller,
+            offset: self.tree.node(scroller).scroll.offset,
+            own: speed.map(|speed| Slowing {
+                speed: Point {
+                    x: speed.x * slower,
+                    y: speed.y * slower,
+                },
+                at: self.tree.now,
+            }),
+        });
     }
 
     fn go_on_gliding(&mut self) {
@@ -310,62 +384,176 @@ impl Window {
             {
                 return true;
             }
-            let time = now.saturating_sub(glide.at).as_secs_f32();
+            let Some(Slowing { speed, at }) = &mut glide.own else {
+                return false;
+            };
+            let time = now.saturating_sub(*at).as_secs_f32();
             if time <= 0.0 {
                 return false;
             }
             let left = (-time / GLIDE_TIME).exp();
             let far = GLIDE_TIME * (1.0 - left);
             let by = Point {
-                x: glide.speed.x * far,
-                y: glide.speed.y * far,
+                x: speed.x * far,
+                y: speed.y * far,
             };
-            glide.speed.x *= left;
-            glide.speed.y *= left;
-            glide.at = now;
+            speed.x *= left;
+            speed.y *= left;
+            *at = now;
             let moved = self.tree.scroll_node(scroller, by);
             glide.offset = self.tree.node(scroller).scroll.offset;
-            !moved || glide.speed.x.hypot(glide.speed.y) < GLIDE_TO
+            !moved || speed.x.hypot(speed.y) < GLIDE_TO
         });
     }
 
     /// Has the finger that is down have been held as long as a long press takes.
     #[cfg(feature = "automation")]
     pub(crate) fn hold_finger(&mut self) {
-        if let Some(finger) = &mut self.finger
-            && let Doing::Undecided { due } = &mut finger.doing
-        {
-            *due = Some(self.tree.now);
+        let now = self.tree.now;
+        if let Some(recognizer) = self.finger.as_mut().and_then(|f| f.recognizer.as_mut()) {
+            recognizer.hold(now);
         }
     }
 
     /// Has the finger that is down move at `speed`, in points per second.
     #[cfg(feature = "automation")]
     pub(crate) fn set_finger_speed(&mut self, speed: Point) {
-        if let Some(finger) = &mut self.finger {
-            let now = self.tree.now;
-            let second = Duration::from_secs(1);
-            finger.track.0 = [(now, Point::default()), (now + second, speed)].into();
+        let now = self.tree.now;
+        if let Some(recognizer) = self.finger.as_mut().and_then(|f| f.recognizer.as_mut()) {
+            recognizer.set_speed(now, speed);
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "automation"))]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
+    use crate::automation::{TestApp, open};
+    use crate::platform::WindowEvent;
+    use crate::*;
+
+    struct Tall(Rc<RefCell<String>>);
+
+    impl Component for Tall {
+        type State = ();
+
+        fn init(&self, _: &mut InitCx) {}
+
+        fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+            let (pressed, held, dragged) = (self.0.clone(), self.0.clone(), self.0.clone());
+            let content = column([
+                row([])
+                    .label("ground")
+                    .height(100.0)
+                    .on_press(move |_| pressed.borrow_mut().push_str("press "))
+                    .on_secondary_click(move |_, _| held.borrow_mut().push_str("secondary ")),
+                row([])
+                    .label("drag")
+                    .height(50.0)
+                    .drag_along(Direction::Row)
+                    .on_drag(move |drag, _| {
+                        let told = format!("{:?} {} ", drag.phase, drag.position.x);
+                        dragged.borrow_mut().push_str(&told);
+                    }),
+                row([]).height(1000.0),
+            ]);
+            scroll(Direction::Column, content)
+        }
+    }
+
+    /// An app whose platform sends gestures.
+    fn tall() -> (TestApp, Rc<RefCell<String>>) {
+        let told = Rc::<RefCell<String>>::default();
+        let app = open(Tall(told.clone()), 300.0, 200.0);
+        app.platform().send_gestures();
+        (app, told)
+    }
+
+    fn at(x: f32, y: f32) -> Pointer {
+        Pointer {
+            kind: PointerKind::Touch,
+            id: 1,
+            position: Point { x, y },
+        }
+    }
+
+    fn button(pointer: Pointer) -> PointerButton {
+        PointerButton {
+            pointer,
+            button: Button::Primary,
+            modifiers: Modifiers::default(),
+            count: 1,
+        }
+    }
+
+    fn down(x: f32, y: f32) -> WindowEvent {
+        WindowEvent::PointerDown(button(at(x, y)))
+    }
+
+    fn up(x: f32, y: f32) -> WindowEvent {
+        WindowEvent::PointerUp(button(at(x, y)))
+    }
+
+    fn by(y: f32) -> Point {
+        Point { x: 0.0, y }
+    }
 
     #[test]
-    fn speed_is_that_of_the_last_moments() {
-        let mut track = Track::default();
-        let ms = Duration::from_millis;
-        let at = |y| Point { x: 0.0, y };
-        assert_eq!(track.speed(ms(0)), at(0.0));
-        track.add(ms(0), at(0.0));
-        assert_eq!(track.speed(ms(0)), at(0.0));
-        for (time, y) in [(200, 100.0), (220, 100.0), (240, 110.0), (260, 120.0)] {
-            track.add(ms(time), at(y));
-        }
-        assert!((track.speed(ms(270)).y - 20.0 / 0.06).abs() < 0.1);
-        assert_eq!(track.speed(ms(400)), at(0.0));
+    fn gestures_of_the_platform_scroll_and_glide() {
+        let (mut app, told) = tall();
+        let top = |app: &mut TestApp| app.find("'ground'").frame().y;
+        app.send(down(50.0, 50.0));
+        // Far enough for a slide, had the platform not the say.
+        app.send(WindowEvent::PointerMoved(at(50.0, 20.0)));
+        assert_eq!(top(&mut app), 0.0);
+        app.send(WindowEvent::Gesture(Gesture::SlideStart));
+        app.send(WindowEvent::Gesture(Gesture::Slide(by(-20.0))));
+        assert_eq!(top(&mut app), -20.0);
+        app.send(WindowEvent::Gesture(Gesture::SlideEnd(None)));
+        app.send(up(50.0, 20.0));
+        app.advance(Duration::from_secs(1));
+        assert_eq!(top(&mut app), -20.0);
+        app.send(WindowEvent::Gesture(Gesture::Glide(by(-5.0))));
+        assert_eq!(top(&mut app), -25.0);
+        assert!(!app.platform().stopped_gliding());
+        app.send(WindowEvent::Gesture(Gesture::Glide(by(100.0))));
+        app.send(WindowEvent::Gesture(Gesture::Glide(by(5.0))));
+        assert!(app.platform().stopped_gliding());
+        assert_eq!((top(&mut app), &**told.borrow()), (0.0, ""));
+    }
+
+    #[test]
+    fn the_platform_tells_when_the_secondary_tap_comes() {
+        let (mut app, told) = tall();
+        app.send(down(50.0, 50.0));
+        assert_eq!(app.platform().followed(), Some(Hold::SecondaryTap));
+        app.advance(Duration::from_secs(1));
+        app.send(WindowEvent::Gesture(Gesture::Hold));
+        assert_eq!(*told.borrow(), "");
+        app.send(WindowEvent::Gesture(Gesture::SecondaryTap));
+        app.send(up(50.0, 50.0));
+        assert_eq!(*told.borrow(), "secondary ");
+        // Held, but neither tapped nor moved in the end.
+        app.send(down(50.0, 50.0));
+        app.send(WindowEvent::Gesture(Gesture::Hold));
+        app.send(up(50.0, 50.0));
+        assert_eq!(*told.borrow(), "secondary ");
+        app.send(down(50.0, 50.0));
+        app.send(up(50.0, 50.0));
+        assert_eq!(*told.borrow(), "secondary press ");
+    }
+
+    #[test]
+    fn a_slide_along_what_drags_drags_it() {
+        let (mut app, told) = tall();
+        app.send(down(50.0, 120.0));
+        assert_eq!(app.platform().followed(), Some(Hold::Nothing));
+        app.send(WindowEvent::PointerMoved(at(56.0, 120.0)));
+        app.send(WindowEvent::Gesture(Gesture::SlideStart));
+        app.send(up(60.0, 120.0));
+        assert_eq!(*told.borrow(), "Start 50 Move 56 End 60 ");
     }
 }

@@ -238,6 +238,10 @@ pub(crate) enum WindowEvent {
     // Not every system sends it.
     #[cfg_attr(not(feature = "automation"), allow(dead_code))]
     PointerCancelled(Pointer),
+    /// Of the finger that [`Platform::follow_finger`] follows. It comes after the move that
+    /// makes it one, but before the finger lifts.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Gesture(Gesture),
     PointerLeft,
     KeyDown(KeyEvent),
     /// The system's text input interpreted keys, after [`Platform::interpret_key`] or while an
@@ -248,6 +252,34 @@ pub(crate) enum WindowEvent {
         position: Point,
         delta: Point,
     },
+}
+
+/// What a finger turns out to do. Distances are in points, positive to the right and down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Gesture {
+    /// It neither taps nor is held.
+    SlideStart,
+    Slide(Point),
+    /// It lifts after sliding, with its speed in points per second for what slid to go on by
+    /// itself, or `None` when [`Glide`](Self::Glide) tells of that.
+    SlideEnd(Option<Point>),
+    Glide(Point),
+    GlideEnd,
+    /// It stays where it went down for as long as a long press takes.
+    Hold,
+    /// What a long press is for is to happen: at once, or when the finger lifts.
+    SecondaryTap,
+}
+
+/// What a long press does where a finger is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    Nothing,
+    /// Something at [`Gesture::Hold`].
+    Selects,
+    /// Something at [`Gesture::SecondaryTap`].
+    SecondaryTap,
 }
 
 /// What text input asks the field with the focus to do. Ranges are bytes.
@@ -380,6 +412,13 @@ pub(crate) trait Platform {
     /// Shows the on-screen keyboard, where there is one, for the field with the focus in
     /// `window`, which a finger pointed at. What it hides counts to the safe area.
     fn show_keyboard(&self, window: WindowId);
+
+    /// Has [`WindowEvent::Gesture`] tell what the finger going down in `window` turns out to do.
+    /// Returns false when the app has to find out by itself.
+    fn follow_finger(&self, window: WindowId, hold: Hold) -> bool;
+
+    /// Ends [`Gesture::Glide`], as what glided cannot go on.
+    fn stop_gliding(&self);
 
     /// Whether `window` has the keyboard.
     fn is_key(&self, window: WindowId) -> bool;

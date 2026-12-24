@@ -17,7 +17,7 @@ use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::keymap::Keymap;
 use crate::core::popover::{Form, PopoverNode};
 use crate::core::style::Condition;
-use crate::core::touch::{Finger, Glide, TAP_REACH};
+use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{
     Button, Frame, KeyEvent, Metrics, Over, Panel, Platform, Pointer, PointerButton, TextState,
@@ -224,8 +224,9 @@ impl Window {
             WindowEvent::CloseRequested => !self.tree.may_close(CloseRequest::Window),
             WindowEvent::PointerMoved(pointer) => {
                 let pointer = pointed(pointer);
-                self.pointer_moved(pointer)
+                self.pointer_moved(pointer, shared.platform)
             }
+            WindowEvent::Gesture(gesture) => self.platform_gesture(gesture, shared.platform),
             WindowEvent::PointerCancelled(pointer) => {
                 let pointer = pointed(pointer);
                 self.pointer_cancelled(pointer)
@@ -344,9 +345,9 @@ impl Window {
         self.tree.paint_dirty |= std::mem::replace(&mut self.tree.touch_last, touch) != touch;
     }
 
-    fn pointer_moved(&mut self, pointer: Pointer) -> bool {
+    pub(super) fn pointer_moved(&mut self, pointer: Pointer, platform: &dyn Platform) -> bool {
         self.point(pointer);
-        if pointer.is_touch() && self.finger_moved(pointer) {
+        if pointer.is_touch() && self.finger_moved(pointer, platform) {
             return true;
         }
         let at = pointer.position;
@@ -357,11 +358,8 @@ impl Window {
             return true;
         }
         if press.undecided {
-            let from = press.down.pointer.position;
-            if (at.x - from.x).hypot(at.y - from.y) < TAP_REACH {
-                return self.keep(press, None);
-            }
             press.undecided = false;
+            let from = press.down.pointer.position;
             let started = self.drag(&mut press, DragPhase::Start, from);
             if started.as_ref().is_some_and(|cx| cx.close || cx.end_drag) {
                 return self.keep(press, started);
@@ -396,7 +394,7 @@ impl Window {
         {
             return self.dismiss_popovers();
         }
-        if touch && self.finger_down(surface, down) {
+        if touch && self.finger_down(surface, down, platform) {
             return true;
         }
         self.glide = None;
@@ -423,6 +421,9 @@ impl Window {
             return true;
         }
         let Some(node) = hit else {
+            if touch {
+                self.follow_finger(platform);
+            }
             return true;
         };
         self.tree.set_condition(node, Condition::PRESSED, true);
@@ -434,7 +435,9 @@ impl Window {
             held: None,
         };
         if press.undecided {
-            return self.keep(press, None);
+            let open = self.keep(press, None);
+            self.follow_finger(platform);
+            return open;
         }
         if touch {
             self.finger_presses();
@@ -455,7 +458,7 @@ impl Window {
         let touch = up.pointer.is_touch();
         if !touch {
             self.pointer = Some(at);
-        } else if self.finger_up(up.pointer) {
+        } else if self.finger_up(up.pointer, platform) {
             return true;
         }
         let Some(mut press) = self

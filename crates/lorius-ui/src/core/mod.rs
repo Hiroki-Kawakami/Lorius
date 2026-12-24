@@ -11,6 +11,7 @@ pub(crate) mod element;
 pub(crate) mod events;
 pub(crate) mod focus;
 pub(crate) mod geometry;
+mod gesture;
 pub(crate) mod keymap;
 pub(crate) mod layout;
 pub(crate) mod popover;

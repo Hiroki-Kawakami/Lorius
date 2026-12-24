@@ -26,7 +26,7 @@ use super::window::{
     Kind, appearance, content_of_frame, from_screen, key_panel_over, kind_of, limit_size, native,
     part_at, pixels, scale_of, set_dark, take_panels_along, update, window_changed,
 };
-use super::{KEY_DOWN, WINDOWS, dispatch, keys, on_main, text_store};
+use super::{KEY_DOWN, WINDOWS, dispatch, gesture, keys, on_main, text_store};
 use crate::platform::{
     Button, Event, Pointer, PointerButton, PointerKind, TextEvent, WindowEvent, WindowId,
 };
@@ -57,10 +57,14 @@ thread_local! {
     /// The mouse buttons that went down in the content, by bit.
     static MOUSE_HELD: Cell<u32> = const { Cell::new(0) };
     /// The finger or pen going down now.
-    static POINTER_DOWN: Cell<Option<(u32, POINT)>> = const { Cell::new(None) };
+    static POINTER_DOWN: Cell<Option<POINTER_INFO>> = const { Cell::new(None) };
     static FINGER_DRAG: RefCell<Option<FingerDrag>> = const { RefCell::new(None) };
     /// The first half of a character that comes in two messages.
     static HIGH_SURROGATE: Cell<Option<u16>> = const { Cell::new(None) };
+}
+
+pub(super) fn pointer_down() -> Option<POINTER_INFO> {
+    POINTER_DOWN.get()
 }
 
 pub(super) fn point_of(lparam: LPARAM) -> POINT {
@@ -436,22 +440,30 @@ fn pointer(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM) -> Option<LRE
                 let _ = unsafe { SetForegroundWindow(hwnd) };
             }
             let count = count_press(id, kind, at);
-            POINTER_DOWN.set(Some((number, at)));
+            POINTER_DOWN.set(Some(info));
             send(id, WindowEvent::PointerDown(button(count)));
             POINTER_DOWN.set(None);
         }
-        WM_POINTERUPDATE => send(id, WindowEvent::PointerMoved(pointer)),
+        WM_POINTERUPDATE => {
+            send(id, WindowEvent::PointerMoved(pointer));
+            gesture::moved(&info);
+        }
         WM_POINTERUP if !info.pointerFlags.contains(POINTER_FLAG_CANCELED) => {
+            gesture::lifted(&info);
             send(id, WindowEvent::PointerUp(button(last_count(kind))));
         }
-        _ => send(id, WindowEvent::PointerCancelled(pointer)),
+        _ => {
+            gesture::cancelled(&info);
+            send(id, WindowEvent::PointerCancelled(pointer));
+        }
     }
     Some(LRESULT(0))
 }
 
 /// Moves `hwnd` with what just went down on it, until that is let go.
 pub(super) fn drag(hwnd: HWND) {
-    if let Some((pointer, at)) = POINTER_DOWN.get() {
+    if let Some(down) = POINTER_DOWN.get() {
+        let (pointer, at) = (down.pointerId, down.ptPixelLocation);
         let mut rect = RECT::default();
         if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
             let grip = POINT {

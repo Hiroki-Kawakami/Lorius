@@ -13,8 +13,8 @@ use std::time::Duration;
 use lorius_gfx::{Device, Rect, Result, Size};
 
 use super::{
-    Appearance, Controls, Event, Frame, KeyEvent, Metrics, Panel, Platform, TextEvent, TextState,
-    Waker, WindowEvent, WindowId, WindowOptions,
+    Appearance, Controls, Event, Frame, Hold, KeyEvent, Metrics, Panel, Platform, TextEvent,
+    TextState, Waker, WindowEvent, WindowId, WindowOptions,
 };
 use crate::core::geometry::{Insets, SafeArea};
 
@@ -36,6 +36,26 @@ pub(crate) struct Headless {
     next: Cell<u64>,
     events: RefCell<VecDeque<Event>>,
     clipboard: RefCell<Option<String>>,
+    sends_gestures: Cell<bool>,
+    followed: Cell<Option<Hold>>,
+    stopped_gliding: Cell<bool>,
+}
+
+#[cfg(test)]
+impl Headless {
+    /// Leaves it to the test to send what fingers do.
+    pub(crate) fn send_gestures(&self) {
+        self.sends_gestures.set(true);
+    }
+
+    /// What a long press does where a finger last went down.
+    pub(crate) fn followed(&self) -> Option<Hold> {
+        self.followed.get()
+    }
+
+    pub(crate) fn stopped_gliding(&self) -> bool {
+        self.stopped_gliding.get()
+    }
 }
 
 impl Headless {
@@ -179,6 +199,15 @@ impl Platform for Headless {
     fn set_text_state(&self, _: WindowId, _: Option<TextState>) {}
 
     fn show_keyboard(&self, _: WindowId) {}
+
+    fn follow_finger(&self, _: WindowId, hold: Hold) -> bool {
+        self.followed.set(Some(hold));
+        self.sends_gestures.get()
+    }
+
+    fn stop_gliding(&self) {
+        self.stopped_gliding.set(true);
+    }
 
     fn is_key(&self, _: WindowId) -> bool {
         true

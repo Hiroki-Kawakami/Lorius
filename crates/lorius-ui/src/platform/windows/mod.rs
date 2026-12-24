@@ -6,6 +6,7 @@
 //! Win32: one window for each window and panel, all of it filled by DirectComposition.
 
 mod buttons;
+mod gesture;
 mod keys;
 mod proc;
 mod screen_keyboard;
@@ -46,8 +47,8 @@ use windows::core::{BOOL, w};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, KeyEvent, Panel, Platform, TextEvent, TextState, WindowEvent, WindowId,
-    WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, Panel, Platform, TextEvent, TextState, WindowEvent,
+    WindowId, WindowOptions,
 };
 use crate::behavior::text_edit::EditCommand;
 
@@ -217,6 +218,15 @@ impl Platform for System {
         screen_keyboard::show(window);
     }
 
+    fn follow_finger(&self, window: WindowId, hold: Hold) -> bool {
+        // One that automation has go down is not there for the system.
+        proc::pointer_down().is_some_and(|down| gesture::follow(window, down, hold))
+    }
+
+    fn stop_gliding(&self) {
+        gesture::stop();
+    }
+
     fn is_key(&self, window: WindowId) -> bool {
         automated() || native(window) == Some(unsafe { GetForegroundWindow() })
     }
@@ -384,6 +394,7 @@ unsafe extern "system" fn messages_proc(
             }
         }
         TICK => {
+            gesture::tick();
             let windows: Vec<WindowId> = WINDOWS.with_borrow(|windows| {
                 let own = windows.iter().filter(|(_, w)| w.kind.parent().is_none());
                 own.map(|(&id, _)| id).collect()
@@ -489,6 +500,7 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
             unsafe { DispatchMessageW(&message) };
         }
     }
+    gesture::end();
     text_store::stop();
     screen_keyboard::stop();
     queue::drop_handler();

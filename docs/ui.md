@@ -122,10 +122,12 @@ The same handlers serve a mouse, a pen and fingers, with these differences for f
 - The focus moves and the caret is placed when the finger lifts, not when it goes down.
 - A finger that moves away in a direction something around can scroll no longer presses anything, but scrolls that. Lifted while it moves, it lets the scrolling go on and slow down, until it ends, a finger touches the window or the content reaches its end.
 - An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so.
-- A long press is a click of the secondary button, for `on_secondary_click`. In a text field it selects a word, and the selection gets a handle at each end to change it with.
+- A long press is a click of the secondary button, for `on_secondary_click`. It comes while the finger is still down, or on Windows when it lifts. In a text field a long press selects a word at once, and the selection gets a handle at each end to change it with.
 - A tap on a text field shows the on-screen keyboard, where the system has one. The field scrolls out from under it, if something around it scrolls.
 
 One finger is followed at a time. [Automation](automation.md#fingers) can simulate them.
+
+Whether a finger taps, slides or is held, and how scrolling slows down after it, can be left to the system. Where it is not, the library finds out by itself. What then happens is the same code for both: what scrolls and how far, what is selected and what a long press does.
 
 ### Keys
 
@@ -175,7 +177,7 @@ On macOS, a window shows IOSurfaces as the contents of a `CALayer`. While a wind
 
 macOS draws what is its own, such as window buttons, by the SDK an app is linked against: before 26, in the old design and smaller. The development shell of this repository has a newer one; an app that uses Lorius has to see to its own.
 
-On Windows, a window shows a swap chain through DirectComposition, and a change of size waits until the picture for it is on the screen. Text comes from DirectWrite, without colored edges, and input methods work through the Text Services Framework. The library draws the window buttons of `content_title_bar`; a press on them, snap layouts included, is the system's.
+On Windows, a window shows a swap chain through DirectComposition, and a change of size waits until the picture for it is on the screen. Text comes from DirectWrite, without colored edges, and input methods work through the Text Services Framework. The library draws the window buttons of `content_title_bar`; a press on them, snap layouts included, is the system's. An Interaction Context tells what fingers do and how scrolling goes on after them. It also shows the square of a long press, where that is a click of the secondary button.
 
 ## Checking
 

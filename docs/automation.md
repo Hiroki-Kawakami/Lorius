@@ -91,7 +91,7 @@ These work on a computer without a touch screen too:
 - `flick` lifts the finger while it moves, so scrolling goes on.
 - `cancelled_swipe` ends with the system taking the finger away.
 
-What is different for fingers is in [ui.md](ui.md#fingers).
+What is different for fingers is in [ui.md](ui.md#fingers). What simulated fingers do is always found out by the library, never by the system. So `long_press` clicks the secondary button before the finger lifts, on Windows too.
 
 ## Pictures
 
