@@ -92,6 +92,8 @@ fn fixed(direction: Direction, layout: &Layout) -> (Option<f32>, Option<f32>) {
 pub(crate) struct Pass<'a> {
     pub(crate) tree: &'a mut Tree,
     pub(crate) shaper: &'a mut dyn Shaper,
+    /// Whether a scroller moved after it was placed.
+    pub(crate) scrolled: bool,
 }
 
 impl Tree {
@@ -102,21 +104,33 @@ impl Tree {
             area: self.metrics.safe_area,
             controls: self.metrics.controls,
         };
-        let mut pass = Pass { tree: self, shaper };
+        let mut pass = Pass {
+            tree: self,
+            shaper,
+            scrolled: false,
+        };
         if let Some(root) = pass.tree.root {
             let frame = Rect::new(0.0, 0.0, size.width, size.height);
             pass.place(root, frame, reach);
         }
-        for popover in pass.tree.popovers() {
-            pass.place_popover(popover, size);
-        }
+        pass.place_popovers(size);
         pass.follow_requests();
+        if pass.scrolled {
+            // What they go with may have moved.
+            pass.place_popovers(size);
+        }
         self.layout_dirty = false;
         self.paint_dirty = true;
     }
 }
 
 impl<'p> Pass<'p> {
+    fn place_popovers(&mut self, window: Size) {
+        for popover in self.tree.popovers() {
+            self.place_popover(popover, window);
+        }
+    }
+
     /// Moves scrollers and the focus as handles and keys asked, now that everything is placed.
     fn follow_requests(&mut self) {
         let requests = std::mem::take(&mut *self.tree.requests.scroll.borrow_mut());

@@ -10,15 +10,19 @@ mod button;
 mod checkbox;
 mod choice;
 mod divider;
+mod float;
 #[path = "generated/icons.rs"]
 pub mod icons;
+mod menu;
 mod meter;
 mod radio;
 mod segmented;
+mod select;
 mod slider;
 mod switch;
 mod text_field;
 mod theme;
+mod tooltip;
 
 use lorius_ui::App;
 
@@ -27,16 +31,20 @@ pub use button::{Button, button};
 pub use checkbox::{Checkbox, checkbox};
 pub use choice::{Choice, choice};
 pub use divider::{Divider, divider};
+pub use float::{Float, float};
+pub use menu::{Menu, menu};
 pub use meter::{Meter, meter};
 pub use radio::{RadioGroup, radio_group};
 pub use segmented::{Segmented, segmented};
+pub use select::{Select, select};
 pub use slider::{Slider, slider};
 pub use switch::{Switch, switch};
 pub use text_field::{TextField, text_field};
 pub use theme::{
-    CheckboxStyles, Colors, Gloss, Icons, MeterStyles, RadioStyles, SegmentedStyles, SliderStyles,
-    SwitchStyles, Theme, theme,
+    CheckboxStyles, Colors, Gloss, Icons, MenuStyles, MeterStyles, RadioStyles, SegmentedStyles,
+    SliderStyles, SwitchStyles, Theme, theme,
 };
+pub use tooltip::TooltipExt;
 
 /// Makes the fonts of the parts and the [`icons`] known to the app. Without it, the system's
 /// fonts stand in, and they lack the icons.

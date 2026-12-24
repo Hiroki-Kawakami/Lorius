@@ -434,6 +434,18 @@ impl Tree {
         });
     }
 
+    /// Puts the caret at `point`, unless that is on what is selected.
+    pub(crate) fn place_outside_selection(&mut self, index: usize, point: Point) {
+        let at = self.field_offset(index, point);
+        let on_selection = self.field(index).is_some_and(|field| {
+            let selection = field.edit.selection();
+            !selection.is_empty() && selection.start <= at && at <= selection.end
+        });
+        if !on_selection {
+            self.field_press(index, point, 1, false);
+        }
+    }
+
     pub(crate) fn field_drag(&mut self, index: usize, point: Point) {
         let at = self.field_offset(index, point);
         self.edit_field(index, &mut EventCx::default(), |edit| edit.place(at, true));

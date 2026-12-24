@@ -15,6 +15,8 @@ mod render;
 mod text;
 
 pub use behavior::choose::{Choose, ChooseExt};
+pub use behavior::menu::{MenuItem, Menus, Shortcut, item, separator};
+pub use behavior::open::OpenExt;
 pub use behavior::press::PressExt;
 pub use behavior::slide::{Slide, SlideExt};
 pub use behavior::text_input::{TextInput, text_input};
@@ -33,12 +35,14 @@ pub use core::element::{
     title_bar,
 };
 pub use core::events::{Click, CloseRequest, Drag, DragPhase};
+pub use core::flyout::Flyout;
 pub use core::focus::{Focusable, NodeHandle, ScrollTarget};
 pub use core::geometry::{Insets, SafeArea, Sides};
 pub use core::keymap::{
-    Action, Activate, Blur, Cancel, ChooseFirst, ChooseLast, ChooseNext, ChoosePrevious, Confirm,
-    Copy, Cut, Decrease, Dismiss, FocusDown, FocusLeft, FocusNext, FocusPrevious, FocusRight,
-    FocusUp, Increase, Keymap, Paste, Quit, Redo, SelectAll, ToMaximum, ToMinimum, Undo, keymap,
+    Action, Activate, Blur, Cancel, ChooseFirst, ChooseLast, ChooseNext, ChoosePrevious,
+    CloseSubmenu, Confirm, Copy, Cut, Decrease, Dismiss, FocusDown, FocusLeft, FocusNext,
+    FocusPrevious, FocusRight, FocusUp, Increase, Keymap, OpenMenu, OpenSubmenu, Paste, Quit, Redo,
+    SelectAll, ToMaximum, ToMinimum, Undo, keymap,
 };
 pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};

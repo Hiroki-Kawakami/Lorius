@@ -292,10 +292,12 @@ pub struct Outline {
 /// What an element is going through. `HOVERED` and `PRESSED` come from the pointer, `SELECTED`
 /// and `DISABLED` from the view. `FOCUS_VISIBLE` holds along with `FOCUSED` when the keyboard
 /// moved the focus, and is the one to show a focus ring for. `FOCUS_WITHIN` holds for the element
-/// with the focus and those around it.
+/// with the focus and those around it. `OPEN` holds while a menu or something else that the
+/// element [opened](crate::OpenExt) shows, but not for a hint.
 ///
 /// Where the looks of several set the same thing, the strongest wins: from the weakest,
-/// `HOVERED`, `SELECTED`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`.
+/// `HOVERED`, `SELECTED`, `OPEN`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`,
+/// `DISABLED`.
 /// Several joined with `|` hold when all do, and win over each of them alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Condition(u8);
@@ -305,11 +307,12 @@ impl Condition {
     pub const NONE: Self = Self(0);
     pub const HOVERED: Self = Self(1);
     pub const SELECTED: Self = Self(2);
-    pub const PRESSED: Self = Self(4);
-    pub const FOCUS_WITHIN: Self = Self(8);
-    pub const FOCUSED: Self = Self(16);
-    pub const FOCUS_VISIBLE: Self = Self(32);
-    pub const DISABLED: Self = Self(64);
+    pub const OPEN: Self = Self(4);
+    pub const PRESSED: Self = Self(8);
+    pub const FOCUS_WITHIN: Self = Self(16);
+    pub const FOCUSED: Self = Self(32);
+    pub const FOCUS_VISIBLE: Self = Self(64);
+    pub const DISABLED: Self = Self(128);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

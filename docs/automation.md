@@ -60,7 +60,7 @@ window "Counter" 480x320
   button "Add" focusable
 ```
 
-Each line is an element: its role, its name, its value after `=`, and which of `focusable`, `focused`, `selected` and `disabled` it is. Elements that say nothing are left out, and what is in them moves up.
+Each line is an element: its role, its name, its value after `=`, and which of `focusable`, `focused`, `selected`, `open` and `disabled` it is. Elements that say nothing are left out, and what is in them moves up.
 
 - The role is what `role` sets. Without it, it is `text`, `text-input`, `list`, `popover`, `dialog` or `window`, or `element` for something else that has a label or responds to the user.
 - The name is what `label` sets, else the text in it. A text field is named after its placeholder.

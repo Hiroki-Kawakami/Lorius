@@ -13,6 +13,7 @@ use crate::core::app::{self, WindowHandle};
 use crate::core::element::{Built, Common, Element, Kind, Widget};
 use crate::core::focus::NodeHandle;
 use crate::core::geometry::SafeArea;
+use crate::core::keymap::AnyAction;
 use crate::core::state::{ComponentId, State};
 use crate::core::tree::Tree;
 use crate::platform::{Appearance, WindowOptions};
@@ -222,6 +223,9 @@ pub struct WindowInfo {
 pub struct EventCx {
     pub(crate) close: bool,
     pub(crate) end_drag: bool,
+    pub(crate) close_popover: bool,
+    /// By a menu, to what it was opened on.
+    pub(crate) sent: Option<Rc<dyn AnyAction>>,
     /// What a drag handler keeps for the next event of the same drag.
     pub(crate) held: Option<Held>,
 }

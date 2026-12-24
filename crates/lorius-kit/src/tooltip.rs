@@ -1,0 +1,32 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use lorius_ui::{ElementExt, Interact, OpenExt, PaintExt, ViewCx, column, text};
+
+use crate::float::surface;
+use crate::theme::theme;
+
+/// What can say more about itself.
+pub trait TooltipExt: Sized {
+    /// Shows `text` near the element when a mouse rests on it. It does not name the element:
+    /// one with only an icon needs a [`label`](ElementExt::label) too.
+    fn tooltip(self, text: impl Into<String>) -> Self;
+}
+
+impl<T: Interact + ?Sized> TooltipExt for Box<T> {
+    fn tooltip(self, words: impl Into<String>) -> Self {
+        let words = words.into();
+        self.hint(move |cx: &mut ViewCx| {
+            let theme = theme(cx);
+            column([text(words.clone())])
+                .role("tooltip")
+                .style(surface(&theme))
+                .radius(5.0)
+                .padding_xy(7.0, 3.0)
+                .max_width(280.0)
+                .style(theme.tooltip.clone())
+        })
+    }
+}

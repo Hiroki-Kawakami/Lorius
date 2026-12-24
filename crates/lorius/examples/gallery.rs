@@ -44,6 +44,10 @@ impl Colors {
 }
 
 fn button(name: &str, colors: Colors, press: impl Fn(&mut EventCx) + 'static) -> Element {
+    boxed(name, colors).on_press(press)
+}
+
+fn boxed(name: &str, colors: Colors) -> Box<Flex> {
     row([text(name)])
         .padding_xy(10.0, 4.0)
         .align(Align::Center)
@@ -52,11 +56,11 @@ fn button(name: &str, colors: Colors, press: impl Fn(&mut EventCx) + 'static) ->
         .background(colors.raised)
         .border(1.0, colors.line)
         .when(Condition::HOVERED, |v| v.border(1.0, colors.dim))
+        .when(Condition::OPEN, |v| v.background(colors.line))
         .when(Condition::PRESSED, |v| v.background(colors.line))
         .when(Condition::FOCUS_VISIBLE, |v| {
             v.outline(2.0, 1.0, colors.accent)
         })
-        .on_press(press)
 }
 
 fn field(value: String, placeholder: &str, colors: Colors) -> Box<TextInput> {
@@ -86,11 +90,8 @@ struct GalleryState {
     name: State<String>,
     greeting: State<String>,
     picked: State<usize>,
-    menu: State<bool>,
-    context_menu: State<Option<Point>>,
     dialog: State<bool>,
     level: State<f32>,
-    menu_anchor: NodeHandle,
     list: NodeHandle,
 }
 
@@ -102,11 +103,8 @@ impl Component for Gallery {
             name: state(String::new()),
             greeting: state("Nobody yet".into()),
             picked: state(0),
-            menu: state(false),
-            context_menu: state(None),
             dialog: state(false),
             level: state(0.4),
-            menu_anchor: cx.node_handle(),
             list: cx.node_handle(),
         }
     }
@@ -126,7 +124,8 @@ impl Component for Gallery {
                 button("To the end", colors, move |_| {
                     list_handle.scroll_to(ScrollTarget::End);
                 }),
-                self.menu(s, colors, cx),
+                boxed("Menu", colors)
+                    .drop_down(move |_| menu_items(&["New", "Open…", "Save"], colors)),
             ])
             .gap(8.0)
             .padding_xy(12.0, 0.0),
@@ -177,7 +176,6 @@ impl Gallery {
     fn details(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
         let (typed, submitted, greeting) = (s.name.clone(), s.name.clone(), s.greeting.clone());
         let asking = s.dialog.clone();
-        let opening = s.context_menu.clone();
         let content = column([
             heading("Text", colors),
             text(
@@ -210,8 +208,7 @@ impl Gallery {
                 .padding(12.0)
                 .radius(6.0)
                 .border(1.0, colors.line)
-                .on_secondary_click(move |click, _| opening.set(Some(click.position)))
-                .attach(self.context_menu(s, colors, cx)),
+                .context_menu(move |_| menu_items(&["Copy", "Delete"], colors)),
         ])
         .gap(8.0);
         scroll(Direction::Column, content)
@@ -247,29 +244,6 @@ impl Gallery {
         .value(&format!("{:.0}%", level * 100.0))
         .height(20.0)
         .on_drag(move |drag, _| sliding.set((drag.position.x / drag.size.width).clamp(0.0, 1.0)))
-    }
-
-    fn menu(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
-        let (opening, closing) = (s.menu.clone(), s.menu.clone());
-        let mut opener = button("Menu", colors, move |_| opening.set(true)).track(&s.menu_anchor);
-        if cx.read(&s.menu) {
-            let done = s.menu.clone();
-            let items = menu_items(&["New", "Open…", "Save"], colors, move || done.set(false));
-            opener = opener.attach(
-                popover(&s.menu_anchor, Placement::Below, items)
-                    .on_dismiss(move |_| closing.set(false)),
-            );
-        }
-        opener
-    }
-
-    fn context_menu(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
-        let Some(at) = cx.read(&s.context_menu) else {
-            return empty();
-        };
-        let (closing, done) = (s.context_menu.clone(), s.context_menu.clone());
-        let items = menu_items(&["Copy", "Delete"], colors, move || done.set(None));
-        popover_at(at, items).on_dismiss(move |_| closing.set(None))
     }
 
     fn dialog(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
@@ -311,16 +285,15 @@ impl Gallery {
     }
 }
 
-fn menu_items(names: &[&str], colors: Colors, done: impl Fn() + Clone + 'static) -> Element {
+fn menu_items(names: &[&str], colors: Colors) -> Element {
     let item = |name: &&str| {
-        let done = done.clone();
         row([text(*name)])
             .role("menu-item")
             .padding_xy(10.0, 4.0)
             .radius(4.0)
-            .when(Condition::HOVERED, |v| v.background(colors.line))
             .when(Condition::FOCUSED, |v| v.background(colors.line))
-            .on_press(move |_| done())
+            .on_press(|cx| cx.close_popover())
+            .focusable(Focusable::TabAndHover)
     };
     column([])
         .children(names.iter().map(item))

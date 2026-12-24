@@ -69,5 +69,9 @@ name = "elements"
 required-features = ["automation"]
 
 [[test]]
+name = "flyouts"
+required-features = ["automation"]
+
+[[test]]
 name = "surfaces"
 required-features = ["automation"]

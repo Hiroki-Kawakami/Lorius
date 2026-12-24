@@ -6,8 +6,8 @@
 //! The parts of lorius-kit, and what a theme changes of them.
 
 use lorius::kit::{
-    Theme, badge, button, checkbox, choice, divider, icons, meter, radio_group, segmented, slider,
-    switch, text_field,
+    Theme, TooltipExt, badge, button, checkbox, choice, divider, float, icons, menu, meter,
+    radio_group, segmented, select, slider, switch, text_field,
 };
 use lorius::*;
 
@@ -37,6 +37,43 @@ struct KitState {
     delay: State<String>,
     level: State<f32>,
     steps: State<f32>,
+}
+
+impl KitState {
+    fn menus(&self) -> Menus {
+        Menus {
+            pinned: self.pinned.clone(),
+            pressed: self.pressed.clone(),
+        }
+    }
+}
+
+struct Menus {
+    pinned: State<bool>,
+    pressed: State<String>,
+}
+
+impl Menus {
+    fn items(&self, cx: &mut ViewCx) -> Vec<MenuItem> {
+        let choose = |name: &'static str| {
+            let pressed = self.pressed.clone();
+            item(name).on_choose(move |_| pressed.set(format!("{name} was chosen")))
+        };
+        let pinned = self.pinned.clone();
+        vec![
+            choose("Rename").shortcut("enter"),
+            item("Pin")
+                .checked(cx.read(&self.pinned))
+                .on_choose(move |_| pinned.update(|on| *on = !*on)),
+            item("Sort by").submenu([choose("Name"), choose("Date"), choose("Size")]),
+            choose("Restore").disabled(true),
+            separator(),
+            choose("Export…")
+                .shortcut("mod-shift-e")
+                .icon(icons::DOWNLOAD),
+            choose("Delete").icon(icons::TRASH).danger(),
+        ]
+    }
 }
 
 impl Component for Kit {
@@ -88,6 +125,7 @@ fn make_roomy(theme: &mut Theme) {
     theme.control = style().height(32.0).radius(7.0).padding_xy(13.0, 0.0);
     theme.button = style().padding_xy(15.0, 0.0);
     theme.segmented.item = style().padding_xy(13.0, 0.0).radius(5.0);
+    theme.menu.item = style().height(28.0).padding_xy(9.0, 0.0).radius(5.0);
 }
 
 fn part<const N: usize>(label: &str, theme: &Theme, children: [Element; N]) -> Element {
@@ -162,12 +200,17 @@ impl Kit {
                     button("")
                         .icon(icons::PLUS)
                         .label("Add")
-                        .on_press(press("Add")),
+                        .on_press(press("Add"))
+                        .tooltip("Add another"),
                     button("")
                         .icon(icons::DOTS)
                         .label("Options")
                         .quiet()
-                        .on_press(press("Options")),
+                        .drop_down({
+                            let of = s.menus();
+                            move |cx| menu(of.items(cx))
+                        })
+                        .tooltip("More that can be done"),
                     button("")
                         .icon(icons::TRASH)
                         .label("Remove")
@@ -228,6 +271,8 @@ impl Kit {
                 ],
             ),
             divider(),
+            self.menus(s, theme),
+            divider(),
             self.toggles(s, theme, cx),
             self.spans(s, theme, cx),
             divider(),
@@ -253,6 +298,37 @@ impl Kit {
             self.choices(s, theme),
         ])
         .gap(theme.gap * 2.0)
+    }
+
+    fn menus(&self, s: &KitState, theme: &Theme) -> Element {
+        let ground = |name: &str| {
+            row([text(name)])
+                .role("ground")
+                .padding_xy(12.0, 8.0)
+                .radius(4.0)
+                .border(1.0, theme.colors.line)
+        };
+        let of = s.menus();
+        let level = s.level.clone();
+        part(
+            "Click right",
+            theme,
+            [
+                ground("A menu").context_menu(move |cx| menu(of.items(cx))),
+                ground("Anything").context_menu(move |cx| {
+                    let (shown, sliding) = (cx.read(&level), level.clone());
+                    let gap = kit::theme(cx).gap;
+                    let content = column([
+                        text(format!("Level {shown:.0}")),
+                        slider(shown, 0.0..=100.0)
+                            .on_change(move |value, _| sliding.set(value))
+                            .width(160.0),
+                        button("Done").on_press(|cx| cx.close_popover()),
+                    ]);
+                    float(content.gap(gap))
+                }),
+            ],
+        )
     }
 
     fn toggles(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
@@ -305,7 +381,22 @@ impl Kit {
             ]
         };
         let (from_group, from_segments) = (s.span.clone(), s.span.clone());
+        let from_select = s.span.clone();
         column([
+            part(
+                "Select",
+                theme,
+                [
+                    select(span, choices())
+                        .label("Span")
+                        .on_change(move |to, _| from_select.set(to))
+                        .width(112.0),
+                    select(0, (1..=40).map(|n| choice(n, format!("Channel {n}"))))
+                        .placeholder("None")
+                        .label("Channel"),
+                    select(span, choices()).label("Fixed").disabled(true),
+                ],
+            ),
             part(
                 "Radio",
                 theme,

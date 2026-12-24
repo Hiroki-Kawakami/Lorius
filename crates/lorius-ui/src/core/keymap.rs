@@ -55,6 +55,12 @@ actions![
     ToMinimum,
     /// Moves the slider with the focus to its end.
     ToMaximum,
+    /// Opens the context menu of what has the focus or is around it.
+    OpenMenu,
+    /// Opens what goes with the item of a menu with the focus.
+    OpenSubmenu,
+    /// Closes the submenu with the focus.
+    CloseSubmenu,
     /// Takes the popover or dialog with the focus away.
     Dismiss,
     /// Accepts what a field, popover or dialog holds.
@@ -123,6 +129,7 @@ impl Keystroke {
             "end" => Key::End,
             "pageup" => Key::PageUp,
             "pagedown" => Key::PageDown,
+            "menu" => Key::Menu,
             _ => {
                 let number = key.strip_prefix('f').and_then(|n| n.parse().ok());
                 let mut chars = key.chars();
@@ -332,11 +339,19 @@ impl Keymap {
         } else {
             keymap().bind("mod-q", Quit, "")
         };
-        quit.bind("tab", FocusNext, "")
+        let menu = if cfg!(target_os = "macos") {
+            quit.bind("ctrl-enter", OpenMenu, "")
+        } else {
+            quit.bind("menu", OpenMenu, "")
+                .bind("shift-f10", OpenMenu, "")
+        };
+        menu.bind("tab", FocusNext, "")
             .bind("shift-tab", FocusPrevious, "")
             .bind("escape", Blur, "")
             .bind("down", FocusNext, "Popover && !TextInput")
             .bind("up", FocusPrevious, "Popover && !TextInput")
+            .bind("right", OpenSubmenu, "Popover && !TextInput")
+            .bind("left", CloseSubmenu, "Popover && !TextInput")
             .bind("left", FocusLeft, "Collection && !TextInput")
             .bind("right", FocusRight, "Collection && !TextInput")
             .bind("up", FocusUp, "Collection && !TextInput")
@@ -345,6 +360,10 @@ impl Keymap {
             .bind("enter", Confirm, "Popover")
             .bind("space", Activate, "Button && !TextInput")
             .bind("enter", Activate, "Button && !TextInput")
+            .bind("space", Activate, "DropDown")
+            .bind("enter", Activate, "DropDown")
+            .bind("down", Activate, "DropDown")
+            .bind("up", Activate, "DropDown")
             .bind("space", Activate, "Toggle")
             .bind("space", Activate, "Choice")
             .bind("right", ChooseNext, "Choice")

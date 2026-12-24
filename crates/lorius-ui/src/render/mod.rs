@@ -289,8 +289,8 @@ fn draw_content(
     }
 }
 
-/// The text of a field or its placeholder, and with the focus its selection, the line under
-/// composed text, and the caret.
+/// The text of a field or its placeholder, and with the focus or its menu open its selection,
+/// the line under composed text, and the caret.
 fn draw_field(
     tree: &Tree,
     node: &Node,
@@ -324,7 +324,7 @@ fn draw_field(
         )
     };
     let selection = edit.selection();
-    let selects = focused && !selection.is_empty();
+    let selects = (focused || node.condition.contains(Condition::OPEN)) && !selection.is_empty();
     if selects {
         let color = visual.selection.unwrap_or(SELECTION);
         fill(painter, around(selection.start, selection.end), color);

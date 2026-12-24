@@ -21,6 +21,7 @@ use crate::core::element::{
     BuiltKind, CloseHandler, Common, DrawFn, Element, Interaction, Kind, Spec,
 };
 use crate::core::events::CloseRequest;
+use crate::core::flyout::Shown;
 use crate::core::focus::{Focusable, NodeHandle, Requests, detach};
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::layout::Measured;
@@ -69,6 +70,9 @@ pub(crate) struct Node {
     pub(crate) children: Vec<usize>,
     /// Popovers placed with the node.
     pub(crate) attached: Vec<usize>,
+    pub(crate) shown: Option<Shown>,
+    /// Whose view the node is of; `None` for a component's own node.
+    pub(crate) owner: Option<ComponentId>,
     pub(crate) layout: Layout,
     pub(crate) look: Look,
     pub(crate) text_style: TextStyle,
@@ -98,6 +102,8 @@ impl Node {
             parent: None,
             children: Vec::new(),
             attached: Vec::new(),
+            shown: None,
+            owner: None,
             layout: Layout::default(),
             look: Look::default(),
             text_style,
@@ -160,6 +166,7 @@ impl Node {
     fn takes_presses(&self) -> bool {
         (self.on.on_click.is_some()
             || self.on.on_drag.is_some()
+            || self.on.opens.is_some()
             || matches!(self.kind, NodeKind::TextInput(_)))
             && !self.is_disabled()
     }
@@ -280,6 +287,12 @@ pub(crate) struct Tree {
     pub(crate) popover_opened: Option<usize>,
     /// The anchor of a popover that went away, to give the focus back to.
     pub(crate) focus_return: Option<NodeHandle>,
+    /// Where the focus was as a context menu opened, to give it back.
+    pub(crate) menu_return: Option<usize>,
+    /// The node something is being made for to open.
+    pub(crate) opening: Option<usize>,
+    /// What was typed to find an item of a menu, and when the last of it was.
+    pub(crate) typed: (String, Duration),
     /// A collection and the index of its item to focus once layout has built it.
     pub(crate) focus_item: Option<(usize, usize)>,
     /// A node the scrollers around it move to show, such as one the focus moved to.
@@ -316,6 +329,9 @@ impl Tree {
             keyboard_last: false,
             popover_opened: None,
             focus_return: None,
+            menu_return: None,
+            opening: None,
+            typed: Default::default(),
             focus_item: None,
             reveal: None,
             caret_since: Duration::ZERO,
@@ -457,6 +473,7 @@ impl Tree {
             self.focus = None;
             self.mark_focus_path();
         }
+        self.menu_return.take_if(|back| *back == index);
         for handle in &node.tracked {
             detach(handle, index);
         }
@@ -479,7 +496,8 @@ impl Tree {
             }
             _ => {}
         }
-        for child in node.children.into_iter().chain(node.attached) {
+        let shown = node.shown.map(|shown| shown.popover);
+        for child in node.children.into_iter().chain(node.attached).chain(shown) {
             self.remove(child);
         }
     }
@@ -622,6 +640,8 @@ impl Tree {
         if !is_collection {
             self.reconcile_children(index, child_elements, text_style, owner);
         }
+        self.node_mut(index).owner = Some(owner);
+        self.refresh_flyout(index);
         index
     }
 
@@ -908,8 +928,21 @@ impl Tree {
 
     /// The innermost node at `point` that takes clicks or changes with the pointer.
     pub(crate) fn hit(&self, point: Point) -> Option<usize> {
-        let path = self.path_at(point);
-        path.into_iter().rfind(|&i| self.node(i).takes_pointer())
+        self.hit_on(&self.path_at(point))
+    }
+
+    /// [`hit`](Self::hit) where the nodes at the point are `path`.
+    pub(crate) fn hit_on(&self, path: &[usize]) -> Option<usize> {
+        let taker = path.iter().rfind(|&&i| self.node(i).takes_pointer());
+        taker.copied()
+    }
+
+    /// The text node `index` is, if it is one.
+    pub(crate) fn text_of(&self, index: usize) -> Option<&str> {
+        match &self.node(index).kind {
+            NodeKind::Text(text) => Some(&text.text),
+            _ => None,
+        }
     }
 
     /// What a finger at `point` presses. Small elements are reached from a little outside, the
@@ -1010,7 +1043,7 @@ impl Tree {
     pub(crate) fn secondary_at(&self, point: Point) -> Option<usize> {
         self.path_at(point).into_iter().rfind(|&i| {
             let node = self.node(i);
-            node.on.on_secondary_click.is_some() && !node.is_disabled()
+            node.on.takes_secondary() && !node.is_disabled()
         })
     }
 

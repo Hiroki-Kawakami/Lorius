@@ -17,6 +17,7 @@ use crate::core::arrange::Arrange;
 use crate::core::collection::CollectionSpec;
 use crate::core::component::{AnyComponent, EventCx, ViewCx};
 use crate::core::events::{Click, CloseRequest, Drag};
+use crate::core::flyout::{Make, Opens};
 use crate::core::focus::{Focusable, NodeHandle};
 use crate::core::geometry::{Insets, SafeArea, Sides};
 use crate::core::keymap::Action;
@@ -161,6 +162,10 @@ pub struct Interaction {
     pub(crate) condition: Condition,
     pub(crate) on_click: Option<ClickHandler>,
     pub(crate) on_secondary_click: Option<ClickHandler>,
+    /// In place of `on_secondary_click`.
+    pub(crate) context_menu: Option<Make>,
+    pub(crate) opens: Option<(Opens, Make)>,
+    pub(crate) hint: Option<Make>,
     pub(crate) on_drag: Option<DragHandler>,
     pub(crate) drag_along: Option<Direction>,
     pub(crate) on_focus: Option<EventHandler>,
@@ -179,6 +184,10 @@ impl Interaction {
     /// view asked for.
     pub fn condition(&self) -> Condition {
         self.condition
+    }
+
+    pub(crate) fn takes_secondary(&self) -> bool {
+        self.on_secondary_click.is_some() || self.context_menu.is_some()
     }
 }
 
@@ -333,8 +342,12 @@ interact_methods! {
     /// keyboard should press too, see [`on_press`](crate::PressExt::on_press).
     fn on_click(handler: impl Fn(&Click, &mut EventCx) + 'static) => |on| on.on_click = Some(Rc::new(handler));
     /// Runs when the secondary button goes down on the element or inside it, where nothing
-    /// closer handles it, as for a context menu.
-    fn on_secondary_click(handler: impl Fn(&Click, &mut EventCx) + 'static) => |on| on.on_secondary_click = Some(Rc::new(handler));
+    /// closer handles it. To show something there, see
+    /// [`context_menu`](crate::OpenExt::context_menu), which this replaces.
+    fn on_secondary_click(handler: impl Fn(&Click, &mut EventCx) + 'static) => |on| {
+        on.context_menu = None;
+        on.on_secondary_click = Some(Rc::new(handler));
+    };
     /// Follows the pointer from the primary button going down on the element until it goes up,
     /// in place of clicks.
     fn on_drag(handler: impl Fn(&Drag, &mut EventCx) + 'static) => |on| on.on_drag = Some(Rc::new(handler));

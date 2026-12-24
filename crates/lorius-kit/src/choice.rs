@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use lorius_ui::{Choose, EventCx, Icon};
 
-/// One of the choices of a [`radio_group`](crate::radio_group) or a
-/// [`segmented`](crate::segmented).
+/// One of the choices of a [`radio_group`](crate::radio_group), a
+/// [`segmented`](crate::segmented) or a [`select`](crate::select).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice<T> {
     pub(crate) value: T,

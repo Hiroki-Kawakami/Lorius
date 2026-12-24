@@ -9,6 +9,7 @@ pub(crate) mod collection;
 pub(crate) mod component;
 pub(crate) mod element;
 pub(crate) mod events;
+pub(crate) mod flyout;
 pub(crate) mod focus;
 pub(crate) mod geometry;
 mod gesture;

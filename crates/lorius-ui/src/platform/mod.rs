@@ -206,6 +206,8 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// The key for context menus, on keyboards that have one.
+    Menu,
     /// F1 to F12.
     F(u8),
 }

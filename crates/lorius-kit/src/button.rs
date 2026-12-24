@@ -6,7 +6,7 @@
 use lorius_gfx::{Color, Point};
 use lorius_ui::{
     Align, Appearance, Built, Common, Condition, Element, Icon, Interact, Interaction, Justify,
-    Look, Paint, PaintExt, Style, TextStyle, ViewCx, Widget, icon, row, style, text,
+    Look, Paint, PaintExt, Style, TextStyle, ViewCx, Visual, Widget, icon, row, style, text,
 };
 
 use crate::theme::{BLACK, Theme, WHITE, control, face, fainter, rim, theme};
@@ -134,9 +134,14 @@ impl Widget for Button {
     }
 }
 
-fn plain(theme: &Theme) -> Style {
+pub(crate) fn plain(theme: &Theme) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     let hovered = |color| fainter(color, 1.2);
+    let pressed = |v: Visual| {
+        v.background(face(gloss.face_pressed, NO_SHEEN))
+            .border(gloss.rim, rim(gloss.line, gloss.line))
+            .inner_shadow(Point::default(), 3.0, gloss.glow.alpha(0.0))
+    };
     style()
         .foreground(colors.ink)
         .background(face(gloss.face, gloss.sheen))
@@ -146,11 +151,8 @@ fn plain(theme: &Theme) -> Style {
             v.background(face(gloss.face_hovered, gloss.sheen))
                 .border(gloss.rim, rim(hovered(gloss.glint), hovered(gloss.line)))
         })
-        .when(Condition::PRESSED, |v| {
-            v.background(face(gloss.face_pressed, NO_SHEEN))
-                .border(gloss.rim, rim(gloss.line, gloss.line))
-                .inner_shadow(Point::default(), 3.0, gloss.glow.alpha(0.0))
-        })
+        .when(Condition::OPEN, pressed)
+        .when(Condition::PRESSED, pressed)
         .when(Condition::FOCUS_VISIBLE, |v| {
             v.border(gloss.focus_rim, rim(colors.accent, colors.accent))
         })
@@ -215,6 +217,9 @@ fn quiet(theme: &Theme) -> Style {
         .background(face(Color::TRANSPARENT, NO_SHEEN))
         .when(Condition::HOVERED, |v| {
             v.background(face(gloss.face_hovered, NO_SHEEN))
+        })
+        .when(Condition::OPEN, |v| {
+            v.background(face(gloss.face_pressed, NO_SHEEN))
         })
         .when(Condition::PRESSED, |v| {
             v.background(face(gloss.face_pressed, NO_SHEEN))

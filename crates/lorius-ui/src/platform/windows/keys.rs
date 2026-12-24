@@ -58,6 +58,7 @@ fn named(key: VIRTUAL_KEY) -> Option<Key> {
         VK_END => Key::End,
         VK_PRIOR => Key::PageUp,
         VK_NEXT => Key::PageDown,
+        VK_APPS => Key::Menu,
         VIRTUAL_KEY(code @ 0x70..=0x7b) => Key::F((code - 0x6f) as u8),
         _ => return None,
     })

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use lorius_gfx::Point;
 
+use crate::core::flyout::How;
 use crate::core::gesture::Recognizer;
 use crate::core::style::{Condition, Direction};
 use crate::core::window::Window;
@@ -231,7 +232,7 @@ impl Window {
             (Gesture::GlideEnd, _) => self.glide = None,
             (Gesture::Hold, Some(Doing::Undecided)) => self.held(platform),
             (Gesture::SecondaryTap, Some(Doing::Undecided | Doing::Held)) => {
-                return self.secondary_tap();
+                return self.secondary_tap(platform);
             }
             _ => {}
         }
@@ -331,10 +332,13 @@ impl Window {
             self.tree.field_press(field, at, 2, false);
             self.sync_text(platform);
             platform.show_keyboard(self.key_surface());
+            if self.tree.node(field).on.context_menu.is_some() {
+                self.show_flyout(field, How::Menu(at), true, platform);
+            }
         }
     }
 
-    fn secondary_tap(&mut self) -> bool {
+    fn secondary_tap(&mut self, platform: &dyn Platform) -> bool {
         let Some(finger) = &mut self.finger else {
             return true;
         };
@@ -348,8 +352,7 @@ impl Window {
         };
         finger.doing = Doing::Done;
         self.unpress();
-        let handler = self.tree.node(node).on.on_secondary_click.clone();
-        handler.is_none_or(|handler| self.click(&*handler, &by))
+        self.secondary(node, &by, platform)
     }
 
     /// `speed` is `None` where the platform tells of each move.

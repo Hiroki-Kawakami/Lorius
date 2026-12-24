@@ -85,7 +85,7 @@ impl Tree {
         }
         let on = &node.on;
         let responds = on.on_click.is_some()
-            || on.on_secondary_click.is_some()
+            || on.takes_secondary()
             || on.on_drag.is_some()
             || on.focusable != Focusable::None;
         let role = match (&node.role, &node.kind) {
@@ -144,6 +144,7 @@ fn states(node: &Node) -> Vec<&'static str> {
         (focusable, "focusable"),
         (is(Condition::FOCUSED), "focused"),
         (is(Condition::SELECTED), "selected"),
+        (is(Condition::OPEN), "open"),
         (is(Condition::DISABLED), "disabled"),
     ]
     .into_iter()
@@ -186,7 +187,7 @@ impl fmt::Display for Item {
     }
 }
 
-const STATES: [&str; 4] = ["focusable", "focused", "selected", "disabled"];
+const STATES: [&str; 5] = ["focusable", "focused", "selected", "open", "disabled"];
 
 /// `role 'name' state…`, each of them optional, inside others with ` > `:
 /// `dialog 'Rename' > button 'OK'`.

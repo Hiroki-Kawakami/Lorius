@@ -6,11 +6,12 @@
 //! What the parts do when used, and how a theme reaches them.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use lorius_gfx::Rect;
 use lorius_kit::{
-    Theme, badge, button, checkbox, choice, divider, icons, load_fonts, meter, radio_group,
-    segmented, slider, switch, text_field,
+    Theme, TooltipExt, badge, button, checkbox, choice, divider, float, icons, load_fonts, menu,
+    meter, radio_group, segmented, select, slider, switch, text_field,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -331,6 +332,167 @@ fn a_theme_changes_the_icons_of_parts() {
     };
     let check = picture("check.png", icons::CHECK);
     assert!(check != picture("star.png", icons::STAR));
+}
+
+#[derive(Clone)]
+struct Opening {
+    theme: Theme,
+    said: State<String>,
+    channel: State<u32>,
+    text: State<String>,
+}
+
+impl Component for Opening {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.theme.clone());
+        let (said, chosen) = (self.said.clone(), self.channel.clone());
+        let (typed, replaced) = (self.text.clone(), self.text.clone());
+        let items = move |_: &mut ViewCx| {
+            let say = |text: &'static str| {
+                let said = said.clone();
+                item(text).on_choose(move |_| said.set(text.into()))
+            };
+            menu([
+                say("Rename").shortcut("mod-r"),
+                say("Pinned").checked(true),
+                separator(),
+                say("Gone").disabled(true),
+                item("More").submenu([say("Inner").danger()]),
+            ])
+        };
+        column([
+            button("Menu").drop_down(items).tooltip("What to do"),
+            select(
+                cx.read(&self.channel),
+                (1..=40).map(|n| choice(n, format!("Channel {n}")).disabled(n == 2)),
+            )
+            .placeholder("None")
+            .on_change(move |to, _| chosen.set(to))
+            .width(200.0),
+            text_field(cx.read(&self.text))
+                .on_change(move |text, _| typed.set(text.into()))
+                .label("plain"),
+            text_field("").label("own").context_menu(move |_| {
+                let clear = replaced.clone();
+                menu([item("Clear").on_choose(move |_| clear.set(String::new()))])
+            }),
+            row([text("Ground")]).role("ground").context_menu(|_| {
+                float(column([
+                    text("Anything"),
+                    button("Done").on_press(|cx| cx.close_popover()),
+                ]))
+            }),
+        ])
+        .align(Align::Start)
+        .gap(10.0)
+        .padding(20.0)
+    }
+}
+
+fn opening(theme: Theme) -> (Opening, TestApp) {
+    let of = Opening {
+        theme,
+        said: state(String::new()),
+        channel: state(0),
+        text: state("some words".into()),
+    };
+    let app = open(of.clone(), 400.0, 300.0);
+    (of, app)
+}
+
+#[test]
+fn a_menu_tells_what_was_chosen() {
+    let (of, mut app) = opening(Theme::light());
+    app.find("button 'Menu'").click();
+    assert_eq!(app.count("menu > menu-item"), 4);
+    assert_eq!(app.find("menu-item 'Pinned'").value().unwrap(), "checked");
+    assert!(app.find("menu-item 'Gone'").is("disabled"));
+    app.find("menu-item 'Rename'").click();
+    assert_eq!(of.said.get(), "Rename");
+    assert_eq!(app.count("menu"), 0);
+
+    app.key("space");
+    app.key("m");
+    app.key("right");
+    app.key("enter");
+    assert_eq!(of.said.get(), "Inner");
+    assert_eq!(app.count("menu"), 0);
+}
+
+#[test]
+fn a_select_shows_and_changes_what_is_chosen() {
+    let (of, mut app) = opening(Theme::light());
+    assert_eq!(app.count("'None'"), 1);
+    app.find("select").click();
+    assert_eq!(app.count("option"), 40);
+    let (whole, open) = (app.find("select").frame(), app.find("popover").frame());
+    assert_eq!((open.x, open.width), (whole.x, 200.0));
+    app.find("option 'Channel 30'").click();
+    assert_eq!(of.channel.get(), 30);
+    assert_eq!(app.find("select").value().unwrap(), "Channel 30");
+
+    app.find("select").click();
+    assert!(app.find("option 'Channel 30'").is("focused"));
+    let (list, chosen) = (
+        app.find("popover").frame(),
+        app.find("option selected").frame(),
+    );
+    assert!(chosen.y >= list.y && chosen.y + chosen.height <= list.y + list.height);
+    for key in ["c", "h", "a", "n", "n", "e", "l", "space", "1"] {
+        app.key(key);
+    }
+    assert!(app.find("option 'Channel 1'").is("focused"));
+    app.key("down");
+    app.key("enter");
+    assert_eq!(of.channel.get(), 3);
+    assert!(app.find("select").is("focused"));
+}
+
+#[test]
+fn a_text_field_has_a_menu_of_its_own_or_another() {
+    let (of, mut app) = opening(Theme::light());
+    app.find("text-input 'plain'").secondary_click();
+    assert!(app.find("menu-item 'Cut'").is("disabled"));
+    app.find("menu-item 'Select All'").click();
+    app.find("text-input 'plain'").secondary_click();
+    app.find("menu-item 'Cut'").click();
+    assert_eq!(of.text.get(), "");
+    app.find("text-input 'plain'").secondary_click();
+    app.find("menu-item 'Paste'").click();
+    assert_eq!(of.text.get(), "some words");
+    app.find("text-input 'own'").secondary_click();
+    app.find("menu-item 'Clear'").click();
+    assert_eq!(of.text.get(), "");
+}
+
+fn choose_last(items: Vec<MenuItem>) -> Flyout {
+    Flyout::outside(move |_, cx| items[items.len() - 1].choose(cx))
+}
+
+#[test]
+fn a_theme_decides_how_the_menus_of_parts_show() {
+    let mut theme = Theme::light();
+    theme.menus = Menus::new(choose_last);
+    let (_, mut app) = opening(theme);
+    app.find("text-input 'plain'").secondary_click();
+    assert_eq!(app.count("popover"), 0);
+    app.key("mod-c");
+    assert_eq!(app.clipboard().unwrap(), "some words");
+}
+
+#[test]
+fn a_float_holds_anything_and_a_tooltip_words() {
+    let (_, mut app) = opening(Theme::dark());
+    app.find("ground").secondary_click();
+    app.find("popover > button 'Done'").click();
+    assert_eq!(app.count("popover"), 0);
+    app.find("button 'Menu'").hover();
+    app.advance(Duration::from_secs(1));
+    assert_eq!(app.find("tooltip").name(), "What to do");
 }
 
 struct Divided;

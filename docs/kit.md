@@ -1,6 +1,6 @@
 # lorius-kit
 
-Buttons, text fields, sliders, checkboxes and more with a look, on top of [lorius-ui](ui.md). It comes with `lorius` as `lorius::kit`, unless the default features are off.
+Buttons, text fields, menus, checkboxes and more with a look, on top of [lorius-ui](ui.md). It comes with `lorius` as `lorius::kit`, unless the default features are off.
 
 ```rust
 use lorius::kit::{button, slider, text_field, theme};
@@ -44,12 +44,16 @@ What can be set on any element works on all of them too, with the same methods: 
 | | |
 |---|---|
 | `button` | `primary` for what is most likely wanted, `danger` for what cannot be undone, `quiet` for one without a box. `icon` shows one before the label; without a label, `button("")` is a square, and `label` has to name it. `on_press` runs on a click, a tap, Space and Enter. `selected` shows that what a plain or quiet one stands for is on |
-| `text_field` | `leading` and `trailing` put an icon or a unit inside, `invalid` marks it. The rest is as on `text_input` |
+| `text_field` | `leading` and `trailing` put an icon or a unit inside, `invalid` marks it. It has a menu to cut, copy and paste, unless `context_menu` sets another. The rest is as on `text_input` |
 | `slider` | a value in a range, any or by `step`. Arrow keys, Home and End move it |
 | `checkbox` | on or off, with text beside it that can be pressed too. While it is checked, `mixed` shows that only some of what it stands for is |
 | `switch` | on or off at once. Its thumb can be slid as well as pressed. `label` has to name it |
 | `radio_group` | one of several, below each other |
 | `segmented` | one of several, side by side in one box |
+| `select` | one of several, which show when it is pressed. `placeholder` shows while none is chosen |
+| `menu` | what can be done, in a `context_menu` or a `drop_down` |
+| `float` | the same surface around anything else |
+| `tooltip` | set on a part or any element: words that show when a mouse rests on it |
 | `badge` | a word that marks what it is beside: plain, `ok`, `warn` or `danger` |
 | `meter` | a bar filled from 0 to 1 |
 | `divider` | a line between regions, across the row or column it is in. `basis` makes it thicker |
@@ -58,7 +62,7 @@ A text field, a slider and a meter need a width, or `grow`, where nothing stretc
 
 A part never changes its value by itself: it tells the new one to `on_change`, and shows what the view gives it next.
 
-`radio_group` and `segmented` take the same choices, each with a value of the app's own:
+`radio_group`, `segmented` and `select` take the same choices, each with a value of the app's own:
 
 ```rust
 segmented(cx.read(&s.span), [
@@ -69,13 +73,31 @@ segmented(cx.read(&s.span), [
 .on_change(move |to, _| span.set(to))
 ```
 
-With `Option`s as the values, `None` chooses nothing. `choice(…).icon(…)` shows an icon, and without text, `label` names the choice. Tab goes to all of them at once, and the arrow keys choose.
+With `Option`s as the values, `None` chooses nothing. `choice(…).icon(…)` shows an icon, and without text, `label` names the choice. Tab goes to all of them at once, and the arrow keys choose. In a `select` they open the list, and Enter chooses there.
 
 A checkbox for several things is checked while any of them is, and mixed while not all are. Pressing it while mixed asks for all:
 
 ```rust
 checkbox("All", any).mixed(!all).on_change(move |on, _| set_every(on))
 ```
+
+## Menus
+
+What opens and closes them is in [ui.md](ui.md#menus-drop-downs-and-hints), and so is what an `item` can be:
+
+```rust
+row([...]).context_menu(move |_| menu([
+    item("Rename").on_choose(move |_| rename()),
+    separator(),
+    item("Delete").icon(icons::TRASH).danger().on_choose(move |_| delete()),
+]))
+button("Options").drop_down(move |cx| float(options(cx)))
+button("").icon(icons::PLUS).label("Add").tooltip("Add another").on_press(…)
+```
+
+Where any item can be checked, all leave room for the mark. An icon stands right before the text and moves only that, so items between two separators look best with icons on all of them or on none.
+
+`theme.menus` decides what shows the menus that parts have by themselves, such as that of a text field. It is `menu` unless set. `Menus::new` takes a function from the items to a `Flyout`, for menus drawn by something else.
 
 ## Themes
 
@@ -100,9 +122,9 @@ cx.provide(theme);
 | `colors` | by role. `set_accent` sets both accents from a hue of OKLCH in degrees, so that white text on them can be read at any |
 | `gloss` | the faces, lines and light that parts share |
 | `text`, `mono`, `gap` | for the app's own elements as much as for the parts. `set_text_size` sets sizes and line heights |
-| `icons` | what parts show by themselves: `check` and `mixed` in checkboxes |
-| `control` | a `Style` for buttons, fields and the box of `segmented`, which leaves its padding out. Sliders take its height |
-| `button`, `field` | over `control` |
+| `icons` | what parts show by themselves: `check` in checkboxes and menus, `mixed` in checkboxes, `open` in selects, `submenu` in menus |
+| `control` | a `Style` for buttons, fields, selects and the box of `segmented`, which leaves its padding out. Sliders take its height |
+| `button`, `field`, `select` | over `control` |
 | `primary`, `danger`, `quiet` | over `button`, each for its kind |
 | `selected` | over `button` and `quiet`, while selected |
 | `slider` | a `Style` each for `whole`, `track`, `filled` and `thumb` |
@@ -111,7 +133,10 @@ cx.provide(theme);
 | `switch` | for `track` and `thumb` |
 | `segmented` | for `whole`, over `control`, and for each `item`. With a larger radius for controls, the items want one too |
 | `meter` | for `track` and `filled` |
-| `badge`, `divider` | a `Style` |
+| `float` | for the surface of what is over the window |
+| `menu` | for `whole`, over `float`, whose padding it leaves out, and for each `item` and `separator`. The list of a select takes them too |
+| `badge`, `divider`, `tooltip` | a `Style` |
+| `menus` | what shows the [menus](#menus) of parts |
 
 The styles are empty at first. A part makes its look from `colors`, `gloss` and `text`, then lays over it, in this order, the styles of the theme and what is set on the part itself. The faces of `primary`, `danger` and `quiet` come after `button`, so that a background for buttons leaves those apart. A field's red line when `invalid` comes after `field`.
 
@@ -154,5 +179,6 @@ Tabler Icons are under the MIT License; what follows about licenses holds for th
 - Being hovered or pressed changes the face, not its relief. Fields and tracks are flat.
 - The focus makes the line thicker and gives it the accent. Buttons show it only when the keyboard moved the focus.
 - Regions are divided by lines, with `divider`, not by boxes with round corners.
+- Only what is over the window has a shadow, a weak one.
 
 The differences between states are all set with `when`, and gradients keep their angle and number of colors from one state to the next.

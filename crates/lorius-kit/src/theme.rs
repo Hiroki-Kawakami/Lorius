@@ -6,7 +6,7 @@
 //! What all parts take their looks from. See `docs/kit.md`.
 
 use lorius_gfx::{Color, Fill, LinearGradient};
-use lorius_ui::{Appearance, Family, Icon, Style, TextStyle, ViewCx};
+use lorius_ui::{Appearance, Family, Icon, Menus, Style, TextStyle, ViewCx};
 
 use crate::icons;
 
@@ -59,6 +59,15 @@ pub struct Theme {
     pub meter: MeterStyles,
     pub badge: Style,
     pub divider: Style,
+    /// Over `control`.
+    pub select: Style,
+    /// Of the surface of what is over the window.
+    pub float: Style,
+    /// Also of what a `select` opens.
+    pub menu: MenuStyles,
+    pub tooltip: Style,
+    /// What shows the menus that parts have by themselves, such as that of a text field.
+    pub menus: Menus,
 }
 
 /// Colors by what they are for.
@@ -66,6 +75,8 @@ pub struct Theme {
 pub struct Colors {
     /// Behind everything.
     pub surface: Color,
+    /// Of what is over the window, such as a menu.
+    pub float: Color,
     /// In fields and the tracks of sliders, over what is behind.
     pub well: Color,
     /// Between regions.
@@ -111,6 +122,13 @@ pub struct Gloss {
     pub flat: Color,
     /// The face of what slides.
     pub thumb: Color,
+    /// The face of the item of a menu with the pointer or the focus on it.
+    pub highlight: Color,
+    /// The line around what is over the window, and where light catches it.
+    pub float_line: Color,
+    pub float_glint: Color,
+    /// Under what is over the window.
+    pub shadow: Color,
 }
 
 /// Of what a slider is made of.
@@ -131,6 +149,10 @@ pub struct Icons {
     pub check: Icon,
     /// In a checkbox for things of which only some are checked.
     pub mixed: Icon,
+    /// In a select.
+    pub open: Icon,
+    /// In an item of a menu that opens another.
+    pub submenu: Icon,
 }
 
 /// Of what a checkbox is made of.
@@ -174,6 +196,16 @@ pub struct MeterStyles {
     pub filled: Style,
 }
 
+/// Of what a menu is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MenuStyles {
+    /// Over `float`, of which it does not take the padding.
+    pub whole: Style,
+    pub item: Style,
+    /// Of the box around the line, over `item`, but for its height and background.
+    pub separator: Style,
+}
+
 /// The theme of the parts here: the nearest provided, or that of the system's appearance.
 pub fn theme(cx: &mut ViewCx) -> Theme {
     cx.find::<Theme>().unwrap_or_else(|| {
@@ -193,6 +225,7 @@ impl Theme {
     pub fn dark() -> Self {
         let colors = Colors {
             surface: Color::rgb(0x1b1d1f),
+            float: Color::rgb(0x232629),
             well: BLACK.alpha(0.28),
             line: WHITE.alpha(0.07),
             ink: Color::rgb(0xe6e8ea),
@@ -217,6 +250,10 @@ impl Theme {
             glint: WHITE.alpha(0.425),
             flat: WHITE.alpha(0.4),
             thumb: WHITE,
+            highlight: WHITE.alpha(0.11),
+            float_line: WHITE.alpha(0.2875),
+            float_glint: WHITE.alpha(0.425),
+            shadow: BLACK.alpha(0.45),
         };
         Self::new(Appearance::Dark, colors, gloss)
     }
@@ -224,6 +261,7 @@ impl Theme {
     pub fn light() -> Self {
         let colors = Colors {
             surface: Color::rgb(0xeaecee),
+            float: Color::rgb(0xf7f8f9),
             well: WHITE,
             line: BLACK.alpha(0.11),
             ink: Color::rgb(0x1b1e21),
@@ -248,6 +286,10 @@ impl Theme {
             glint: BLACK.alpha(0.3125),
             flat: BLACK.alpha(0.475),
             thumb: Color::rgb(0xf6f7f8),
+            highlight: BLACK.alpha(0.08),
+            float_line: BLACK.alpha(0.11),
+            float_glint: BLACK.alpha(0.08),
+            shadow: BLACK.alpha(0.18),
         };
         Self::new(Appearance::Light, colors, gloss)
     }
@@ -268,6 +310,8 @@ impl Theme {
             icons: Icons {
                 check: icons::CHECK,
                 mixed: icons::MINUS,
+                open: icons::SELECTOR,
+                submenu: icons::CHEVRON_RIGHT,
             },
             control: Style::default(),
             button: Style::default(),
@@ -284,6 +328,11 @@ impl Theme {
             meter: MeterStyles::default(),
             badge: Style::default(),
             divider: Style::default(),
+            select: Style::default(),
+            float: Style::default(),
+            menu: MenuStyles::default(),
+            tooltip: Style::default(),
+            menus: Menus::default(),
         };
         theme.set_accent(ACCENT_HUE);
         theme.set_text_size(12.0);

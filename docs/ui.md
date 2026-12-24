@@ -80,7 +80,7 @@ The order of calls matters only where two set the same thing: the later wins.
 
 `v` starts with nothing set. The closure runs at once and only its result is kept, so a change of condition runs no view. `FOCUS_VISIBLE` is the focus moved by the keyboard, the one to show a ring for, and `FOCUS_WITHIN` holds for everything around the focus too.
 
-Where several conditions hold, all of them show. Where they set the same thing, such as the background, the strongest wins, in whatever order they were written. From the weakest: `HOVERED`, `SELECTED`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`. Joined ones, such as `SELECTED | HOVERED`, hold when all do and win over each of them alone.
+Where several conditions hold, all of them show. Where they set the same thing, such as the background, the strongest wins, in whatever order they were written. From the weakest: `HOVERED`, `SELECTED`, `OPEN`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`. `OPEN` holds while a menu or a drop-down of the element shows. Joined ones, such as `SELECTED | HOVERED`, hold when all do and win over each of them alone.
 
 With `state_source` and `inherit_state`, a part follows the condition of what it is in, and leaves the pointer to that.
 
@@ -125,7 +125,7 @@ The same handlers serve a mouse, a pen and fingers, with these differences for f
 - The focus moves and the caret is placed when the finger lifts, not when it goes down.
 - A finger that moves away in a direction something around can scroll no longer presses anything, but scrolls that. Lifted while it moves, it lets the scrolling go on and slow down, until it ends, a finger touches the window or the content reaches its end.
 - An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so, and `on_toggle` with a thumb.
-- A long press is a click of the secondary button, for `on_secondary_click`. It comes while the finger is still down, or on Windows when it lifts. In a text field a long press selects a word at once, and the selection gets a handle at each end to change it with.
+- A long press is a click of the secondary button, for `on_secondary_click` and `context_menu`. It comes while the finger is still down, or on Windows when it lifts. In a text field a long press selects a word at once and opens the field's `context_menu`, if it has one. The selection gets a handle at each end to change it with.
 - A tap on a text field shows the on-screen keyboard, where the system has one. The field scrolls out from under it, if something around it scrolls.
 
 One finger is followed at a time. [Automation](automation.md#fingers) can simulate them.
@@ -142,7 +142,7 @@ actions![Save, Rename];
 app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
 ```
 
-`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `DropDown`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
 
 Tab goes through what is `focusable`. A collection counts once, and arrows move inside it.
 
@@ -154,7 +154,40 @@ Tab goes through what is `focusable`. A collection counts once, and arrows move 
 
 They show for as long as a view places them. `on_dismiss` asks for them to go, after Escape or a press outside, and the view decides. The focus moves into them and returns when they go.
 
-They are windows of the system, so they can reach beyond the window they belong to. A popover is moved or flipped to stay on the screen.
+They are windows of the system, so they can reach beyond the window they belong to. A popover is moved or flipped to stay on the screen. While one is open, scrolling moves only what is in it, not what is behind.
+
+### Menus, drop-downs and hints
+
+What an element opens by itself needs no state in the app. The library keeps whether it shows; the closure says what:
+
+```rust
+row([...]).context_menu(move |cx| list_of_what_to_do(cx))
+```
+
+- `context_menu` opens at the pointer, on a click of the secondary button or a long press. The key for menus opens it too, or Shift+F10 or on macOS Control+Enter.
+- `drop_down` opens below a button, at least as wide.
+- `submenu` opens beside an item of a menu, when the pointer rests on it or on an arrow to the right.
+- `hint` shows when a mouse rests on the element. It takes no input.
+
+Any element can be in them. The closure runs when they open, and again with each view while they show, so they follow the states they read. A press outside, Escape or `EventCx::close_popover` closes them, a menu with all its submenus.
+
+What is `focusable(Focusable::TabAndHover)` in them is an item: the focus follows the mouse over it, arrows move between items, and typing the start of a name goes to it. A look for `FOCUSED` is all an item needs. If one is `selected`, the focus starts there.
+
+`item` and `separator` say what is in a menu without a look, and only what menus of a system can show as well:
+
+```rust
+[
+    item("Rename").shortcut("enter").on_choose(move |cx| rename(cx)),
+    item("Pinned").checked(pinned).on_choose(move |_| pin()),
+    separator(),
+    item("Copy").disabled(!cx.can(Copy)).sends(Copy),
+    item("Sort by").submenu([item("Name"), item("Date")]),
+]
+```
+
+`shortcut` is only shown; the keymap binds it. `sends` sends an action to where the menu was opened, such as a text field, and `can` tells whether a field there would do it.
+
+A component library draws them, as [lorius-kit](kit.md#menus) does. `Flyout::outside`, returned from the closure instead of an element, shows a menu by other means: it gets the place, and calls `choose` on the item that was chosen.
 
 ## Drawing
 
@@ -167,7 +200,7 @@ Windows draw only when something changed.
 ```
 crates/lorius-ui/src/
   core/        elements, the tree, state, layout, focus and keys
-  behavior/    pressing, sliding and text fields, without a look
+  behavior/    pressing, sliding, menus and text fields, without a look
   text/        shaping and rasterizing with the system's fonts
   render/      from the tree to a gfx canvas
   platform/    the boundary to the system, and one without a screen

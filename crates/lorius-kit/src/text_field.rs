@@ -4,10 +4,12 @@
  */
 
 use lorius_ui::{
-    Align, Built, Common, Condition, Element, ElementExt, EventCx, Interact, Interaction, Look,
-    Paint, PaintExt, Style, TextInput, ViewCx, Widget, row, style, text_input,
+    Align, Built, Common, Condition, Copy, Cut, Element, ElementExt, EventCx, Flyout, Interact,
+    Interaction, Look, OpenExt, Paint, PaintExt, Paste, SelectAll, Style, TextInput, ViewCx,
+    Widget, item, row, separator, style, text_input,
 };
 
+use crate::menu::menu;
 use crate::theme::{Theme, control, fainter, rim, theme};
 
 pub struct TextField {
@@ -20,9 +22,10 @@ pub struct TextField {
 
 /// A line of text to edit, showing `value`, which the view keeps up to date from
 /// [`on_change`](TextField::on_change). It is as wide as its text unless something else says.
+/// Its [`context_menu`](OpenExt::context_menu) is one for editing unless another is set.
 pub fn text_field(value: impl Into<String>) -> Box<TextField> {
     Box::new(TextField {
-        input: text_input(value),
+        input: text_input(value).context_menu(edit_menu),
         look: Look::default(),
         leading: None,
         trailing: None,
@@ -119,6 +122,29 @@ impl Widget for TextField {
     }
 }
 
+fn edit_menu(cx: &mut ViewCx) -> Flyout {
+    let items = vec![
+        item("Cut")
+            .shortcut("mod-x")
+            .disabled(!cx.can(Cut))
+            .sends(Cut),
+        item("Copy")
+            .shortcut("mod-c")
+            .disabled(!cx.can(Copy))
+            .sends(Copy),
+        item("Paste")
+            .shortcut("mod-v")
+            .disabled(!cx.can(Paste))
+            .sends(Paste),
+        separator(),
+        item("Select All")
+            .shortcut("mod-a")
+            .disabled(!cx.can(SelectAll))
+            .sends(SelectAll),
+    ];
+    theme(cx).menus.make(items, menu)
+}
+
 fn field(theme: &Theme) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     control()
@@ -130,6 +156,10 @@ fn field(theme: &Theme) -> Style {
         .selection(colors.accent.alpha(0.35))
         .background(colors.well)
         .border(gloss.rim, rim(gloss.flat, gloss.flat))
+        // Its menu has the focus while it is open.
+        .when(Condition::OPEN, |v| {
+            v.border(gloss.focus_rim, rim(colors.accent, colors.accent))
+        })
         .when(Condition::FOCUSED, |v| {
             v.border(gloss.focus_rim, rim(colors.accent, colors.accent))
         })
@@ -144,6 +174,9 @@ fn invalid(theme: &Theme) -> Style {
     let (line, gloss) = (theme.colors.danger, theme.gloss);
     style()
         .border(gloss.rim, rim(line, line))
+        .when(Condition::OPEN, |v| {
+            v.border(gloss.focus_rim, rim(line, line))
+        })
         .when(Condition::FOCUSED, |v| {
             v.border(gloss.focus_rim, rim(line, line))
         })

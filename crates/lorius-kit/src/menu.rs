@@ -1,0 +1,139 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use lorius_gfx::Color;
+use lorius_ui::{
+    Align, Built, Common, Condition, Direction, Element, ElementExt, Flex, Focusable, Insets,
+    InteractExt, Look, MenuItem, OpenExt, Paint, PaintExt, PressExt, Scroll, ViewCx, Widget,
+    column, icon, row, scroll, style, text,
+};
+
+use crate::divider::divider;
+use crate::float::surface;
+use crate::theme::{Theme, face, theme};
+
+pub struct Menu {
+    common: Common,
+    look: Look,
+    items: Vec<MenuItem>,
+}
+
+/// A menu of `items`, for [`context_menu`](lorius_ui::OpenExt::context_menu),
+/// [`drop_down`](lorius_ui::OpenExt::drop_down) or a [`popover`](lorius_ui::popover()).
+pub fn menu(items: impl IntoIterator<Item = MenuItem>) -> Box<Menu> {
+    Box::new(Menu {
+        common: Common::default(),
+        look: Look::default(),
+        items: items.into_iter().collect(),
+    })
+}
+
+impl Paint for Menu {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl Widget for Menu {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let theme = theme(cx);
+        let checks = self.items.iter().any(|item| item.checked.is_some());
+        let lines = self.items.into_iter().map(|item| -> Element {
+            let mut shown: Vec<Element> = Vec::new();
+            if checks {
+                shown.push(check(item.checked == Some(true), &theme));
+            }
+            if item.separator {
+                shown.push(column([divider()]).grow(1.0));
+                return line(shown, &theme)
+                    .height(9.0)
+                    .background(Color::TRANSPARENT)
+                    .style(theme.menu.separator.clone());
+            }
+            shown.extend(item.icon.map(|shown| -> Element { icon(shown) }));
+            shown.push(text(item.text.clone()).max_lines(1).grow(1.0));
+            if let Some(shortcut) = &item.shortcut {
+                let room = Insets {
+                    left: 16.0,
+                    ..Insets::ZERO
+                };
+                shown.push(faint(text(shortcut.to_string()), &theme).padding_insets(room));
+            }
+            if !item.submenu.is_empty() {
+                shown.push(faint(icon(theme.icons.submenu), &theme));
+            }
+            let mut line = line(shown, &theme)
+                .role("menu-item")
+                .label(&item.text)
+                .disabled(item.disabled);
+            if item.danger {
+                line = line.foreground(theme.colors.danger);
+            }
+            if let Some(checked) = item.checked {
+                line = line.value(if checked { "checked" } else { "unchecked" });
+            }
+            if item.submenu.is_empty() {
+                line.on_press(move |cx| item.choose(cx))
+                    .focusable(Focusable::TabAndHover)
+            } else {
+                let items = item.submenu;
+                line.submenu(move |_| menu(items.clone()))
+            }
+        });
+        list(lines, &theme).role("menu").look(self.look).into()
+    }
+}
+
+/// The surface around the lines of a menu, which scrolls where they are more than it has room
+/// for.
+pub(crate) fn list(lines: impl IntoIterator<Item = Element>, theme: &Theme) -> Box<Scroll> {
+    let look = surface(theme)
+        .style(theme.float.clone())
+        .padding(4.0)
+        .min_width(140.0)
+        .scrollbar(theme.colors.ink_faint)
+        .style(theme.menu.whole.clone());
+    scroll(Direction::Column, column([]).children(lines)).style(look)
+}
+
+pub(crate) fn line(shown: Vec<Element>, theme: &Theme) -> Box<Flex> {
+    let highlight = face(theme.gloss.highlight, [0.0; 3]);
+    let look = style()
+        .height(22.0)
+        .padding_xy(7.0, 0.0)
+        .gap(6.0)
+        .align(Align::Center)
+        .radius(4.0)
+        .background(face(Color::TRANSPARENT, [0.0; 3]))
+        .when(Condition::OPEN, |v| v.background(highlight))
+        .when(Condition::FOCUSED, |v| v.background(highlight))
+        .when(Condition::DISABLED, |v| {
+            v.foreground(theme.colors.ink_faint)
+        });
+    row([])
+        .children(shown)
+        .style(look)
+        .style(theme.menu.item.clone())
+}
+
+/// As wide without the mark as with it.
+pub(crate) fn check(checked: bool, theme: &Theme) -> Element {
+    let side = (theme.text.size * 1.2).round();
+    if checked {
+        icon(theme.icons.check).size(side, side)
+    } else {
+        row([]).width(side)
+    }
+}
+
+fn faint(element: Element, theme: &Theme) -> Box<Flex> {
+    row([element])
+        .align(Align::Center)
+        .foreground(theme.colors.ink_faint)
+}

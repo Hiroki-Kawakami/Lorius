@@ -13,14 +13,15 @@ use lorius_gfx::Point;
 use crate::core::app::request_quit;
 use crate::core::collection::Toward;
 use crate::core::component::EventCx;
+use crate::core::flyout::{How, Opens};
 use crate::core::keymap::{
-    Action, AnyAction, Blur, Dismiss, FocusDown, FocusLeft, FocusNext, FocusPrevious, FocusRight,
-    FocusUp, Keymap, Quit,
+    Action, Activate, AnyAction, Blur, CloseSubmenu, Dismiss, FocusDown, FocusLeft, FocusNext,
+    FocusPrevious, FocusRight, FocusUp, Keymap, OpenMenu, OpenSubmenu, Quit,
 };
 use crate::core::state::{State, state};
 use crate::core::style::Condition;
 use crate::core::tree::{NodeKind, Tree};
-use crate::platform::KeyEvent;
+use crate::platform::{Key, KeyEvent};
 
 /// How an element takes the focus. A disabled one takes it in no way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,6 +32,9 @@ pub enum Focusable {
     Tab,
     /// From Tab and clicks, as a row of a list does.
     TabAndClick,
+    /// From Tab, and from a mouse that comes on it, as an item of a menu does. In a popover,
+    /// typing the start of its name goes to it too.
+    TabAndHover,
 }
 
 /// What handles asked of their window.
@@ -129,7 +133,7 @@ impl Tree {
         self.node_mut(index).tracked = handles;
     }
 
-    fn takes_focus(&self, index: usize) -> bool {
+    pub(crate) fn takes_focus(&self, index: usize) -> bool {
         self.is_live(index) && !self.node(index).is_disabled()
     }
 
@@ -148,6 +152,10 @@ impl Tree {
                 self.set_focus(Some(field.unwrap_or(popover)), false);
                 return;
             }
+            if let Some(chosen) = self.chosen_item(popover) {
+                self.set_focus(Some(chosen), self.keyboard_last);
+                return;
+            }
             match order.first() {
                 Some(&first) if self.keyboard_last => self.focus_stop(first, true),
                 // Opened by the pointer, as a menu: the focus waits on the popover itself, so
@@ -164,7 +172,7 @@ impl Tree {
 
     /// The nodes Tab reaches in `index`, in tree order, popovers left out; a collection is one
     /// stop.
-    fn tab_order(&self, index: usize, out: &mut Vec<usize>) {
+    pub(crate) fn tab_order(&self, index: usize, out: &mut Vec<usize>) {
         let node = self.node(index);
         if let NodeKind::Collection(collection) = &node.kind {
             if collection.count > 0 && self.takes_focus(index) {
@@ -294,7 +302,7 @@ impl Tree {
         }
     }
 
-    fn path_to(&self, target: usize) -> Vec<usize> {
+    pub(crate) fn path_to(&self, target: usize) -> Vec<usize> {
         let mut path = vec![target];
         while let Some(parent) = path.last().and_then(|&i| self.node(i).parent) {
             path.push(parent);
@@ -327,6 +335,7 @@ impl Tree {
                 Some(index) => {
                     let path = self.path_to(index);
                     self.act(&path, &*action, &mut cx);
+                    self.follow(&mut cx);
                 }
                 None if keep => self.requests.actions.borrow_mut().push((handle, action)),
                 None => {}
@@ -348,23 +357,34 @@ impl Tree {
             .enumerate()
             .filter_map(|(depth, &i)| Some((depth, self.node(i).on.key_context.clone()?)))
             .collect();
-        let handled = keymap
-            .matching(event, &contexts)
-            .into_iter()
-            .any(|action| self.act(&path, &*action, cx));
+        let handled = event.key == Key::Space && self.find_by_typing(event)
+            || keymap
+                .matching(event, &contexts)
+                .into_iter()
+                .any(|action| self.act(&path, &*action, cx));
+        self.follow(cx);
+        let handled = handled || self.find_by_typing(event);
+        if let Some(focus) = self.focus {
+            self.close_other_submenus(focus);
+        }
         self.apply_focus_request(true);
         handled
     }
 
     /// Hands `action` to the nodes of `path` from its end, until one handles it, or else does
     /// what the library itself does for it. Returns whether anything did.
-    fn act(&mut self, path: &[usize], action: &dyn AnyAction, cx: &mut EventCx) -> bool {
+    pub(crate) fn act(&mut self, path: &[usize], action: &dyn AnyAction, cx: &mut EventCx) -> bool {
         let type_id = action.action_type();
+        let activates = action.as_any().is::<Activate>();
         for &index in path.iter().rev().filter(|&&i| self.is_live(i)) {
-            let actions = &self.node(index).on.actions;
-            let handler = actions.iter().rfind(|(t, _)| *t == type_id);
+            let on = &self.node(index).on;
+            let handler = on.actions.iter().rfind(|(t, _)| *t == type_id);
             if let Some(handler) = handler.map(|(_, handler)| Rc::clone(handler)) {
                 handler(action.as_any(), cx);
+                return true;
+            }
+            if activates && let Some((opens, _)) = on.opens {
+                self.open_flyout(index, opens.into(), true, cx);
                 return true;
             }
         }
@@ -394,6 +414,24 @@ impl Tree {
             self.set_focus(None, false);
         } else if any.is::<Quit>() {
             request_quit(true);
+        } else if any.is::<OpenMenu>() {
+            return self.open_context_menu(path, cx);
+        } else if any.is::<OpenSubmenu>() {
+            let opens = |&&i: &&usize| {
+                let opens = self.node(i).on.opens.as_ref();
+                opens.is_some_and(|(opens, _)| *opens == Opens::Submenu)
+            };
+            let Some(&item) = path.iter().rev().find(opens) else {
+                return false;
+            };
+            self.open_flyout(item, How::Submenu, true, cx);
+        } else if any.is::<CloseSubmenu>() {
+            let submenu = path.iter().rfind(|&&i| self.is_popover(i));
+            let submenu = submenu.filter(|&&i| self.how(i) == Some(How::Submenu));
+            let Some(&submenu) = submenu else {
+                return false;
+            };
+            self.dismiss(submenu);
         } else if any.is::<Dismiss>() {
             let Some(&popover) = path.iter().rfind(|&&i| self.is_popover(i)) else {
                 return false;
@@ -415,7 +453,7 @@ impl Tree {
             .iter()
             .rfind(|&&i| self.is_popover(i))
             .copied()
-            .or_else(|| self.popovers().last().copied())
+            .or_else(|| self.takers().last().copied())
             .or(self.root);
         let mut order = Vec::new();
         if let Some(scope) = scope {
@@ -468,10 +506,15 @@ impl Tree {
 
     fn focus_from_pointer(&mut self, path: Vec<usize>) {
         self.keyboard_last = false;
+        let takes_clicks = |i: usize| {
+            let focusable = self.node(i).on.focusable;
+            matches!(focusable, Focusable::TabAndClick | Focusable::TabAndHover)
+        };
         let found = path
-            .into_iter()
-            .rfind(|&i| self.node(i).on.focusable == Focusable::TabAndClick && self.takes_focus(i));
-        // A dialog keeps the keyboard, so that Escape and Enter still reach it.
-        self.set_focus(found.or_else(|| self.modal()), false);
+            .iter()
+            .rfind(|&&i| takes_clicks(i) && self.takes_focus(i))
+            // A popover keeps the keyboard, so that Escape and Enter still reach it.
+            .or_else(|| path.iter().rfind(|&&i| self.is_popover(i)));
+        self.set_focus(found.copied().or_else(|| self.modal()), false);
     }
 }

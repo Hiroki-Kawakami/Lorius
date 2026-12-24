@@ -229,6 +229,7 @@ impl Pass<'_> {
             let scroll = &mut self.tree.node_mut(index).scroll;
             scroll.offset = to;
             scroll.moved = Some(now);
+            self.scrolled = true;
             self.place_again(index);
         }
     }
@@ -267,15 +268,15 @@ impl Pass<'_> {
         self.scroll_by(index, by);
     }
 
-    /// Moves each scroller around node `index`, innermost first, as little as shows it.
+    /// Moves each scroller around node `index`, innermost first, as little as shows it. What a
+    /// popover was opened from is not around it.
     pub(crate) fn reveal(&mut self, index: usize) {
-        let mut around = self.tree.node(index).parent;
-        while let Some(scroller) = around {
+        let mut inner = index;
+        while !self.tree.is_popover(inner)
+            && let Some(scroller) = self.tree.node(inner).parent
+        {
+            inner = scroller;
             let node = self.tree.node(scroller);
-            around = node.parent;
-            if self.tree.is_popover(scroller) {
-                return;
-            }
             if node.scrolls() {
                 let shown = self.tree.node(index);
                 let margin = -shown.layout.scroll_margin.unwrap_or(0.0);

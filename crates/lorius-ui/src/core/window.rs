@@ -14,6 +14,7 @@ use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
 use crate::core::component::{AnyComponent, EventCx, Held};
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
+use crate::core::flyout::{Opens, Resting};
 use crate::core::keymap::Keymap;
 use crate::core::popover::{Form, PopoverNode};
 use crate::core::style::Condition;
@@ -113,6 +114,7 @@ pub(crate) struct Window {
     losses: u64,
     pointer: Option<Point>,
     hovered: Option<usize>,
+    pub(super) resting: Resting,
     pub(super) pressed: Option<Press>,
     pub(super) finger: Option<Finger>,
     pub(super) glide: Option<Glide>,
@@ -143,6 +145,7 @@ impl Window {
             losses: 0,
             pointer: None,
             hovered: None,
+            resting: Resting::default(),
             pressed: None,
             finger: None,
             glide: None,
@@ -166,7 +169,8 @@ impl Window {
     /// window.
     pub(crate) fn dismiss_popovers(&mut self) -> bool {
         self.tree.keyboard_last = false;
-        self.tree.dismiss_topmost()
+        self.hide_hint();
+        self.tree.dismiss_menus()
     }
 
     /// Takes an event of the window or, from `surface`, of one of its overlays. Returns false
@@ -254,8 +258,11 @@ impl Window {
             WindowEvent::Scroll { position, delta } => {
                 let position = at(position);
                 self.pointer = Some(position);
+                self.hide_hint();
                 self.glide = None;
-                self.tree.scroll_at(position, delta);
+                if self.tree.popover_away_from(position).is_none() {
+                    self.tree.scroll_at(position, delta);
+                }
                 true
             }
             WindowEvent::Changed(_)
@@ -281,7 +288,13 @@ impl Window {
     }
 
     fn hover(&mut self) {
-        let hit = self.pointer.and_then(|p| self.tree.hit(p));
+        let path = self.pointer.map(|p| self.tree.path_at(p));
+        self.hover_on(&path.unwrap_or_default());
+    }
+
+    fn hover_on(&mut self, path: &[usize]) {
+        self.rest_on(path);
+        let hit = self.tree.hit_on(path);
         if hit != self.hovered {
             if let Some(old) = self.hovered {
                 self.tree.set_condition(old, Condition::HOVERED, false);
@@ -337,7 +350,12 @@ impl Window {
     /// Hovers what is under the pointer, or nothing for a finger.
     fn point(&mut self, pointer: Pointer) {
         self.pointer = (!pointer.is_touch()).then_some(pointer.position);
-        self.hover();
+        let path = self.pointer.map(|p| self.tree.path_at(p));
+        let path = path.unwrap_or_default();
+        self.hover_on(&path);
+        if self.pressed.is_none() {
+            self.tree.focus_follows(&path);
+        }
     }
 
     /// Remembers whether a finger gives the input, which selected text shows.
@@ -388,11 +406,15 @@ impl Window {
             return true;
         }
         self.touched(touch);
-        if let Some(&top) = self.tree.popovers().last()
-            && !self.tree.is_dialog(top)
-            && self.tree.pointer_root(at) != Some(top)
-        {
-            return self.dismiss_popovers();
+        self.hide_hint();
+        if let Some(top) = self.tree.popover_away_from(at) {
+            let open = self.dismiss_popovers();
+            // The secondary button opens the menu of what is there at once, unless a view has
+            // yet to take the last one away.
+            let gone = !self.tree.is_live(top);
+            if !open || !gone || down.button != Button::Secondary {
+                return open;
+            }
         }
         if touch && self.finger_down(surface, down, platform) {
             return true;
@@ -400,9 +422,8 @@ impl Window {
         self.glide = None;
         if down.button == Button::Secondary
             && let Some(node) = self.tree.secondary_at(at)
-            && let Some(handler) = self.tree.node(node).on.on_secondary_click.clone()
         {
-            return self.click(&*handler, &down);
+            return self.secondary(node, &down, platform);
         }
         let hit = if touch {
             self.tree.touch_hit(at)
@@ -495,10 +516,23 @@ impl Window {
         } else {
             self.tree.hit(at) == Some(node)
         };
-        let handler = self.tree.node(node).on.on_click.clone();
-        match handler.filter(|_| on_it) {
-            Some(handler) => self.click(&*handler, &up),
-            None => true,
+        if !on_it {
+            return true;
+        }
+        let on = &self.tree.node(node).on;
+        let opens = on.opens.as_ref().map(|(opens, _)| *opens);
+        if let Some(handler) = on.on_click.clone()
+            && !self.click(&*handler, &up, platform)
+        {
+            return false;
+        }
+        match opens {
+            Some(opens) if up.button == Button::Primary && self.tree.is_live(node) => {
+                // What the pointer opened by resting there stays.
+                self.tree.node(node).shown.is_some()
+                    || self.show_flyout(node, opens.into(), opens == Opens::DropDown, platform)
+            }
+            _ => true,
         }
     }
 
@@ -526,6 +560,7 @@ impl Window {
         &mut self,
         handler: &dyn Fn(&Click, &mut EventCx),
         by: &PointerButton,
+        platform: &dyn Platform,
     ) -> bool {
         let click = Click {
             pointer: by.pointer.kind,
@@ -536,12 +571,15 @@ impl Window {
         };
         let mut cx = EventCx::default();
         handler(&click, &mut cx);
+        self.tree.follow(&mut cx);
+        self.tree.exchange_clipboard(platform, &mut cx);
         self.tree.apply_focus_request(true);
         !cx.close
     }
 
     fn key_down(&mut self, key: &KeyEvent, shared: &mut Shared) -> bool {
         self.touched(false);
+        self.hide_hint();
         self.glide = None;
         let mut cx = EventCx::default();
         let handled = self.tree.key_down(key, shared.keymap, &mut cx);
@@ -569,8 +607,9 @@ impl Window {
         if !self.finger_time(platform) {
             return false;
         }
+        self.rest();
         // Another window or app took the keyboard: popovers go, as menus do.
-        if !self.tree.popovers().is_empty() && !platform.is_key(self.key_surface()) {
+        if !self.tree.takers().is_empty() && !platform.is_key(self.key_surface()) {
             if !self.dismiss_popovers() {
                 return false;
             }
@@ -845,12 +884,16 @@ impl Window {
     }
 
     /// Whether events from `surface` reach the tree: not those from under the topmost dialog.
+    /// Those from a hint are for what is behind it.
     fn takes_input(&self, surface: WindowId) -> bool {
-        self.tree.modal().is_none()
-            || self.tree.active_popovers().iter().any(|popover| {
-                let overlay = self.overlays.get(popover);
-                overlay.is_some_and(|overlay| overlay.id == surface)
-            })
+        if self.tree.modal().is_none() {
+            return true;
+        }
+        let from = self.overlays.iter().find(|(_, o)| o.id == surface);
+        from.is_some_and(|(&popover, _)| {
+            self.tree.active_popovers().contains(&popover)
+                || (self.tree.is_live(popover) && self.tree.is_hint(popover))
+        })
     }
 
     /// Takes where the user dragged a dialog to.
