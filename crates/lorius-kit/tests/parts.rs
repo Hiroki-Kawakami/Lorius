@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use lorius_gfx::Rect;
 use lorius_kit::{
-    Theme, TooltipExt, badge, button, checkbox, choice, divider, float, icons, load_fonts, menu,
-    meter, radio_group, segmented, select, slider, switch, text_field,
+    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, dialog, divider,
+    float, icons, list_row, load_fonts, menu, meter, radio_group, segmented, select, slider,
+    switch, text_field,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -493,6 +494,174 @@ fn a_float_holds_anything_and_a_tooltip_words() {
     app.find("button 'Menu'").hover();
     app.advance(Duration::from_secs(1));
     assert_eq!(app.find("tooltip").name(), "What to do");
+}
+
+#[derive(Clone)]
+struct Asking {
+    theme: Theme,
+    said: State<String>,
+}
+
+impl Component for Asking {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.theme.clone());
+        let said = self.said.clone();
+        row([button("Ask").on_press(move |cx| {
+            let said = said.clone();
+            cx.show_dialog(move |_| {
+                let answer = |name: &'static str| {
+                    let said = said.clone();
+                    button(name).on_press(move |cx| {
+                        said.set(name.into());
+                        cx.close_popover();
+                    })
+                };
+                let content = column([
+                    select(1, [choice(1, "One"), choice(2, "Two")]),
+                    actions([answer("Cancel"), answer("Save").primary()])
+                        .leading(answer("Never").danger()),
+                ]);
+                dialog("Save?", content).width(320.0)
+            });
+        })])
+    }
+}
+
+#[test]
+fn a_dialog_lines_up_its_actions_and_enter_is_for_the_primary_one() {
+    let asking = Asking {
+        theme: Theme::light(),
+        said: state(String::new()),
+    };
+    let mut app = open(asking.clone(), 400.0, 300.0);
+    app.find("button 'Ask'").click();
+    let whole = app.find("dialog 'Save?'").frame();
+    let mut frame = |name: &str| app.find(&format!("dialog > button '{name}'")).frame();
+    let (never, cancel, save) = (frame("Never"), frame("Cancel"), frame("Save"));
+    assert_eq!(whole.width, 320.0);
+    assert_eq!(never.x - whole.x, 16.0);
+    assert_eq!(whole.x + whole.width - save.x - save.width, 16.0);
+    assert_eq!(whole.y + whole.height - save.y - save.height, 16.0);
+    assert_eq!(save.x - cancel.x - cancel.width, 8.0);
+    assert_eq!((never.width, cancel.width, save.width), (76.0, 76.0, 76.0));
+
+    app.key("tab");
+    assert!(app.find("dialog > select").is("focused"));
+    app.key("enter");
+    assert_eq!(asking.said.get(), "Save");
+    app.find("button 'Ask'").click();
+    app.key("tab");
+    app.key("tab");
+    app.key("space");
+    assert_eq!(asking.said.get(), "Never");
+}
+
+struct Rows {
+    theme: Theme,
+    said: State<String>,
+    chosen: State<Selection<usize>>,
+}
+
+impl Component for Rows {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.theme.clone());
+        let (said, chosen) = (self.said.clone(), self.chosen.clone());
+        let layout = ListLayout::rows(self.theme.row);
+        column([
+            collection(keyed(0..3, |i| *i), layout, |i, _| {
+                list_row([text(format!("Row {i}")).grow(1.0), text("end")])
+            })
+            .on_select(&cx.read(&self.chosen), move |next, _| chosen.set(next))
+            .grow(1.0),
+            list_row([text("Alone")]).on_press(move |_| said.set("Alone".into())),
+        ])
+    }
+}
+
+#[test]
+fn a_row_is_as_high_as_the_theme_says_in_a_list_and_alone() {
+    let mut theme = Theme::light();
+    theme.row = 30.0;
+    let (said, chosen) = (state(String::new()), state(Selection::single()));
+    let rows = Rows {
+        theme,
+        said: said.clone(),
+        chosen: chosen.clone(),
+    };
+    let mut app = open(rows, 200.0, 150.0);
+    assert_eq!(
+        app.find("list-item 'Row 1 end'").frame(),
+        Rect::new(0.0, 30.0, 200.0, 30.0)
+    );
+    app.find("list-item 'Row 1 end'").click();
+    assert!(chosen.get().contains(&1));
+    let mut picture = |name: &str| {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        app.find("list-item 'Alone'").hover();
+        app.snapshot(&path);
+        app.key("tab");
+        std::fs::read(path).unwrap()
+    };
+    assert!(
+        picture("focused.png") != picture("inactive.png"),
+        "what is selected shows where the focus is"
+    );
+    app.find("list-item 'Alone'").click();
+    assert_eq!(said.get(), "Alone");
+}
+
+struct Grouped(State<String>);
+
+impl Component for Grouped {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        let say = |name: &'static str| {
+            let said = self.0.clone();
+            button(name).on_press(move |_| said.set(name.into()))
+        };
+        row([button_group([
+            say("Left"),
+            say("Off").disabled(true),
+            divider().label("line"),
+            say("Right").selected(true),
+        ])
+        .label("group")
+        .role("group")])
+        .align(Align::Start)
+        .padding(10.0)
+    }
+}
+
+#[test]
+fn grouped_buttons_touch_and_are_pressed_one_by_one() {
+    let said = state(String::new());
+    let mut app = open(Grouped(said.clone()), 300.0, 60.0);
+    let mut frame = |name: &str| app.find(name).frame();
+    let (group, left, off) = (frame("group"), frame("'Left'"), frame("'Off'"));
+    let (line, right) = (frame("'line'"), frame("'Right'"));
+    assert_eq!(left.x, group.x);
+    assert_eq!(left.height, group.height);
+    assert_eq!(off.x, left.x + left.width);
+    assert_eq!((line.x, line.width), (off.x + off.width, 1.0));
+    assert_eq!((line.y, line.height), (group.y + 5.0, group.height - 10.0));
+    assert_eq!(right.x, line.x + 1.0);
+    assert_eq!(right.x + right.width, group.x + group.width);
+    app.key("tab");
+    app.key("tab");
+    app.key("space");
+    assert_eq!(said.get(), "Right");
+    assert!(app.find("'Right'").is("selected"));
 }
 
 struct Divided;

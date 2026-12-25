@@ -38,6 +38,8 @@ pub struct Theme {
     pub mono: TextStyle,
     /// Between parts that belong together.
     pub gap: f32,
+    /// The height of a `list_row`, for the layout of the list it is in too.
+    pub row: f32,
     pub icons: Icons,
     /// Of buttons, fields and segmented choices. Sliders take only its height.
     pub control: Style,
@@ -49,6 +51,8 @@ pub struct Theme {
     pub quiet: Style,
     /// Of plain and quiet buttons that are selected, over the rest.
     pub selected: Style,
+    /// Of the box around the buttons, over `control`, of which it does not take the padding.
+    pub button_group: Style,
     /// Over `control`.
     pub field: Style,
     pub slider: SliderStyles,
@@ -59,6 +63,8 @@ pub struct Theme {
     pub meter: MeterStyles,
     pub badge: Style,
     pub divider: Style,
+    pub list_row: Style,
+    pub dialog: DialogStyles,
     /// Over `control`.
     pub select: Style,
     /// Of the surface of what is over the window.
@@ -79,6 +85,8 @@ pub struct Colors {
     pub float: Color,
     /// In fields and the tracks of sliders, over what is behind.
     pub well: Color,
+    /// Over the window while a dialog shows.
+    pub scrim: Color,
     /// Between regions.
     pub line: Color,
     pub ink: Color,
@@ -206,6 +214,15 @@ pub struct MenuStyles {
     pub separator: Style,
 }
 
+/// Of what a dialog is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DialogStyles {
+    pub whole: Style,
+    pub title: Style,
+    /// Of the line of buttons. Its padding keeps it off what is above.
+    pub actions: Style,
+}
+
 /// The theme of the parts here: the nearest provided, or that of the system's appearance.
 pub fn theme(cx: &mut ViewCx) -> Theme {
     cx.find::<Theme>().unwrap_or_else(|| {
@@ -227,6 +244,7 @@ impl Theme {
             surface: Color::rgb(0x1b1d1f),
             float: Color::rgb(0x232629),
             well: BLACK.alpha(0.28),
+            scrim: BLACK.alpha(0.3),
             line: WHITE.alpha(0.07),
             ink: Color::rgb(0xe6e8ea),
             ink_secondary: Color::rgb(0xa5aab0),
@@ -263,6 +281,7 @@ impl Theme {
             surface: Color::rgb(0xeaecee),
             float: Color::rgb(0xf7f8f9),
             well: WHITE,
+            scrim: Color::rgb(0x3c4248).alpha(0.24),
             line: BLACK.alpha(0.11),
             ink: Color::rgb(0x1b1e21),
             ink_secondary: Color::rgb(0x50565d),
@@ -307,6 +326,7 @@ impl Theme {
             text: text(SANS),
             mono: text(MONO),
             gap: 6.0,
+            row: 22.0,
             icons: Icons {
                 check: icons::CHECK,
                 mixed: icons::MINUS,
@@ -319,6 +339,7 @@ impl Theme {
             danger: Style::default(),
             quiet: Style::default(),
             selected: Style::default(),
+            button_group: Style::default(),
             field: Style::default(),
             slider: SliderStyles::default(),
             checkbox: CheckboxStyles::default(),
@@ -328,6 +349,8 @@ impl Theme {
             meter: MeterStyles::default(),
             badge: Style::default(),
             divider: Style::default(),
+            list_row: Style::default(),
+            dialog: DialogStyles::default(),
             select: Style::default(),
             float: Style::default(),
             menu: MenuStyles::default(),

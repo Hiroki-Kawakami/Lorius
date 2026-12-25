@@ -35,6 +35,24 @@ actions![
     FocusRight,
     FocusUp,
     FocusDown,
+    /// Moves the focus to the first item of a collection, and selects it.
+    FocusFirst,
+    /// Moves the focus to the last item of a collection, and selects it.
+    FocusLast,
+    /// Moves the focus among items by as much as shows at once, and selects the one it comes to.
+    FocusPageUp,
+    /// Moves the focus among items by as much as shows at once, and selects the one it comes to.
+    FocusPageDown,
+    /// Moves the focus among items, and selects those from where selecting started.
+    ExtendLeft,
+    /// Moves the focus among items, and selects those from where selecting started.
+    ExtendRight,
+    /// Moves the focus among items, and selects those from where selecting started.
+    ExtendUp,
+    /// Moves the focus among items, and selects those from where selecting started.
+    ExtendDown,
+    /// Opens the item of a collection with the focus.
+    OpenItem,
     /// Drops the focus.
     Blur,
     /// Presses the button with the focus, or turns what has it on or off.
@@ -63,7 +81,8 @@ actions![
     CloseSubmenu,
     /// Takes the popover or dialog with the focus away.
     Dismiss,
-    /// Accepts what a field, popover or dialog holds.
+    /// Accepts what a field, popover or dialog holds. Where nothing in a dialog handles it, it
+    /// presses what [`confirms`](crate::InteractExt::confirms).
     Confirm,
     /// Gives up editing a field.
     Cancel,
@@ -356,12 +375,22 @@ impl Keymap {
             .bind("right", FocusRight, "Collection && !TextInput")
             .bind("up", FocusUp, "Collection && !TextInput")
             .bind("down", FocusDown, "Collection && !TextInput")
+            .bind("home", FocusFirst, "Collection && !TextInput")
+            .bind("end", FocusLast, "Collection && !TextInput")
+            .bind("pageup", FocusPageUp, "Collection && !TextInput")
+            .bind("pagedown", FocusPageDown, "Collection && !TextInput")
+            .bind("shift-left", ExtendLeft, "Collection && !TextInput")
+            .bind("shift-right", ExtendRight, "Collection && !TextInput")
+            .bind("shift-up", ExtendUp, "Collection && !TextInput")
+            .bind("shift-down", ExtendDown, "Collection && !TextInput")
+            .bind("mod-a", SelectAll, "Collection && !TextInput")
+            .bind("enter", OpenItem, "Collection && !TextInput && !Dialog")
             .bind("escape", Dismiss, "Popover")
             .bind("enter", Confirm, "Popover")
             .bind("space", Activate, "Button && !TextInput")
-            .bind("enter", Activate, "Button && !TextInput")
+            .bind("enter", Activate, "Button && !TextInput && !Dialog")
             .bind("space", Activate, "DropDown")
-            .bind("enter", Activate, "DropDown")
+            .bind("enter", Activate, "DropDown && !Dialog")
             .bind("down", Activate, "DropDown")
             .bind("up", Activate, "DropDown")
             .bind("space", Activate, "Toggle")
@@ -402,7 +431,9 @@ impl Keymap {
         contexts: &[(usize, Rc<str>)],
     ) -> Vec<Rc<dyn AnyAction>> {
         let depth_of = |name: &str| {
-            let named = contexts.iter().rfind(|(_, context)| &**context == name);
+            let named = contexts
+                .iter()
+                .rfind(|(_, context)| context.split(' ').any(|context| context == name));
             named.map(|(depth, _)| *depth)
         };
         let mut matched: Vec<_> = self

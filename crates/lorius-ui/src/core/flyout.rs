@@ -192,6 +192,7 @@ impl Tree {
                     How::Menu(at) => Rect::new(at.x, at.y, 0.0, 0.0),
                     _ => self.node(index).frame,
                 };
+                cx.from = Some(index);
                 show(at, cx);
                 cx.close_popover = false;
                 if let Some(action) = cx.sent.take() {
@@ -264,22 +265,50 @@ impl Tree {
         }
     }
 
-    /// Does what a handler asked `cx` for about the popover it was in.
+    /// Does what a handler asked `cx` for about the popover it was in and dialogs to show.
     pub(crate) fn follow(&mut self, cx: &mut EventCx) {
-        let sent = cx.sent.take();
-        if !std::mem::take(&mut cx.close_popover) && sent.is_none() {
-            return;
-        }
-        let top = self.takers().last().copied();
-        let outermost = top.and_then(|top| self.menus_from(top).pop());
-        let opener = outermost
-            .filter(|&menu| matches!(self.how(menu), Some(How::Menu(_))))
-            .and_then(|menu| self.node(menu).parent);
-        if !self.dismiss_menus() {
-            cx.close_window();
-        }
-        if let Some(action) = sent {
-            self.send(opener, &*action, cx);
+        loop {
+            let close = std::mem::take(&mut cx.close_popover);
+            let sent = cx.sent.take();
+            let dialogs = std::mem::take(&mut cx.dialogs);
+            if !close && sent.is_none() && dialogs.is_empty() {
+                return;
+            }
+            let host = self.dialog_host(cx.from);
+            let top = self.takers().last().copied();
+            let behind = top.and_then(|top| self.node(top).parent);
+            let outermost = top.and_then(|top| self.menus_from(top).pop());
+            let opener = outermost
+                .filter(|&menu| matches!(self.how(menu), Some(How::Menu(_))))
+                .and_then(|menu| self.node(menu).parent);
+            let from = cx.from.filter(|&from| self.is_live(from));
+            let from = from.map(|from| self.path_to(from));
+            match top.filter(|&top| self.is_dialog(top)) {
+                Some(dialog) => {
+                    if close && from.is_none_or(|from| from.contains(&dialog)) {
+                        if self.is_from_handler(dialog) {
+                            self.close_dialog(dialog);
+                        } else if !self.dismiss(dialog) {
+                            cx.close_window();
+                        }
+                    }
+                }
+                None => {
+                    let closes = close || sent.is_some();
+                    if closes && !self.dismiss_menus() {
+                        cx.close_window();
+                    }
+                }
+            }
+            if let Some(action) = sent {
+                self.send(opener, &*action, cx);
+            }
+            if !dialogs.is_empty() {
+                let mut hosts = host.into_iter().chain(behind).chain(self.root);
+                if let Some(host) = hosts.find(|&host| self.is_live(host)) {
+                    self.show_dialogs(host, dialogs);
+                }
+            }
         }
     }
 
@@ -536,11 +565,17 @@ impl Window {
         platform: &dyn Platform,
     ) -> bool {
         self.tree.keyboard_last = false;
+        let at = by.pointer.position;
+        if !self.select(&self.tree.path_at(at), by, true) {
+            return false;
+        }
+        if !self.tree.is_live(index) {
+            return true;
+        }
         let on = &self.tree.node(index).on;
         if let Some(handler) = on.on_secondary_click.clone() {
-            return self.click(&*handler, by, platform);
+            return self.click(index, &*handler, by, platform);
         }
-        let at = by.pointer.position;
         if !by.pointer.is_touch() && self.tree.is_field(index) {
             self.tree.set_focus(Some(index), false);
             self.tree.place_outside_selection(index, at);
@@ -558,6 +593,7 @@ impl Window {
     ) -> bool {
         let mut cx = EventCx::default();
         self.tree.open_flyout(index, how, enter, &mut cx);
+        self.tree.follow(&mut cx);
         self.tree.exchange_clipboard(platform, &mut cx);
         self.sync_text(platform);
         !cx.close
@@ -573,8 +609,8 @@ impl ViewCx<'_> {
 }
 
 impl EventCx {
-    /// Takes away the popover the event came from once the handler returns, with the menus it
-    /// came out of. One that a view placed is asked with
+    /// Takes away the popover or dialog the event came from once the handler returns, with the
+    /// menus it came out of. One that a view placed is asked with
     /// [`on_dismiss`](crate::Popover::on_dismiss).
     pub fn close_popover(&mut self) {
         self.close_popover = true;

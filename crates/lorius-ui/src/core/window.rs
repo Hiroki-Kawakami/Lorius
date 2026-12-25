@@ -87,6 +87,8 @@ pub(super) struct Overlay {
     pub(super) id: WindowId,
     /// In the window's coordinates, with the margin.
     frame: Rect,
+    /// Of its popover.
+    serial: u64,
     dialog: bool,
     stale: bool,
 }
@@ -252,6 +254,7 @@ impl Window {
             WindowEvent::Text(text) => {
                 let mut cx = EventCx::default();
                 self.tree.text_event(text, &mut cx);
+                self.tree.follow(&mut cx);
                 self.sync_text(shared.platform);
                 !cx.close
             }
@@ -326,10 +329,12 @@ impl Window {
         };
         let mut cx = EventCx {
             held: press.held,
+            from: Some(press.node),
             ..EventCx::default()
         };
         handler(&drag, &mut cx);
         press.held = cx.held;
+        self.tree.follow(&mut cx);
         self.tree.apply_focus_request(true);
         Some(cx)
     }
@@ -432,6 +437,15 @@ impl Window {
             self.tree.hit(at)
         };
         let primary = down.button == Button::Primary;
+        if primary && !touch {
+            let top = self.tree.takers().last().copied();
+            if !self.select(&self.tree.path_at(at), &down, false) {
+                return false;
+            }
+            if self.tree.takers().last().copied() != top {
+                return true;
+            }
+        }
         if primary && !(touch && hit.is_some()) && self.tree.drags_window(at) {
             self.finger = None;
             if down.count == 2 && surface == self.id {
@@ -479,14 +493,16 @@ impl Window {
         let touch = up.pointer.is_touch();
         if !touch {
             self.pointer = Some(at);
-        } else if self.finger_up(up.pointer, platform) {
+        }
+        let tap = touch && self.finger_taps();
+        if touch && self.finger_up(up.pointer, platform) {
             return true;
         }
         let Some(mut press) = self
             .pressed
             .take_if(|p| p.down.button == up.button && p.down.pointer.is(&up.pointer))
         else {
-            return true;
+            return !tap || self.select(&self.tree.path_at(at), &up, false);
         };
         let node = press.node;
         if !self.tree.is_live(node) {
@@ -519,12 +535,29 @@ impl Window {
         if !on_it {
             return true;
         }
+        let primary = up.button == Button::Primary;
+        if touch && primary && !self.select(&self.tree.path_to(node), &up, false) {
+            return false;
+        }
+        if !self.tree.is_live(node) {
+            return true;
+        }
         let on = &self.tree.node(node).on;
         let opens = on.opens.as_ref().map(|(opens, _)| *opens);
+        let opens_item = primary && up.count == 2 && self.tree.node(node).item.is_some();
         if let Some(handler) = on.on_click.clone()
-            && !self.click(&*handler, &up, platform)
+            && !self.click(node, &*handler, &up, platform)
         {
             return false;
+        }
+        if opens_item && self.tree.is_live(node) {
+            let mut cx = EventCx::default();
+            self.tree.open_item(&self.tree.path_to(node), &mut cx);
+            self.tree.follow(&mut cx);
+            self.tree.apply_focus_request(true);
+            if cx.close {
+                return false;
+            }
         }
         match opens {
             Some(opens) if up.button == Button::Primary && self.tree.is_live(node) => {
@@ -555,9 +588,22 @@ impl Window {
         !told.unwrap_or_default().close
     }
 
-    /// Returns false when the handler asked to close the window.
+    /// Selects what a press on `path` is for. Returns false when a handler asked to close the
+    /// window.
+    pub(super) fn select(&mut self, path: &[usize], by: &PointerButton, secondary: bool) -> bool {
+        let mut cx = EventCx::default();
+        let (at, modifiers) = (by.pointer.position, by.modifiers);
+        self.tree
+            .select_pressed(path, at, secondary, modifiers, &mut cx);
+        self.tree.follow(&mut cx);
+        self.tree.apply_focus_request(true);
+        !cx.close
+    }
+
+    /// Runs `handler` of node `index`. Returns false when it asked to close the window.
     pub(super) fn click(
         &mut self,
+        index: usize,
         handler: &dyn Fn(&Click, &mut EventCx),
         by: &PointerButton,
         platform: &dyn Platform,
@@ -569,7 +615,10 @@ impl Window {
             count: by.count,
             position: by.pointer.position,
         };
-        let mut cx = EventCx::default();
+        let mut cx = EventCx {
+            from: Some(index),
+            ..EventCx::default()
+        };
         handler(&click, &mut cx);
         self.tree.follow(&mut cx);
         self.tree.exchange_clipboard(platform, &mut cx);
@@ -603,6 +652,7 @@ impl Window {
         if !self.tree.apply_action_requests(true) {
             return false;
         }
+        self.tree.follow_asked();
         self.pressed.take_if(|press| !self.tree.is_live(press.node));
         if !self.finger_time(platform) {
             return false;
@@ -800,9 +850,10 @@ impl Window {
                 node.frame.height + 2.0 * margin,
             );
             let dialog = self.tree.is_dialog(popover);
+            let serial = self.tree.serial(popover);
             // A node made anew may have the index of one that is gone.
             let kept = before.remove(&popover).filter(|overlay| {
-                let same = overlay.dialog == dialog;
+                let same = overlay.serial == serial && overlay.dialog == dialog;
                 if !same {
                     platform.close_window(overlay.id);
                 }
@@ -819,6 +870,7 @@ impl Window {
                 None => Overlay {
                     id: platform.open_panel(self.id, frame, panel),
                     frame,
+                    serial,
                     dialog,
                     stale: true,
                 },

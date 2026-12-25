@@ -177,6 +177,12 @@ impl Window {
         !self.finger_is_pressing()
     }
 
+    /// Whether the finger would have tapped if it lifted now.
+    pub(super) fn finger_taps(&self) -> bool {
+        let finger = self.finger.as_ref();
+        finger.is_some_and(|finger| finger.doing == Doing::Undecided)
+    }
+
     fn finger_is_pressing(&self) -> bool {
         let finger = self.finger.as_ref();
         finger.is_some_and(|finger| finger.doing == Doing::Pressing)

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::core::app::{self, WindowHandle};
+use crate::core::dialogs::MakeDialog;
 use crate::core::element::{Built, Common, Element, Kind, Widget};
 use crate::core::focus::NodeHandle;
 use crate::core::geometry::SafeArea;
@@ -226,6 +227,9 @@ pub struct EventCx {
     pub(crate) close_popover: bool,
     /// By a menu, to what it was opened on.
     pub(crate) sent: Option<Rc<dyn AnyAction>>,
+    pub(crate) dialogs: Vec<MakeDialog>,
+    /// The node whose handler ran last; without one, where the focus is.
+    pub(crate) from: Option<usize>,
     /// What a drag handler keeps for the next event of the same drag.
     pub(crate) held: Option<Held>,
 }

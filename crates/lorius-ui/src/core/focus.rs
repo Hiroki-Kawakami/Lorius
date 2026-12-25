@@ -5,18 +5,24 @@
 
 //! Which node has the keyboard focus, how keys reach nodes, and handles that name a node.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::hash::Hash;
 use std::rc::{Rc, Weak};
 
 use lorius_gfx::Point;
 
+use crate::behavior::select::Pick;
 use crate::core::app::request_quit;
-use crate::core::collection::Toward;
+use crate::core::collection::{Toward, Travel};
 use crate::core::component::EventCx;
+use crate::core::element::hash_of;
 use crate::core::flyout::{How, Opens};
 use crate::core::keymap::{
-    Action, Activate, AnyAction, Blur, CloseSubmenu, Dismiss, FocusDown, FocusLeft, FocusNext,
-    FocusPrevious, FocusRight, FocusUp, Keymap, OpenMenu, OpenSubmenu, Quit,
+    Action, Activate, AnyAction, Blur, CloseSubmenu, Confirm, Dismiss, ExtendDown, ExtendLeft,
+    ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusNext, FocusPageDown,
+    FocusPageUp, FocusPrevious, FocusRight, FocusUp, Keymap, OpenItem, OpenMenu, OpenSubmenu, Quit,
+    SelectAll,
 };
 use crate::core::state::{State, state};
 use crate::core::style::Condition;
@@ -56,6 +62,19 @@ pub enum ScrollTarget {
     End,
     /// A collection's item, moving as little as shows it.
     Index(usize),
+    /// The same by its key; see [`key`](Self::key).
+    Key(ItemHash),
+}
+
+/// Of the key of a collection's item.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemHash(pub(crate) u64);
+
+impl ScrollTarget {
+    /// The item of a collection with `key`, if it has one.
+    pub fn key(key: impl Hash) -> Self {
+        Self::Key(ItemHash(hash_of(key)))
+    }
 }
 
 pub(crate) struct Inner {
@@ -110,6 +129,39 @@ impl NodeHandle {
     pub(crate) fn index(&self) -> Option<usize> {
         self.0.node.get()
     }
+}
+
+/// How `action` moves the focus among items, if it does, and whether it extends what is
+/// selected.
+fn travel_of(action: &dyn Any) -> Option<(Travel, bool)> {
+    let travel = if action.is::<FocusLeft>() {
+        (Travel::By(Toward::Left), false)
+    } else if action.is::<FocusRight>() {
+        (Travel::By(Toward::Right), false)
+    } else if action.is::<FocusUp>() {
+        (Travel::By(Toward::Up), false)
+    } else if action.is::<FocusDown>() {
+        (Travel::By(Toward::Down), false)
+    } else if action.is::<ExtendLeft>() {
+        (Travel::By(Toward::Left), true)
+    } else if action.is::<ExtendRight>() {
+        (Travel::By(Toward::Right), true)
+    } else if action.is::<ExtendUp>() {
+        (Travel::By(Toward::Up), true)
+    } else if action.is::<ExtendDown>() {
+        (Travel::By(Toward::Down), true)
+    } else if action.is::<FocusFirst>() {
+        (Travel::First, false)
+    } else if action.is::<FocusLast>() {
+        (Travel::Last, false)
+    } else if action.is::<FocusPageUp>() {
+        (Travel::Page { forward: false }, false)
+    } else if action.is::<FocusPageDown>() {
+        (Travel::Page { forward: true }, false)
+    } else {
+        return None;
+    };
+    Some(travel)
 }
 
 /// Makes `handle` name no node, if it named `index`.
@@ -171,12 +223,20 @@ impl Tree {
     }
 
     /// The nodes Tab reaches in `index`, in tree order, popovers left out; a collection is one
-    /// stop.
+    /// stop, and then what is in the item with the focus where it takes that as a whole.
     pub(crate) fn tab_order(&self, index: usize, out: &mut Vec<usize>) {
         let node = self.node(index);
         if let NodeKind::Collection(collection) = &node.kind {
             if collection.count > 0 && self.takes_focus(index) {
                 out.push(index);
+                if collection.takes_items()
+                    && let Some(item) = self.focused_item(index)
+                {
+                    let mut inside = Vec::new();
+                    self.tab_order(item, &mut inside);
+                    let whole = self.element_of(item);
+                    out.extend(inside.into_iter().filter(|&i| i != whole));
+                }
             }
             return;
         }
@@ -199,9 +259,13 @@ impl Tree {
         self.layout_dirty = true;
     }
 
-    /// Where in an item of a collection the focus goes: its first node that Tab would reach,
-    /// else the item itself.
+    /// Where in an item of a collection the focus goes: the item itself where the collection
+    /// takes it as a whole or Tab would reach nothing in it, else the first that Tab would.
     pub(crate) fn item_focus_target(&self, node: usize) -> usize {
+        let whole = self.element_of(node);
+        if self.node(whole).item.is_some() {
+            return whole;
+        }
         let mut order = Vec::new();
         self.tab_order(node, &mut order);
         order.first().copied().unwrap_or(node)
@@ -209,10 +273,7 @@ impl Tree {
 
     fn focus_stop(&mut self, index: usize, visible: bool) {
         match &self.node(index).kind {
-            NodeKind::Collection(collection) => {
-                let item = collection.cursor.map_or(0, |(_, item)| item);
-                self.focus_item(index, item);
-            }
+            NodeKind::Collection(_) => self.focus_item(index, self.entry(index)),
             _ => self.set_focus(Some(index), visible),
         }
     }
@@ -250,7 +311,7 @@ impl Tree {
                     field.edit.unmark();
                 }
                 if let Some(handler) = node.on.on_blur.clone() {
-                    handler(&mut EventCx::default());
+                    self.tell_focus(old, &*handler);
                 }
             }
         }
@@ -269,23 +330,53 @@ impl Tree {
         if before != Some(new)
             && let Some(handler) = node.on.on_focus.clone()
         {
-            handler(&mut EventCx::default());
+            self.tell_focus(new, &*handler);
         }
         self.follow_cursor();
         self.reveal = Some(new);
         self.layout_dirty = true;
     }
 
+    fn tell_focus(&mut self, index: usize, handler: &dyn Fn(&mut EventCx)) {
+        let mut cx = EventCx {
+            from: Some(index),
+            ..EventCx::default()
+        };
+        handler(&mut cx);
+        if !cx.dialogs.is_empty() {
+            self.asked.push(cx);
+        }
+    }
+
+    /// Shows the dialogs that handlers asked for as the focus moved.
+    pub(crate) fn follow_asked(&mut self) {
+        for cx in std::mem::take(&mut self.asked) {
+            self.follow(&mut EventCx {
+                dialogs: cx.dialogs,
+                from: cx.from,
+                ..EventCx::default()
+            });
+        }
+    }
+
     /// Puts what the focus is on and is in, up to a popover, in `FOCUS_WITHIN`, and nothing else.
+    /// From a menu or what is dropped down, it goes on with where that was opened.
     pub(crate) fn mark_focus_path(&mut self) {
         for index in std::mem::take(&mut self.focus_within) {
             self.set_condition(index, Condition::FOCUS_WITHIN, false);
         }
         let mut at = self.focus;
-        while let Some(index) = at {
+        while let Some(index) =
+            at.filter(|&index| self.is_live(index) && !self.focus_within.contains(&index))
+        {
             self.set_condition(index, Condition::FOCUS_WITHIN, true);
             self.focus_within.push(index);
-            at = self.node(index).parent.filter(|_| !self.is_popover(index));
+            let parent = self.node(index).parent;
+            at = match self.how(index) {
+                Some(How::Menu(_)) => self.menu_return,
+                Some(_) => parent,
+                None => parent.filter(|_| !self.is_popover(index)),
+            };
         }
     }
 
@@ -374,12 +465,14 @@ impl Tree {
     /// Hands `action` to the nodes of `path` from its end, until one handles it, or else does
     /// what the library itself does for it. Returns whether anything did.
     pub(crate) fn act(&mut self, path: &[usize], action: &dyn AnyAction, cx: &mut EventCx) -> bool {
+        cx.from = path.last().copied();
         let type_id = action.action_type();
         let activates = action.as_any().is::<Activate>();
         for &index in path.iter().rev().filter(|&&i| self.is_live(i)) {
             let on = &self.node(index).on;
             let handler = on.actions.iter().rfind(|(t, _)| *t == type_id);
             if let Some(handler) = handler.map(|(_, handler)| Rc::clone(handler)) {
+                cx.from = Some(index);
                 handler(action.as_any(), cx);
                 return true;
             }
@@ -398,18 +491,25 @@ impl Tree {
         {
             return true;
         }
+        if let Some((to, extend)) = travel_of(any) {
+            return self.travel(path, to, extend, cx);
+        }
         if any.is::<FocusNext>() {
             self.step_focus(true);
         } else if any.is::<FocusPrevious>() {
             self.step_focus(false);
-        } else if any.is::<FocusLeft>() {
-            return self.arrow_focus(path, Toward::Left);
-        } else if any.is::<FocusRight>() {
-            return self.arrow_focus(path, Toward::Right);
-        } else if any.is::<FocusUp>() {
-            return self.arrow_focus(path, Toward::Up);
-        } else if any.is::<FocusDown>() {
-            return self.arrow_focus(path, Toward::Down);
+        } else if any.is::<SelectAll>() {
+            let collection = path.iter().rfind(|&&i| self.takes_items(i));
+            return collection.is_some_and(|&index| self.pick(index, Pick::All, cx));
+        } else if any.is::<OpenItem>() {
+            return self.open_item(path, cx);
+        } else if any.is::<Confirm>() {
+            let popover = path.iter().rfind(|&&i| self.is_popover(i)).copied();
+            let dialog = popover.filter(|&popover| self.is_dialog(popover));
+            let Some(confirming) = dialog.and_then(|dialog| self.confirming(dialog)) else {
+                return false;
+            };
+            return self.act(&self.path_to(confirming), &Activate, cx);
         } else if any.is::<Blur>() {
             self.set_focus(None, false);
         } else if any.is::<Quit>() {
@@ -475,23 +575,27 @@ impl Tree {
         self.focus_stop(order[next], true);
     }
 
-    /// Moves the focus to the item an arrow leads to in the innermost collection it is in.
-    /// Returns false when it is in none.
-    fn arrow_focus(&mut self, path: &[usize], toward: Toward) -> bool {
-        for &index in path.iter().rev() {
-            let NodeKind::Collection(node) = &self.node(index).kind else {
-                continue;
-            };
-            let next = match node.cursor {
-                Some((_, item)) => node.layout.neighbor(item, toward),
-                None => (node.count > 0).then_some(0),
-            };
-            if let Some(next) = next {
-                self.focus_item(index, next);
-            }
+    /// Moves the focus to the item `to` leads to in the innermost collection it is in, and
+    /// selects that, or with `extend` all from where selecting started. Returns false when it is
+    /// in none, or has nothing to extend.
+    fn travel(&mut self, path: &[usize], to: Travel, extend: bool, cx: &mut EventCx) -> bool {
+        let is_collection = |&&i: &&usize| matches!(self.node(i).kind, NodeKind::Collection(_));
+        let Some(&index) = path.iter().rev().find(is_collection) else {
+            return false;
+        };
+        let Some(next) = self.item_toward(index, to) else {
             return true;
+        };
+        let pick = if extend {
+            Pick::Through(next)
+        } else {
+            Pick::Only(next)
+        };
+        if !self.pick(index, pick, cx) && extend {
+            return false;
         }
-        false
+        self.focus_item(index, next);
+        true
     }
 
     /// Moves the focus to the innermost node at `point` that clicks focus, or drops it.
@@ -507,8 +611,11 @@ impl Tree {
     fn focus_from_pointer(&mut self, path: Vec<usize>) {
         self.keyboard_last = false;
         let takes_clicks = |i: usize| {
-            let focusable = self.node(i).on.focusable;
+            let node = self.node(i);
+            let focusable = node.on.focusable;
             matches!(focusable, Focusable::TabAndClick | Focusable::TabAndHover)
+                || node.item.is_some()
+                || self.takes_items(i)
         };
         let found = path
             .iter()

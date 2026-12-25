@@ -88,7 +88,7 @@ fn collections_build_only_what_is_near() {
     let count = Rc::clone(&built);
     let mut app = show(move |_, _, _| {
         let count = Rc::clone(&count);
-        collection(100_000, ListLayout::rows(20.0), move |i, _| {
+        collection(0..100_000, ListLayout::rows(20.0), move |i, _| {
             count.set(count.get() + 1);
             row([text(format!("Row {i}"))])
                 .role("row")
@@ -113,19 +113,16 @@ fn collections_build_only_what_is_near() {
 #[test]
 fn items_keep_their_focus_as_others_come() {
     let mut app = show(|added, _, cx| {
-        let first = -cx.read(added);
+        let numbers: Vec<i32> = (-cx.read(added)..3).collect();
         let added = added.clone();
-        let items = collection(
-            (3 - first) as usize,
+        collection(
+            keyed(numbers, |n| *n),
             GridLayout::cells(60.0, |_| 20.0).gap(5.0, 5.0),
-            move |i, _| {
+            move |n, _| {
                 let added = added.clone();
-                button(&format!("{}", i as i32 + first), move |_| {
-                    added.update(|n| *n += 1);
-                })
+                button(&n.to_string(), move |_| added.update(|n| *n += 1))
             },
-        );
-        items.key_of(move |i| i as i32 + first)
+        )
     });
     app.find("button '1'").click();
     app.key("tab");
@@ -226,6 +223,7 @@ fn dialogs_keep_input_from_what_is_under_them() {
         target: "button 'Rename'".into(),
         secondary: false,
         count: 1,
+        held: String::new(),
     };
     assert!(app.try_run(&click).unwrap_err().contains("covered"));
     app.key("tab");
@@ -275,9 +273,11 @@ fn handles_scroll_and_focus_what_they_name() {
                 scrolling.scroll_to(ScrollTarget::Index(49));
             }),
             button("Focus", move |_| focusing.focus()),
-            collection(cx.read(count) as usize, ListLayout::rows(10.0), |i, _| {
-                text(i.to_string())
-            })
+            collection(
+                0..cx.read(count) as usize,
+                ListLayout::rows(10.0),
+                |i, _| text(i.to_string()),
+            )
             .track(handle)
             .grow(1.0),
         ])

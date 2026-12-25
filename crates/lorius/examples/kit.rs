@@ -6,8 +6,9 @@
 //! The parts of lorius-kit, and what a theme changes of them.
 
 use lorius::kit::{
-    Theme, TooltipExt, badge, button, checkbox, choice, divider, float, icons, menu, meter,
-    radio_group, segmented, select, slider, switch, text_field,
+    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, dialog, divider,
+    float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch,
+    text_field,
 };
 use lorius::*;
 
@@ -22,9 +23,43 @@ enum Span {
     Month,
 }
 
+#[derive(Clone, PartialEq)]
+struct Device {
+    id: u32,
+    name: String,
+    by: &'static str,
+}
+
+impl Keyed for Device {
+    type Key = u32;
+
+    fn key(&self) -> u32 {
+        self.id
+    }
+}
+
+fn devices() -> Vec<Device> {
+    let device = |(id, (name, by)): (u32, (&str, _))| Device {
+        id,
+        name: name.into(),
+        by,
+    };
+    let all = [
+        ("Sensor A", "USB"),
+        ("Sensor B", "USB"),
+        ("Motor", "Serial"),
+        ("Camera", "Network"),
+        ("Printer", "Network"),
+        ("Spare", "Serial"),
+    ];
+    (0..).zip(all).map(device).collect()
+}
+
 struct Kit;
 
 struct KitState {
+    devices: State<Vec<Device>>,
+    chosen: State<Selection<u32>>,
     span: State<Span>,
     checked: State<[bool; 2]>,
     on: State<bool>,
@@ -81,6 +116,8 @@ impl Component for Kit {
 
     fn init(&self, _: &mut InitCx) -> KitState {
         KitState {
+            devices: state(devices()),
+            chosen: state(Selection::multiple()),
             span: state(Span::Week),
             checked: state([true, false]),
             on: state(true),
@@ -126,6 +163,13 @@ fn make_roomy(theme: &mut Theme) {
     theme.button = style().padding_xy(15.0, 0.0);
     theme.segmented.item = style().padding_xy(13.0, 0.0).radius(5.0);
     theme.menu.item = style().height(28.0).padding_xy(9.0, 0.0).radius(5.0);
+    theme.row = 32.0;
+    theme.list_row = style().padding_xy(10.0, 0.0).gap(8.0).radius(6.0);
+    theme.dialog.whole = style().padding(22.0);
+    theme.dialog.actions = style().padding_insets(Insets {
+        top: 12.0,
+        ..Insets::ZERO
+    });
 }
 
 fn part<const N: usize>(label: &str, theme: &Theme, children: [Element; N]) -> Element {
@@ -222,6 +266,43 @@ impl Kit {
                         .foreground(theme.colors.accent),
                 ],
             ),
+            part(
+                "Group",
+                theme,
+                [
+                    button_group([
+                        button("")
+                            .icon(icons::PLAYER_PLAY)
+                            .label("Play")
+                            .on_press(press("Play")),
+                        button("")
+                            .icon(icons::PLAYER_STOP)
+                            .label("Stop")
+                            .on_press(|_| {})
+                            .disabled(true),
+                        divider(),
+                        button("")
+                            .icon(icons::PIN)
+                            .label("Pinned")
+                            .selected(cx.read(&s.pinned))
+                            .on_press({
+                                let pinned = s.pinned.clone();
+                                move |_| pinned.update(|on| *on = !*on)
+                            }),
+                        button("").icon(icons::DOTS).label("More to do").drop_down({
+                            let of = s.menus();
+                            move |cx| menu(of.items(cx))
+                        }),
+                    ]),
+                    button_group([
+                        button("Undo").on_press(press("Undo")),
+                        button("Redo").on_press(press("Redo")),
+                    ]),
+                ],
+            ),
+            divider(),
+            self.list(s, theme, cx),
+            self.dialogs(s, theme),
             divider(),
             part(
                 "Field",
@@ -298,6 +379,69 @@ impl Kit {
             self.choices(s, theme),
         ])
         .gap(theme.gap * 2.0)
+    }
+
+    fn list(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
+        let selection = cx.read(&s.chosen);
+        let (setting, opened) = (s.chosen.clone(), s.pressed.clone());
+        let (all, chosen) = (s.devices.clone(), s.chosen.clone());
+        let faint = theme.colors.ink_faint;
+        let list = collection(
+            cx.read(&s.devices),
+            ListLayout::rows(theme.row).gap(1.0),
+            move |device, _| {
+                let (all, chosen) = (all.clone(), chosen.clone());
+                list_row([
+                    icon(icons::DEVICE_DESKTOP),
+                    text(&device.name).max_lines(1).grow(1.0),
+                    text(device.by).foreground(faint),
+                ])
+                .context_menu(move |cx| {
+                    let count = cx.read(&chosen).len();
+                    let (all, chosen) = (all.clone(), chosen.clone());
+                    menu([item(format!("Delete {count}…"))
+                        .danger()
+                        .on_choose(move |cx| ask_to_delete(count, &all, &chosen, cx))])
+                })
+            },
+        )
+        .on_select(&selection, move |next, _| setting.set(next))
+        .on_open(move |id, _| opened.set(format!("Device {id} was opened")))
+        .label("Devices")
+        .padding(5.0)
+        .height(theme.row * 4.5)
+        .width(230.0)
+        .border(1.0, theme.colors.line)
+        .scrollbar(theme.colors.ink_faint);
+        let count = format!("{} selected", selection.len());
+        part(
+            "List",
+            theme,
+            [list, text(count).foreground(theme.colors.ink_secondary)],
+        )
+    }
+
+    fn dialogs(&self, s: &KitState, theme: &Theme) -> Element {
+        let (name, delay, level) = (s.name.clone(), s.delay.clone(), s.level.clone());
+        let pressed = s.pressed.clone();
+        part(
+            "Dialog",
+            theme,
+            [
+                button("Changes…").on_press(move |cx| {
+                    let pressed = pressed.clone();
+                    cx.show_dialog(move |cx| changes(&pressed, cx));
+                }),
+                button("Rename…").on_press(move |cx| {
+                    let (name, draft) = (name.clone(), state(name.get()));
+                    cx.show_dialog(move |cx| rename(&name, &draft, cx));
+                }),
+                button("Export…").on_press(move |cx| {
+                    let (delay, level) = (delay.clone(), level.clone());
+                    cx.show_dialog(move |cx| export(&delay, &level, cx));
+                }),
+            ],
+        )
     }
 
     fn menus(&self, s: &KitState, theme: &Theme) -> Element {
@@ -451,6 +595,116 @@ impl Kit {
             ],
         )
     }
+}
+
+fn ask_to_delete(
+    count: usize,
+    all: &State<Vec<Device>>,
+    chosen: &State<Selection<u32>>,
+    cx: &mut EventCx,
+) {
+    let (all, chosen) = (all.clone(), chosen.clone());
+    cx.show_dialog(move |cx| {
+        let theme = kit::theme(cx);
+        let (all, chosen) = (all.clone(), chosen.clone());
+        let content = column([
+            text("What they recorded goes with them. This cannot be undone.")
+                .foreground(theme.colors.ink_secondary),
+            actions([
+                button("Cancel").on_press(|cx| cx.close_popover()),
+                button("Delete").danger().on_press(move |cx| {
+                    let gone = chosen.get();
+                    all.update(|all| all.retain(|device| !gone.contains(&device.id)));
+                    chosen.update(Selection::clear);
+                    cx.close_popover();
+                }),
+            ]),
+        ]);
+        dialog(format!("Delete {count} devices?"), content.gap(theme.gap)).width(300.0)
+    });
+}
+
+fn changes(pressed: &State<String>, cx: &mut ViewCx) -> Element {
+    let theme = kit::theme(cx);
+    let answer = |name: &'static str| {
+        let pressed = pressed.clone();
+        button(name).on_press(move |cx| {
+            pressed.set(format!("{name} was pressed"));
+            cx.close_popover();
+        })
+    };
+    let content = column([
+        text("The settings of “Sensor A” were changed.").foreground(theme.colors.ink_secondary),
+        actions([answer("Cancel"), answer("Save").primary()]).leading(answer("Don’t save")),
+    ]);
+    dialog("Save the changes?", content.gap(theme.gap)).width(330.0)
+}
+
+fn rename(name: &State<String>, draft: &State<String>, cx: &mut ViewCx) -> Element {
+    let theme = kit::theme(cx);
+    let (typing, typed, name) = (draft.clone(), draft.clone(), name.clone());
+    let draft = cx.read(draft);
+    let nothing = draft.is_empty();
+    let content = column([
+        text_field(draft)
+            .placeholder("New name")
+            .on_change(move |text, _| typing.set(text.into())),
+        text("It shows in the field of the window.").foreground(theme.colors.ink_faint),
+        actions([
+            button("Cancel").on_press(|cx| cx.close_popover()),
+            button("Rename")
+                .primary()
+                .disabled(nothing)
+                .on_press(move |cx| {
+                    name.set(typed.get());
+                    cx.close_popover();
+                }),
+        ]),
+    ]);
+    dialog("Rename", content.gap(theme.gap)).width(300.0)
+}
+
+fn export(delay: &State<String>, level: &State<f32>, cx: &mut ViewCx) -> Element {
+    let theme = kit::theme(cx);
+    let (typing, sliding) = (delay.clone(), level.clone());
+    let (first_delay, first_level) = (delay.clone(), level.clone());
+    let content = column([
+        part(
+            "Delay",
+            &theme,
+            [text_field(cx.read(delay))
+                .placeholder("Delay of the export")
+                .trailing(text("ms"))
+                .on_change(move |text, _| typing.set(text.into()))
+                .width(120.0)],
+        ),
+        part(
+            "Format",
+            &theme,
+            [select(0, [choice(0, "CSV"), choice(1, "JSON")])
+                .label("Format")
+                .width(120.0)],
+        ),
+        part(
+            "Level",
+            &theme,
+            [slider(cx.read(level), 0.0..=100.0)
+                .label("Level of the export")
+                .on_change(move |value, _| sliding.set(value))
+                .width(200.0)],
+        ),
+        actions([
+            button("Cancel").on_press(|cx| cx.close_popover()),
+            button("Export").primary().on_press(|cx| cx.close_popover()),
+        ])
+        .leading(button("Defaults").on_press(move |_| {
+            first_delay.set("250".into());
+            first_level.set(40.0);
+        })),
+    ]);
+    dialog("Export", content.gap(theme.gap))
+        .closable()
+        .width(440.0)
 }
 
 fn main() -> lorius::gfx::Result<()> {

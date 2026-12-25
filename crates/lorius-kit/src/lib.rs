@@ -7,12 +7,15 @@
 
 mod badge;
 mod button;
+mod button_group;
 mod checkbox;
 mod choice;
+mod dialog;
 mod divider;
 mod float;
 #[path = "generated/icons.rs"]
 pub mod icons;
+mod list_row;
 mod menu;
 mod meter;
 mod radio;
@@ -28,10 +31,13 @@ use lorius_ui::App;
 
 pub use badge::{Badge, badge};
 pub use button::{Button, button};
+pub use button_group::{ButtonGroup, GroupItem, button_group};
 pub use checkbox::{Checkbox, checkbox};
 pub use choice::{Choice, choice};
+pub use dialog::{Actions, Dialog, actions, dialog};
 pub use divider::{Divider, divider};
 pub use float::{Float, float};
+pub use list_row::{ListRow, list_row};
 pub use menu::{Menu, menu};
 pub use meter::{Meter, meter};
 pub use radio::{RadioGroup, radio_group};
@@ -41,8 +47,8 @@ pub use slider::{Slider, slider};
 pub use switch::{Switch, switch};
 pub use text_field::{TextField, text_field};
 pub use theme::{
-    CheckboxStyles, Colors, Gloss, Icons, MenuStyles, MeterStyles, RadioStyles, SegmentedStyles,
-    SliderStyles, SwitchStyles, Theme, theme,
+    CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuStyles, MeterStyles, RadioStyles,
+    SegmentedStyles, SliderStyles, SwitchStyles, Theme, theme,
 };
 pub use tooltip::TooltipExt;
 

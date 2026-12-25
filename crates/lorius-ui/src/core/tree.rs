@@ -17,6 +17,7 @@ use crate::behavior::text_input::Field;
 use crate::core::arrange::Arrange;
 use crate::core::collection::CollectionNode;
 use crate::core::component::{AnyComponent, EventCx, InitCx, ViewCx, WindowInfo};
+use crate::core::dialogs::OpenDialog;
 use crate::core::element::{
     BuiltKind, CloseHandler, Common, DrawFn, Element, Interaction, Kind, Spec,
 };
@@ -71,6 +72,11 @@ pub(crate) struct Node {
     /// Popovers placed with the node.
     pub(crate) attached: Vec<usize>,
     pub(crate) shown: Option<Shown>,
+    /// Those a handler showed, on a component's own node.
+    pub(crate) dialogs: Vec<OpenDialog>,
+    /// Set where the node is a whole item of a collection that takes presses on it: whether that
+    /// is selected.
+    pub(crate) item: Option<bool>,
     /// Whose view the node is of; `None` for a component's own node.
     pub(crate) owner: Option<ComponentId>,
     pub(crate) layout: Layout,
@@ -91,9 +97,6 @@ pub(crate) struct Node {
     pub(crate) measured: Measured,
 }
 
-/// The conditions the view decides.
-const FROM_VIEW: [Condition; 2] = [Condition::SELECTED, Condition::DISABLED];
-
 impl Node {
     fn new(kind: NodeKind, key: Option<u64>, text_style: TextStyle) -> Self {
         Self {
@@ -103,6 +106,8 @@ impl Node {
             children: Vec::new(),
             attached: Vec::new(),
             shown: None,
+            dialogs: Vec::new(),
+            item: None,
             owner: None,
             layout: Layout::default(),
             look: Look::default(),
@@ -128,9 +133,15 @@ impl Node {
         self.condition.contains(Condition::DISABLED)
     }
 
+    /// Whether the view said so, of the element or of the item it is.
+    pub(crate) fn is_selected_by_view(&self) -> bool {
+        self.on.condition.contains(Condition::SELECTED) || self.item == Some(true)
+    }
+
     /// The conditions its look follows, `source` being those of the nearest state source.
     pub(crate) fn look_condition(&self, source: Condition) -> Condition {
-        self.condition | (source & self.on.inherit)
+        let inactive = self.item == Some(true) && !source.contains(Condition::FOCUS_WITHIN);
+        (self.condition | (source & self.on.inherit)).with(Condition::INACTIVE, inactive)
     }
 
     /// The box and radius outside which what is inside the node does not show.
@@ -163,8 +174,9 @@ impl Node {
             })
     }
 
-    fn takes_presses(&self) -> bool {
+    pub(crate) fn takes_presses(&self) -> bool {
         (self.on.on_click.is_some()
+            || self.item.is_some()
             || self.on.on_drag.is_some()
             || self.on.opens.is_some()
             || matches!(self.kind, NodeKind::TextInput(_)))
@@ -267,6 +279,7 @@ pub(crate) struct Tree {
     pub(crate) paint_dirty: bool,
     components: HashMap<ComponentId, Slot>,
     next_component: ComponentId,
+    next_popover: u64,
     pub(crate) dirty: Rc<Dirty>,
     pub(crate) requests: Rc<Requests>,
     pub(crate) window: WindowInfo,
@@ -289,12 +302,16 @@ pub(crate) struct Tree {
     pub(crate) focus_return: Option<NodeHandle>,
     /// Where the focus was as a context menu opened, to give it back.
     pub(crate) menu_return: Option<usize>,
+    /// The same for each dialog a handler showed.
+    pub(crate) dialog_returns: HashMap<usize, usize>,
     /// The node something is being made for to open.
     pub(crate) opening: Option<usize>,
     /// What was typed to find an item of a menu, and when the last of it was.
     pub(crate) typed: (String, Duration),
     /// A collection and the index of its item to focus once layout has built it.
     pub(crate) focus_item: Option<(usize, usize)>,
+    /// What handlers asked for as the focus moved, to do once it has.
+    pub(crate) asked: Vec<EventCx>,
     /// A node the scrollers around it move to show, such as one the focus moved to.
     pub(crate) reveal: Option<usize>,
     /// When the caret last moved, which its blinking starts from.
@@ -313,6 +330,7 @@ impl Tree {
             paint_dirty: true,
             components: HashMap::new(),
             next_component: 0,
+            next_popover: 0,
             dirty: Rc::default(),
             requests: Rc::default(),
             window: WindowInfo {
@@ -330,9 +348,11 @@ impl Tree {
             popover_opened: None,
             focus_return: None,
             menu_return: None,
+            dialog_returns: HashMap::new(),
             opening: None,
             typed: Default::default(),
             focus_item: None,
+            asked: Vec::new(),
             reveal: None,
             caret_since: Duration::ZERO,
             touch_last: false,
@@ -474,6 +494,8 @@ impl Tree {
             self.mark_focus_path();
         }
         self.menu_return.take_if(|back| *back == index);
+        self.dialog_returns
+            .retain(|&dialog, back| dialog != index && *back != index);
         for handle in &node.tracked {
             detach(handle, index);
         }
@@ -497,13 +519,15 @@ impl Tree {
             _ => {}
         }
         let shown = node.shown.map(|shown| shown.popover);
-        for child in node.children.into_iter().chain(node.attached).chain(shown) {
+        let dialogs = node.dialogs.into_iter().map(|dialog| dialog.popover);
+        let children = node.children.into_iter().chain(node.attached);
+        for child in children.chain(shown).chain(dialogs) {
             self.remove(child);
         }
     }
 
     /// Has widgets made of others say what they are made of, down to a node.
-    fn expand(&mut self, mut element: Element, owner: ComponentId) -> Spec {
+    pub(crate) fn expand(&mut self, mut element: Element, owner: ComponentId) -> Spec {
         let mut common = Common::default();
         loop {
             common = common.over(std::mem::take(element.common_mut()));
@@ -533,7 +557,7 @@ impl Tree {
         self.reconcile_spec(spec, existing, inherited, Some(owner))
     }
 
-    fn reconcile_spec(
+    pub(crate) fn reconcile_spec(
         &mut self,
         spec: Spec,
         existing: Option<usize>,
@@ -582,7 +606,9 @@ impl Tree {
             Kind::Canvas(draw) => (NodeKind::Canvas(draw), Vec::new()),
             Kind::Arranged { arrange, children } => (NodeKind::Arranged(arrange), children),
             Kind::Popover(spec) => {
+                self.next_popover += 1;
                 let node = PopoverNode {
+                    serial: self.next_popover,
                     form: spec.form,
                     on_dismiss: spec.on_dismiss,
                     moved: Point::default(),
@@ -655,6 +681,10 @@ impl Tree {
     ) -> Vec<Element> {
         let node = self.node_mut(index);
         let context = match node.kind {
+            NodeKind::Popover(PopoverNode {
+                form: Form::Dialog { .. },
+                ..
+            }) => Some("Popover Dialog"),
             NodeKind::Popover(_) => Some("Popover"),
             NodeKind::Collection(_) => Some("Collection"),
             NodeKind::TextInput(_) => Some("TextInput"),
@@ -666,22 +696,22 @@ impl Tree {
         if let NodeKind::TextInput(_) = node.kind {
             on.focusable = Focusable::TabAndClick;
         }
-        let mut condition = node.condition;
-        for from_view in FROM_VIEW {
-            condition = condition.with(from_view, on.condition.contains(from_view));
-        }
-        if on.condition.contains(Condition::DISABLED) {
-            condition = condition.with(Condition::HOVERED | Condition::PRESSED, false);
-        }
         let relayout = node.layout != common.layout;
-        let repaint = node.look != look
-            || node.condition != condition
+        let mut repaint = node.look != look
             || node.on.state_source != on.state_source
             || node.on.inherit != on.inherit;
         node.layout = common.layout;
         node.look = look;
-        node.condition = condition;
         node.on = on;
+        let disabled = node.on.condition.contains(Condition::DISABLED);
+        let mut condition = node
+            .condition
+            .with(Condition::SELECTED, node.is_selected_by_view())
+            .with(Condition::DISABLED, disabled);
+        if disabled {
+            condition = condition.with(Condition::HOVERED | Condition::PRESSED, false);
+        }
+        repaint |= std::mem::replace(&mut node.condition, condition) != condition;
         node.role = common.role;
         node.label = common.label;
         node.value = common.value;
@@ -854,6 +884,15 @@ impl Tree {
             let node = self.node_mut(index);
             node.layout = layout.clone();
             around = node.parent;
+        }
+        self.refresh_dialogs(node);
+    }
+
+    /// The node of the component whose view node `index` is of, or of the component it is.
+    pub(crate) fn component_around(&self, index: usize) -> Option<usize> {
+        match self.node(index).owner {
+            Some(owner) => self.components.get(&owner).map(|slot| slot.node),
+            None => Some(index),
         }
     }
 
@@ -1072,17 +1111,19 @@ impl Tree {
     /// Asks every [`on_close_request`](crate::InteractExt::on_close_request) whether the window
     /// may close; any can refuse.
     pub(crate) fn may_close(&mut self, request: CloseRequest) -> bool {
-        let handlers: Vec<CloseHandler> = self
+        let handlers: Vec<(usize, CloseHandler)> = self
             .nodes
             .iter()
-            .flatten()
-            .filter_map(|node| node.on.on_close_request.clone())
+            .enumerate()
+            .filter_map(|(index, node)| Some((index, node.as_ref()?.on.on_close_request.clone()?)))
             .collect();
         let mut cx = EventCx::default();
         let mut allowed = true;
-        for handler in handlers {
+        for (index, handler) in handlers {
+            cx.from = Some(index);
             allowed &= handler(request, &mut cx);
         }
+        self.follow(&mut cx);
         self.apply_focus_request(true);
         allowed || cx.close
     }
@@ -1114,12 +1155,18 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
         (NodeKind::Popover(old), NodeKind::Popover(new)) => {
             let changed = old.form != new.form;
             let moved = old.moved;
-            *old = PopoverNode { moved, ..new };
+            let serial = old.serial;
+            *old = PopoverNode {
+                serial,
+                moved,
+                ..new
+            };
             changed
         }
         (NodeKind::Collection(old), NodeKind::Collection(mut new)) => {
             new.built = std::mem::take(&mut old.built);
             new.cursor = old.cursor;
+            new.told = old.told;
             *old = new;
             true
         }

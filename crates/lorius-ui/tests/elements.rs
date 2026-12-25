@@ -110,6 +110,7 @@ fn targets_must_mean_one_that_can_be_pressed() {
             target: target.into(),
             secondary: false,
             count: 1,
+            held: String::new(),
         };
         app.try_run(&click).unwrap_err()
     };

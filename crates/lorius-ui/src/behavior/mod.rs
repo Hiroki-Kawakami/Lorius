@@ -9,6 +9,7 @@ pub(crate) mod choose;
 pub(crate) mod menu;
 pub(crate) mod open;
 pub(crate) mod press;
+pub(crate) mod select;
 pub(crate) mod slide;
 pub(crate) mod text_edit;
 pub(crate) mod text_handles;

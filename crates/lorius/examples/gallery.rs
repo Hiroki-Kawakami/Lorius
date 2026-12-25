@@ -89,7 +89,7 @@ struct Gallery;
 struct GalleryState {
     name: State<String>,
     greeting: State<String>,
-    picked: State<usize>,
+    picked: State<Selection<usize>>,
     dialog: State<bool>,
     level: State<f32>,
     list: NodeHandle,
@@ -102,7 +102,7 @@ impl Component for Gallery {
         GalleryState {
             name: state(String::new()),
             greeting: state("Nobody yet".into()),
-            picked: state(0),
+            picked: state(Selection::multiple()),
             dialog: state(false),
             level: state(0.4),
             list: cx.node_handle(),
@@ -151,22 +151,26 @@ fn line(colors: Colors) -> Box<Flex> {
 
 impl Gallery {
     fn list(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
-        let (picked, chosen) = (cx.read(&s.picked), s.picked.clone());
-        collection(10_000, ListLayout::rows(26.0), move |i, _| {
-            let chosen = chosen.clone();
-            row([text(format!("Item {i}")).max_lines(1)])
-                .role("row")
-                .align(Align::Center)
-                .padding_xy(8.0, 0.0)
-                .radius(5.0)
-                .selected(i == picked)
-                .focusable(Focusable::TabAndClick)
-                .when(Condition::HOVERED, |v| v.background(colors.raised))
-                .when(Condition::SELECTED, |v| {
-                    v.background(colors.accent).foreground(Color::rgb(0xffffff))
-                })
-                .on_click(move |_, _| chosen.set(i))
-        })
+        let picked = s.picked.clone();
+        collection(
+            keyed(0..10_000, |i| *i),
+            ListLayout::rows(26.0),
+            move |i, _| {
+                row([text(format!("Item {i}")).max_lines(1)])
+                    .role("row")
+                    .align(Align::Center)
+                    .padding_xy(8.0, 0.0)
+                    .radius(5.0)
+                    .when(Condition::HOVERED, |v| v.background(colors.raised))
+                    .when(Condition::SELECTED, |v| {
+                        v.background(colors.accent).foreground(Color::rgb(0xffffff))
+                    })
+                    .when(Condition::INACTIVE, |v| {
+                        v.background(colors.line).foreground(colors.text)
+                    })
+            },
+        )
+        .on_select(&cx.read(&s.picked), move |next, _| picked.set(next))
         .track(&s.list)
         .padding(8.0)
         .width(180.0)

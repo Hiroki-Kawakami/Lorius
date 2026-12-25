@@ -54,7 +54,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `icon` | an `Icon`: a character of a font made of pictures, in the color of text. It is a square a little larger than the text, unless a size is set |
 | `canvas` | a box to draw in with a `Painter` |
 | `scroll` | scrolls one element |
-| `collection` | scrolls many items, building only those near the view |
+| `collection` | scrolls [many items](#collections), building only those near the view |
 | `popover`, `popover_at`, `dialog` | over the window |
 | `arranged` | children placed by an `Arrange` of one's own |
 | `title_bar` | stands for the title bar of a window |
@@ -80,11 +80,56 @@ The order of calls matters only where two set the same thing: the later wins.
 
 `v` starts with nothing set. The closure runs at once and only its result is kept, so a change of condition runs no view. `FOCUS_VISIBLE` is the focus moved by the keyboard, the one to show a ring for, and `FOCUS_WITHIN` holds for everything around the focus too.
 
-Where several conditions hold, all of them show. Where they set the same thing, such as the background, the strongest wins, in whatever order they were written. From the weakest: `HOVERED`, `SELECTED`, `OPEN`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`. `OPEN` holds while a menu or a drop-down of the element shows. Joined ones, such as `SELECTED | HOVERED`, hold when all do and win over each of them alone.
+Where several conditions hold, all of them show. Where they set the same thing, such as the background, the strongest wins, in whatever order they were written. From the weakest: `HOVERED`, `SELECTED`, `INACTIVE`, `OPEN`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`. `INACTIVE` holds with `SELECTED` on an item of a collection while the focus is elsewhere. `OPEN` holds while a menu or a drop-down of the element shows. Joined ones, such as `SELECTED | HOVERED`, hold when all do and win over each of them alone.
 
 With `state_source` and `inherit_state`, a part follows the condition of what it is in, and leaves the pointer to that.
 
 `clip` keeps what an element holds inside its border and rounded corners.
+
+## Collections
+
+A collection takes the data, a layout and a function that makes the element of one item:
+
+```rust
+impl Keyed for Device {
+    type Key = u32;
+
+    fn key(&self) -> u32 {
+        self.id
+    }
+}
+
+let chosen = s.chosen.clone();
+collection(cx.read(&s.devices), ListLayout::rows(22.0), |device, _| text(&device.name))
+    .on_select(&cx.read(&s.chosen), move |next, _| chosen.set(next))
+    .on_open(|id, cx| show_device(id, cx))
+```
+
+The key says which item is which. By it, an item keeps its state, focus and selection when others come, go or change places. No two may have the same; a message tells if they do. The data is one of:
+
+- a `Vec<T>`, `Rc<[T]>` or `Rc<Vec<T>>` of something `Keyed`. An `Rc` spares copying a long list with each view.
+- `keyed(files, |file| file.path.clone())`, for what is not `Keyed` by itself
+- a range such as `0..10_000`, for items that are only numbers. They are told apart by position and cannot be selected or opened. With `keyed(0..10_000, |i| *i)` the number is the key.
+
+### Selecting
+
+A `Selection` holds the keys of what is selected: at most one with `Selection::single()`, any number with `Selection::multiple()`. The app keeps it and changes it as it likes. `on_select` tells the one that the user asks for, and only what the user does. Keys stay in it when their items are gone from the data, such as by a filter; `retain` takes them out.
+
+Items look selected by `Condition::SELECTED`, which the collection sets.
+
+| | |
+|---|---|
+| click, tap | selects only that item. Beside the items, it selects none |
+| `mod` and a click | adds the item or takes it away |
+| Shift and a click, Shift and up or down | selects from where the last selection began to there |
+| up, down, Home, End, Page Up, Page Down | go to an item and select only it |
+| `mod-a` | selects all |
+| secondary button, long press | selects the item first, unless it is selected already |
+| Enter, double click | `on_open` |
+
+With `single`, a click selects only that item whatever is held, and `mod-a` does nothing.
+
+A selection changed by the app neither scrolls nor moves the focus. The next time the focus comes to the collection, it starts at the item that was added last. To show an item, `track` a `NodeHandle` and call `scroll_to` with `ScrollTarget::key(&id)` or `ScrollTarget::Index(i)`.
 
 ## Layout
 
@@ -142,9 +187,9 @@ actions![Save, Rename];
 app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
 ```
 
-`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `DropDown`, `Collection`, `Popover`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `DropDown`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
 
-Tab goes through what is `focusable`. A collection counts once, and arrows move inside it.
+Tab goes through what is `focusable`. A collection counts once, and arrows move inside it. From one of its items, Tab goes on to the buttons in that item.
 
 ### Text input
 
@@ -152,7 +197,21 @@ Tab goes through what is `focusable`. A collection counts once, and arrows move 
 
 ## Popovers and dialogs
 
-They show for as long as a view places them. `on_dismiss` asks for them to go, after Escape or a press outside, and the view decides. The focus moves into them and returns when they go.
+A dialog is shown by a handler:
+
+```rust
+.on_press(|cx| {
+    cx.show_dialog(|cx| dialog("Rename", rename_form(cx)));
+})
+```
+
+The library keeps whether it shows. The closure runs again with each view, so the dialog follows the states it reads. `EventCx::close_popover` and Escape close it; with `on_dismiss` on the dialog, Escape runs that instead. It goes, too, when the component that showed it does.
+
+In a dialog, Enter presses what `confirms`, wherever the focus is, and Space what has the focus. Where nothing `confirms`, Enter presses nothing. In a menu or a drop-down opened from a dialog, Enter chooses as usual. This is the same on all systems.
+
+A view can place popovers and dialogs as well. They then show for as long as it does. `on_dismiss` asks for them to go, after Escape or a press outside, and the view decides.
+
+The focus moves into them and returns when they go.
 
 They are windows of the system, so they can reach beyond the window they belong to. A popover is moved or flipped to stay on the screen. While one is open, scrolling moves only what is in it, not what is behind.
 

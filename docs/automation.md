@@ -79,6 +79,8 @@ dialog 'Rename' > text-input focused
 
 It must mean exactly one element; otherwise the operation fails and lists what there is. Names must match as a whole.
 
+A click can be made with keys held down: `click_holding("shift")` in a test, `lorius click "list-item 'B'" mod-shift` from outside.
+
 Before the pointer goes to an element, what it is in scrolls to show it. The operation fails if the element is disabled or if something covers it.
 
 ## Fingers

@@ -201,25 +201,32 @@ pub struct Target<'a> {
 impl Target<'_> {
     #[track_caller]
     pub fn click(self) {
-        self.click_with(false, 1);
+        self.click_with(false, 1, "");
+    }
+
+    /// Clicks while the modifiers `held` are down, such as `mod` or `mod-shift`.
+    #[track_caller]
+    pub fn click_holding(self, held: &str) {
+        self.click_with(false, 1, held);
     }
 
     #[track_caller]
     pub fn double_click(self) {
-        self.click_with(false, 2);
+        self.click_with(false, 2, "");
     }
 
     #[track_caller]
     pub fn secondary_click(self) {
-        self.click_with(true, 1);
+        self.click_with(true, 1, "");
     }
 
     #[track_caller]
-    fn click_with(self, secondary: bool, count: u32) {
+    fn click_with(self, secondary: bool, count: u32, held: &str) {
         self.app.run(Operation::Click {
             target: self.query,
             secondary,
             count,
+            held: held.into(),
         });
     }
 

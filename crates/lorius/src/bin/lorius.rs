@@ -17,7 +17,8 @@ usage: lorius COMMAND
   find TARGET                tell of one element
   count TARGET               tell how many elements there are
   wait TARGET [SECONDS]      wait until there is one such element, 5 seconds by default
-  click TARGET               also double-click and secondary-click
+  click TARGET [HELD]        HELD is modifiers such as mod or mod-shift
+  double-click TARGET        also secondary-click
   tap TARGET [X Y]           with a finger, X and Y from its middle
   long-press TARGET          with a finger
   swipe TARGET [FX FY] X Y   move a finger by X and Y, from FX and FY off its middle
@@ -50,6 +51,7 @@ fn parse(args: &[String]) -> Option<Command> {
         target: target.into(),
         secondary,
         count,
+        held: String::new(),
     };
     let operation = match args[..] {
         ["wait", target] => return Some(Command::Wait(target.into(), Duration::from_secs(5))),
@@ -65,6 +67,12 @@ fn parse(args: &[String]) -> Option<Command> {
             target: target.into(),
         },
         ["click", target] => click(target, false, 1),
+        ["click", target, held] => Operation::Click {
+            target: target.into(),
+            secondary: false,
+            count: 1,
+            held: held.into(),
+        },
         ["double-click", target] => click(target, false, 2),
         ["secondary-click", target] => click(target, true, 1),
         ["tap", target] => Operation::Tap {

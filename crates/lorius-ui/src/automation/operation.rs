@@ -38,6 +38,9 @@ pub enum Operation {
         /// 2 for a double click.
         #[serde(default = "one")]
         count: u32,
+        /// Modifiers held meanwhile, such as `mod` or `mod-shift`.
+        #[serde(default)]
+        held: String,
     },
     /// Holds the primary button from the middle of the element on, moving by `x` and `y`.
     Drag { target: String, x: f32, y: f32 },
@@ -168,7 +171,12 @@ impl Operator<'_> {
                 target,
                 secondary,
                 count,
+                held,
             } => {
+                let modifiers = Keystroke::parse(&format!("{held}-enter"))
+                    .map_err(|e| format!("held keys {e}"))?
+                    .0
+                    .modifiers;
                 let (window, at) = self.point_at(target, true)?;
                 let button = if *secondary {
                     Button::Secondary
@@ -176,8 +184,8 @@ impl Operator<'_> {
                     Button::Primary
                 };
                 for count in 1..=(*count).max(1) {
-                    self.press(window, mouse(at), button, count);
-                    self.release(window, mouse(at), button, count);
+                    self.press_holding(window, mouse(at), button, count, modifiers);
+                    self.release_holding(window, mouse(at), button, count, modifiers);
                 }
             }
             Operation::Tap { target, x, y } => {
@@ -423,6 +431,21 @@ impl Operator<'_> {
     }
 
     fn press(&mut self, window: WindowId, at: Pointer, button: Button, count: u32) {
+        self.press_holding(window, at, button, count, Modifiers::default());
+    }
+
+    fn release(&mut self, window: WindowId, at: Pointer, button: Button, count: u32) {
+        self.release_holding(window, at, button, count, Modifiers::default());
+    }
+
+    fn press_holding(
+        &mut self,
+        window: WindowId,
+        at: Pointer,
+        button: Button,
+        count: u32,
+        modifiers: Modifiers,
+    ) {
         if !at.is_touch() {
             self.point(window, at, WindowEvent::PointerMoved);
         }
@@ -430,19 +453,26 @@ impl Operator<'_> {
             WindowEvent::PointerDown(PointerButton {
                 pointer,
                 button,
-                modifiers: Modifiers::default(),
+                modifiers,
                 count,
             })
         });
         self.settle();
     }
 
-    fn release(&mut self, window: WindowId, at: Pointer, button: Button, count: u32) {
+    fn release_holding(
+        &mut self,
+        window: WindowId,
+        at: Pointer,
+        button: Button,
+        count: u32,
+        modifiers: Modifiers,
+    ) {
         self.point(window, at, |pointer| {
             WindowEvent::PointerUp(PointerButton {
                 pointer,
                 button,
-                modifiers: Modifiers::default(),
+                modifiers,
                 count,
             })
         });

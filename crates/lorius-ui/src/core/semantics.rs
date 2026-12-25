@@ -87,7 +87,8 @@ impl Tree {
         let responds = on.on_click.is_some()
             || on.takes_secondary()
             || on.on_drag.is_some()
-            || on.focusable != Focusable::None;
+            || on.focusable != Focusable::None
+            || node.item.is_some();
         let role = match (&node.role, &node.kind) {
             (Some(role), _) => role,
             (None, NodeKind::Text(_)) => "text",
@@ -139,7 +140,8 @@ impl Tree {
 
 fn states(node: &Node) -> Vec<&'static str> {
     let is = |condition| node.condition.contains(condition);
-    let focusable = node.on.focusable != Focusable::None && !is(Condition::DISABLED);
+    let focusable = node.on.focusable != Focusable::None || node.item.is_some();
+    let focusable = focusable && !is(Condition::DISABLED);
     [
         (focusable, "focusable"),
         (is(Condition::FOCUSED), "focused"),

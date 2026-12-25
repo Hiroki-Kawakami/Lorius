@@ -5,8 +5,9 @@
 
 use lorius_gfx::{Color, Point};
 use lorius_ui::{
-    Align, Appearance, Built, Common, Condition, Element, Icon, Interact, Interaction, Justify,
-    Look, Paint, PaintExt, Style, TextStyle, ViewCx, Visual, Widget, icon, row, style, text,
+    Align, Appearance, Built, Common, Condition, Element, Icon, Interact, InteractExt, Interaction,
+    Justify, Look, Paint, PaintExt, Style, TextStyle, ViewCx, Visual, Widget, icon, row, style,
+    text,
 };
 
 use crate::theme::{BLACK, Theme, WHITE, control, face, fainter, rim, theme};
@@ -28,6 +29,7 @@ pub struct Button {
     label: String,
     icon: Option<Icon>,
     kind: Kind,
+    grouped: bool,
 }
 
 /// A button saying `label`, for [`on_press`](lorius_ui::PressExt::on_press). One that says
@@ -42,6 +44,7 @@ pub fn button(label: impl Into<String>) -> Box<Button> {
         label: label.into(),
         icon: None,
         kind: Kind::Plain,
+        grouped: false,
     })
 }
 
@@ -52,7 +55,13 @@ impl Button {
         self
     }
 
-    /// Stands out as what is most likely wanted. One in a view is enough.
+    pub(crate) fn in_group(mut self: Box<Self>) -> Box<Self> {
+        self.grouped = true;
+        self
+    }
+
+    /// Stands out as what is most likely wanted. One in a view is enough. In a dialog, Enter
+    /// presses it wherever the focus is.
     pub fn primary(mut self: Box<Self>) -> Box<Self> {
         self.kind = Kind::Primary;
         self
@@ -106,6 +115,14 @@ impl Widget for Button {
         };
         // What the theme sets for all buttons goes under the face of the kinds that stand out.
         let mut look = match self.kind {
+            kind if self.grouped => {
+                let look = all(shape).style(quiet(&theme));
+                match kind {
+                    Kind::Primary => look.foreground(theme.colors.accent),
+                    Kind::Danger => look.foreground(theme.colors.danger),
+                    Kind::Plain | Kind::Quiet => look,
+                }
+            }
             Kind::Plain => all(shape.style(plain(&theme))),
             Kind::Primary => all(shape)
                 .style(solid(&theme, theme.colors.accent_solid))
@@ -117,7 +134,9 @@ impl Widget for Button {
         };
         let is_selected = self.interaction.condition().contains(Condition::SELECTED);
         if is_selected && matches!(self.kind, Kind::Plain | Kind::Quiet) {
-            look = look.style(selected(&theme)).style(theme.selected.clone());
+            look = look
+                .style(selected(&theme, !self.grouped))
+                .style(theme.selected.clone());
         }
         let mut shown: Vec<Element> = Vec::new();
         if let Some(of) = self.icon {
@@ -130,6 +149,9 @@ impl Widget for Button {
         }
         let mut element = row([]).children(shown).style(look).look(self.look);
         *element.interaction_mut() = self.interaction;
+        if let Kind::Primary = self.kind {
+            element = element.confirms();
+        }
         element.into()
     }
 }
@@ -178,7 +200,7 @@ fn solid(theme: &Theme, color: Color) -> Style {
         .style(disabled(theme))
 }
 
-fn selected(theme: &Theme) -> Style {
+fn selected(theme: &Theme, boxed: bool) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     let accent = colors.accent;
     let (glint, line) = match theme.appearance {
@@ -186,17 +208,21 @@ fn selected(theme: &Theme) -> Style {
         Appearance::Light => (accent.alpha(0.28), accent.alpha(0.75)),
     };
     let tint = |strength| face(accent.alpha(strength), NO_SHEEN);
-    style()
+    let tinted = style()
         .foreground(accent.mix(colors.ink, 0.35))
         .background(tint(0.22))
+        .when(Condition::HOVERED, |v| v.background(tint(0.3)))
+        .when(Condition::PRESSED, |v| v.background(tint(0.38)));
+    if !boxed {
+        return tinted;
+    }
+    tinted
         .border(gloss.rim, rim(glint, line))
         .inner_shadow(Point::default(), 3.0, gloss.glow.alpha(0.0))
         .when(Condition::HOVERED, |v| {
-            v.background(tint(0.3)).border(gloss.rim, rim(glint, line))
+            v.border(gloss.rim, rim(glint, line))
         })
-        .when(Condition::PRESSED, |v| {
-            v.background(tint(0.38)).border(gloss.rim, rim(line, line))
-        })
+        .when(Condition::PRESSED, |v| v.border(gloss.rim, rim(line, line)))
 }
 
 /// Only an outline, whatever the button is.

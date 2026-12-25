@@ -63,6 +63,8 @@ pub(crate) enum Form {
 
 /// Holds its content as its only child, in the window's coordinates.
 pub(crate) struct PopoverNode {
+    /// Higher than those of the ones made before it.
+    pub(crate) serial: u64,
     pub(crate) form: Form,
     pub(crate) on_dismiss: Option<EventHandler>,
     /// How far the user moved a dialog from where layout puts it.
@@ -140,10 +142,14 @@ pub struct Dialog {
 }
 
 /// `content` in a window of its own over the middle of the window, for as long as a view places
-/// it. What is under it takes neither the pointer nor the keyboard.
+/// it, or shown by a handler with [`show_dialog`](EventCx::show_dialog). What is under it takes
+/// neither the pointer nor the keyboard.
 ///
-/// The focus moves to its first text field, or to the dialog itself, where Enter sends
-/// [`Confirm`](crate::Confirm). Escape asks [`on_dismiss`](Dialog::on_dismiss) to take it away.
+/// The focus moves to its first text field, or to the dialog itself. Wherever it is in there,
+/// Enter sends [`Confirm`](crate::Confirm), which presses what
+/// [`confirms`](crate::InteractExt::confirms); Space presses what has the focus. Escape asks
+/// [`on_dismiss`](Dialog::on_dismiss) to take it away. It is as large as its content, unless
+/// `width`, `min_width` or `max_width` is set on it.
 pub fn dialog(title: impl Into<String>, content: Element) -> Box<Dialog> {
     Box::new(Dialog {
         common: Common::default(),
@@ -194,25 +200,39 @@ impl Widget for Dialog {
 }
 
 impl Tree {
-    /// The popovers and dialogs shown, bottom to top: each after the one it was placed in.
+    /// The popovers and dialogs shown, bottom to top: each after the one it was placed in, and
+    /// those handlers showed after the others, in the order they were.
     pub(crate) fn popovers(&self) -> Vec<usize> {
-        fn visit(tree: &Tree, index: usize, out: &mut Vec<usize>) {
+        fn visit(tree: &Tree, index: usize, out: &mut Vec<usize>, later: &mut Vec<usize>) {
             let node = tree.node(index);
             if let NodeKind::Popover(_) = node.kind {
                 out.push(index);
             }
             for &child in node.children.iter().chain(&node.attached) {
-                visit(tree, child, out);
+                visit(tree, child, out, later);
             }
             if let Some(shown) = node.shown {
-                visit(tree, shown.popover, out);
+                visit(tree, shown.popover, out, later);
             }
+            later.extend(node.dialogs.iter().map(|dialog| dialog.popover));
         }
         let mut out = Vec::new();
-        if let Some(root) = self.root {
-            visit(self, root, &mut out);
+        let mut later = Vec::new();
+        let mut next = self.root;
+        while let Some(index) = next {
+            visit(self, index, &mut out, &mut later);
+            let first = (0..later.len()).min_by_key(|&at| self.serial(later[at]));
+            next = first.map(|at| later.swap_remove(at));
         }
         out
+    }
+
+    /// Tells popover `index` from others that had or will have its index.
+    pub(crate) fn serial(&self, index: usize) -> u64 {
+        match &self.node(index).kind {
+            NodeKind::Popover(popover) => popover.serial,
+            _ => 0,
+        }
     }
 
     /// [`popovers`](Self::popovers) without hints, which take no input.
@@ -278,14 +298,21 @@ impl Tree {
             self.close_flyout(opener);
             return true;
         }
-        let mut cx = EventCx::default();
-        if let NodeKind::Popover(PopoverNode {
-            on_dismiss: Some(handler),
-            ..
-        }) = &self.node(index).kind
-        {
-            Rc::clone(handler)(&mut cx);
+        let NodeKind::Popover(node) = &self.node(index).kind else {
+            return true;
+        };
+        let mut cx = EventCx {
+            from: Some(index),
+            ..EventCx::default()
+        };
+        let own = self.is_from_handler(index);
+        match node.on_dismiss.clone() {
+            Some(handler) => handler(&mut cx),
+            None => cx.close_popover = own,
         }
+        // One that a view placed would be asked again.
+        cx.close_popover &= own;
+        self.follow(&mut cx);
         !cx.close
     }
 
@@ -322,7 +349,15 @@ impl Pass<'_> {
                         ..SafeArea::default()
                     };
                 }
-                let size = self.measure(content, Offer::within(window), reach);
+                let layout = &self.tree.node(index).layout;
+                let (own, least) = (layout.width, layout.min_width.unwrap_or(0.0));
+                let most = own.or(layout.max_width).unwrap_or(f32::INFINITY);
+                let room = Size {
+                    width: most.min(window.width),
+                    ..window
+                };
+                let mut size = self.measure(content, Offer::within(room), reach);
+                size.width = own.unwrap_or(size.width.max(least)).min(window.width);
                 let x = ((window.width - size.width) / 2.0).round() + moved.x;
                 let y = ((window.height - size.height) / 2.0).round() + moved.y;
                 (Rect::new(x, y, size.width, size.height), reach)

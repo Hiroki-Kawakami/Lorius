@@ -11,7 +11,7 @@ use lorius_gfx::{Point, Rect, Size};
 
 use crate::core::component::ViewCx;
 use crate::core::element::{Built, Common, Element, Interaction, Kind, Widget, impl_widget};
-use crate::core::focus::ScrollTarget;
+use crate::core::focus::{ItemHash, ScrollTarget};
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
@@ -250,11 +250,16 @@ impl Pass<'_> {
                 x: node.scroll.content.width,
                 y: node.scroll.content.height,
             },
-            ScrollTarget::Index(item) => {
+            ScrollTarget::Index(_) | ScrollTarget::Key(_) => {
                 let NodeKind::Collection(collection) = &node.kind else {
                     return;
                 };
-                let Some(frame) = collection.layout.frame_of(item) else {
+                let item = match target {
+                    ScrollTarget::Key(ItemHash(key)) => collection.position(key),
+                    ScrollTarget::Index(item) => Some(item),
+                    _ => None,
+                };
+                let Some(frame) = item.and_then(|item| collection.layout.frame_of(item)) else {
                     return;
                 };
                 // Clear of the padding, which the safe area is part of.

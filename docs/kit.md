@@ -44,6 +44,7 @@ What can be set on any element works on all of them too, with the same methods: 
 | | |
 |---|---|
 | `button` | `primary` for what is most likely wanted, `danger` for what cannot be undone, `quiet` for one without a box. `icon` shows one before the label; without a label, `button("")` is a square, and `label` has to name it. `on_press` runs on a click, a tap, Space and Enter. `selected` shows that what a plain or quiet one stands for is on |
+| `button_group` | buttons in one box, for what belongs together, with a `divider` where one is wanted. Each has a face only while it is hovered, pressed or selected |
 | `text_field` | `leading` and `trailing` put an icon or a unit inside, `invalid` marks it. It has a menu to cut, copy and paste, unless `context_menu` sets another. The rest is as on `text_input` |
 | `slider` | a value in a range, any or by `step`. Arrow keys, Home and End move it |
 | `checkbox` | on or off, with text beside it that can be pressed too. While it is checked, `mixed` shows that only some of what it stands for is |
@@ -51,6 +52,9 @@ What can be set on any element works on all of them too, with the same methods: 
 | `radio_group` | one of several, below each other |
 | `segmented` | one of several, side by side in one box |
 | `select` | one of several, which show when it is pressed. `placeholder` shows while none is chosen |
+| `list_row` | a line of a [list](#lists), with anything in it. Alone, `on_press` makes it a button |
+| `dialog` | a [dialog](#dialogs) with a heading, around anything. `closable` shows the system's close button |
+| `actions` | the buttons at the end of a dialog |
 | `menu` | what can be done, in a `context_menu` or a `drop_down` |
 | `float` | the same surface around anything else |
 | `tooltip` | set on a part or any element: words that show when a mouse rests on it |
@@ -80,6 +84,44 @@ A checkbox for several things is checked while any of them is, and mixed while n
 ```rust
 checkbox("All", any).mixed(!all).on_change(move |on, _| set_every(on))
 ```
+
+## Lists
+
+`list_row` gives the items of a [collection](ui.md#collections) their height and the looks of being hovered, selected and focused:
+
+```rust
+collection(cx.read(&s.devices), ListLayout::rows(theme.row), |device, _| {
+    list_row([icon(icons::USB), text(&device.name).grow(1.0), text(device.state())])
+})
+.on_select(&cx.read(&s.chosen), move |next, _| chosen.set(next))
+```
+
+What is selected is gray while the focus is elsewhere.
+
+## Dialogs
+
+```rust
+button("Rename…").on_press(move |cx| {
+    let (draft, name) = (draft.clone(), name.clone());
+    cx.show_dialog(move |cx| {
+        let (typed, done, name) = (draft.clone(), draft.clone(), name.clone());
+        dialog("Rename", column([
+            text_field(cx.read(&draft)).on_change(move |text, _| typed.set(text.into())),
+            actions([
+                button("Cancel").on_press(|cx| cx.close_popover()),
+                button("Rename").primary().on_press(move |cx| {
+                    name.set(done.get());
+                    cx.close_popover();
+                }),
+            ]),
+        ]))
+    });
+})
+```
+
+`actions` lines the buttons up at the right, in the order given, on every system. `leading` puts one at the left, away from the others. Enter presses the `primary` one, wherever it stands and wherever the focus is; Space presses the one with the focus. A `danger` one is never pressed by Enter, so a dialog that asks before something is lost has no `primary`. What else keys do is in [ui.md](ui.md#popovers-and-dialogs).
+
+A dialog is as wide as what is in it, up to 440 points, unless `width` or `max_width` is set.
 
 ## Menus
 
@@ -122,11 +164,15 @@ cx.provide(theme);
 | `colors` | by role. `set_accent` sets both accents from a hue of OKLCH in degrees, so that white text on them can be read at any |
 | `gloss` | the faces, lines and light that parts share |
 | `text`, `mono`, `gap` | for the app's own elements as much as for the parts. `set_text_size` sets sizes and line heights |
+| `row` | the height of a `list_row`, for the layout of its list too |
 | `icons` | what parts show by themselves: `check` in checkboxes and menus, `mixed` in checkboxes, `open` in selects, `submenu` in menus |
 | `control` | a `Style` for buttons, fields, selects and the box of `segmented`, which leaves its padding out. Sliders take its height |
 | `button`, `field`, `select` | over `control` |
 | `primary`, `danger`, `quiet` | over `button`, each for its kind |
 | `selected` | over `button` and `quiet`, while selected |
+| `button_group` | for the box around the buttons, over `control`, whose padding it leaves out |
+| `list_row` | a `Style` |
+| `dialog` | for `whole`, for the `title`, and for the `actions`, whose padding keeps them off what is above |
 | `slider` | a `Style` each for `whole`, `track`, `filled` and `thumb` |
 | `checkbox` | for `whole`, `square` and `mark` |
 | `radio` | for `whole`, and for the `item`, `circle` and `dot` of each choice |

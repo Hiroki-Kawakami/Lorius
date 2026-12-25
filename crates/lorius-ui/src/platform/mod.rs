@@ -138,6 +138,12 @@ impl Modifiers {
         alt: false,
         meta: cfg!(target_os = "macos"),
     };
+
+    /// Whether the one shortcuts use is held.
+    pub(crate) fn is_shortcut(self) -> bool {
+        let with = Self::SHORTCUT;
+        self.control && with.control || self.meta && with.meta
+    }
 }
 
 /// What points. Only a mouse and a pen can be over something without pressing it.

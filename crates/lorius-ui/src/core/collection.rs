@@ -5,23 +5,27 @@
 
 //! Lists and grids of many items, of which only those in view are built.
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
-use lorius_gfx::{Rect, Size};
+use lorius_gfx::{Point, Rect, Size};
 
-use crate::core::component::ViewCx;
+use crate::behavior::select::{Pick, Selecting, Selection};
+use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{
-    Built, Common, Element, Interaction, IntoElement, Kind, Widget, hash_of, impl_widget,
+    Built, Common, Element, Interact, Interaction, IntoElement, Kind, Paint, Widget, hash_of,
 };
 use crate::core::geometry::RectExt;
+use crate::core::items::KeyedItems;
 use crate::core::layout::Pass;
 use crate::core::safe_area::Reach;
 use crate::core::state::ComponentId;
-use crate::core::style::{Direction, Look};
-use crate::core::tree::NodeKind;
+use crate::core::style::{Condition, Direction, Look};
+use crate::core::tree::{NodeKind, Tree};
+use crate::platform::Modifiers;
 
 /// A way an arrow key moves the focus among items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,60 +273,105 @@ impl CollectionLayout for GridLayout {
 
 pub(crate) type ItemBuilder = Rc<dyn Fn(usize, &mut ViewCx) -> Element>;
 pub(crate) type ItemKey = Rc<dyn Fn(usize) -> u64>;
+pub(crate) type ItemHandler = Rc<dyn Fn(usize, &mut EventCx)>;
 
 pub(crate) struct CollectionSpec {
     pub(crate) count: usize,
     pub(crate) layout: Box<dyn CollectionLayout>,
     pub(crate) item: ItemBuilder,
-    pub(crate) key_of: Option<ItemKey>,
+    pub(crate) key: ItemKey,
+    pub(crate) selecting: Option<Selecting>,
+    pub(crate) on_open: Option<ItemHandler>,
 }
 
-pub struct Collection {
+/// `K` is what tells its items apart.
+pub struct Collection<K> {
     common: Common,
     look: Look,
     interaction: Interaction,
+    key: Rc<dyn Fn(usize) -> K>,
     spec: CollectionSpec,
 }
 
-impl_widget!(Collection);
-
-/// `count` items placed by `layout`, scrolling where they run past the box, which takes the
-/// room it is given. `item` builds the items in view and a little around it, those that come
-/// into view as it scrolls, and all of them again with each view. The arrow keys move the focus
-/// among them. Its padding scrolls with the items and keeps clear of the safe area.
-pub fn collection<E: IntoElement>(
-    count: usize,
+/// `items` placed by `layout`, scrolling where they run past the box, which takes the room it
+/// is given. `item` builds those in view and a little around it, those that come into view as it
+/// scrolls, and all of them again with each view. The arrow keys move the focus among them. Its
+/// padding scrolls with the items and keeps clear of the safe area.
+///
+/// An item keeps its state and the focus by its key while others come and go before it. Of a
+/// range, such as `0..n`, they stay with the position.
+pub fn collection<S: KeyedItems, E: IntoElement>(
+    items: S,
     layout: impl CollectionLayout,
-    item: impl Fn(usize, &mut ViewCx) -> E + 'static,
-) -> Box<Collection> {
+    item: impl Fn(&S::Item, &mut ViewCx) -> E + 'static,
+) -> Box<Collection<S::Key>> {
+    let items = Rc::new(items);
+    let (built, hashed, keyed) = (Rc::clone(&items), Rc::clone(&items), Rc::clone(&items));
     Box::new(Collection {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
+        key: Rc::new(move |index| keyed.key(index)),
         spec: CollectionSpec {
-            count,
+            count: items.len(),
             layout: Box::new(layout),
-            item: Rc::new(move |index, cx| item(index, cx).into_element()),
-            key_of: None,
+            item: Rc::new(move |index, cx| item(built.get(index).borrow(), cx).into_element()),
+            key: Rc::new(move |index| hash_of(hashed.key(index))),
+            selecting: None,
+            on_open: None,
         },
     })
 }
 
-impl Collection {
-    /// What tells the items apart, so that one keeps its state while others come and go before
-    /// it. Without it an item is its index.
-    pub fn key_of<K: Hash>(mut self: Box<Self>, key: impl Fn(usize) -> K + 'static) -> Box<Self> {
-        self.spec.key_of = Some(Rc::new(move |index| hash_of(key(index))));
+impl<K: 'static> Collection<K> {
+    /// Shows the items in `selection` as [`selected`](crate::InteractExt::selected), and runs
+    /// with another when the user selects by presses or keys. The view keeps it up to date, and
+    /// anything may change it. A press on something in an item that takes presses itself selects
+    /// nothing.
+    pub fn on_select(
+        mut self: Box<Self>,
+        selection: &Selection<K>,
+        handler: impl Fn(Selection<K>, &mut EventCx) + 'static,
+    ) -> Box<Self>
+    where
+        K: Clone + Eq + Hash,
+    {
+        let key = Rc::clone(&self.key);
+        self.spec.selecting = Some(Selecting::new(selection, self.spec.count, key, handler));
+        self
+    }
+
+    /// Runs with the key of an item on a double click, or on Enter with the focus on it. In a
+    /// dialog Enter is the dialog's.
+    pub fn on_open(mut self: Box<Self>, handler: impl Fn(K, &mut EventCx) + 'static) -> Box<Self>
+    where
+        K: Clone + Eq + Hash,
+    {
+        let key = Rc::clone(&self.key);
+        self.spec.on_open = Some(Rc::new(move |index, cx| handler(key(index), cx)));
         self
     }
 }
 
-impl Widget for Collection {
+impl<K: 'static> Paint for Collection<K> {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl<K: 'static> Interact for Collection<K> {
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        &mut self.interaction
+    }
+}
+
+impl<K: 'static> Widget for Collection<K> {
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+    fn build(mut self: Box<Self>, _: &mut ViewCx) -> Built {
+        self.interaction.state_source |= self.spec.selecting.is_some();
         Built::spec(Kind::Collection(self.spec), self.look, self.interaction)
     }
 }
@@ -332,7 +381,9 @@ pub(crate) struct CollectionNode {
     pub(crate) count: usize,
     pub(crate) layout: Box<dyn CollectionLayout>,
     pub(crate) item: ItemBuilder,
-    pub(crate) key_of: Option<ItemKey>,
+    pub(crate) key: ItemKey,
+    pub(crate) selecting: Option<Selecting>,
+    pub(crate) on_open: Option<ItemHandler>,
     /// The component whose view placed the collection.
     pub(crate) owner: ComponentId,
     /// By key, the index and node of each item built.
@@ -342,6 +393,8 @@ pub(crate) struct CollectionNode {
     /// The item the focus is in, or was in last, by key and index: where Tab comes back to. It
     /// stays built wherever the collection scrolls.
     pub(crate) cursor: Option<(u64, usize)>,
+    /// Whether it told that items share a key.
+    pub(crate) told: bool,
 }
 
 impl CollectionNode {
@@ -350,18 +403,29 @@ impl CollectionNode {
             count: spec.count,
             layout: spec.layout,
             item: spec.item,
-            key_of: spec.key_of,
+            key: spec.key,
+            selecting: spec.selecting,
+            on_open: spec.on_open,
             owner,
             built: HashMap::new(),
             stale: true,
             cursor: None,
+            told: false,
         }
     }
 
     pub(crate) fn key(&self, index: usize) -> u64 {
-        self.key_of
-            .as_ref()
-            .map_or(index as u64, |key_of| key_of(index))
+        (self.key)(index)
+    }
+
+    /// The index of the item whose key has the hash `key`.
+    pub(crate) fn position(&self, key: u64) -> Option<usize> {
+        (0..self.count).find(|&index| self.key(index) == key)
+    }
+
+    /// Whether its items as wholes take presses and the focus.
+    pub(crate) fn takes_items(&self) -> bool {
+        self.selecting.is_some() || self.on_open.is_some()
     }
 
     /// Follows the cursor's item after items came and went, or keeps the index when it is gone.
@@ -372,11 +436,209 @@ impl CollectionNode {
         if self.count == 0 {
             self.cursor = None;
         } else if index >= self.count || self.key(index) != key {
-            let found = (0..self.count).find(|&i| self.key(i) == key);
-            let index = found.unwrap_or(index.min(self.count - 1));
+            let index = self.position(key).unwrap_or(index.min(self.count - 1));
             self.cursor = Some((self.key(index), index));
         }
     }
+}
+
+/// How far from items, in points, a press is still for them and not for what is behind.
+const NEAR: f32 = 4.0;
+
+impl Tree {
+    fn collection_of(&self, index: usize) -> Option<&CollectionNode> {
+        match &self.node(index).kind {
+            NodeKind::Collection(collection) => Some(collection),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn takes_items(&self, index: usize) -> bool {
+        self.collection_of(index)
+            .is_some_and(CollectionNode::takes_items)
+    }
+
+    /// The element node `index` shows: of a component, the root of its view.
+    pub(crate) fn element_of(&self, mut index: usize) -> usize {
+        while let NodeKind::Component(_) = self.node(index).kind
+            && let Some(&child) = self.node(index).children.first()
+        {
+            index = child;
+        }
+        index
+    }
+
+    /// `item` tells whether the item of a collection that node `index` shows is selected; it is
+    /// `None` where the collection takes no items as wholes.
+    fn mark_item(&mut self, index: usize, item: Option<bool>) {
+        let element = self.element_of(index);
+        let node = self.node_mut(element);
+        node.item = item;
+        node.condition = node
+            .condition
+            .with(Condition::SELECTED, node.is_selected_by_view());
+    }
+
+    /// The innermost item on `path` that a collection takes as a whole, as the collection and
+    /// the item's index.
+    fn item_on(&self, path: &[usize]) -> Option<(usize, usize)> {
+        path.windows(2).rev().find_map(|pair| {
+            let collection = self.collection_of(pair[0]).filter(|c| c.takes_items())?;
+            let (index, _) = collection
+                .built
+                .values()
+                .find(|(_, node)| *node == pair[1])?;
+            Some((pair[0], *index))
+        })
+    }
+
+    /// The collection that takes a press on `path` for the selection, and the index of the item
+    /// it is on, or `None` for a press beside the items.
+    fn item_pressed(&self, path: &[usize], at: Point) -> Option<(usize, Option<usize>)> {
+        let taker = path.iter().rfind(|&&i| self.node(i).takes_presses());
+        if let Some(&taker) = taker
+            && self.node(taker).item.is_some()
+        {
+            let (collection, item) = self.item_on(path)?;
+            return Some((collection, Some(item)));
+        }
+        let &last = path.last()?;
+        let collection = self.collection_of(last).filter(|c| c.takes_items())?;
+        let node = self.node(last);
+        let near = Rect::new(
+            at.x - node.frame.x - node.padding.left + node.scroll.offset.x - NEAR,
+            at.y - node.frame.y - node.padding.top + node.scroll.offset.y - NEAR,
+            2.0 * NEAR,
+            2.0 * NEAR,
+        );
+        let beside = collection.layout.items_in(near).is_empty();
+        beside.then_some((last, None))
+    }
+
+    /// Selects what a press on `path` at `at` is for.
+    pub(crate) fn select_pressed(
+        &mut self,
+        path: &[usize],
+        at: Point,
+        secondary: bool,
+        modifiers: Modifiers,
+        cx: &mut EventCx,
+    ) {
+        let Some((collection, item)) = self.item_pressed(path, at) else {
+            return;
+        };
+        let pick = match item {
+            None if secondary => return,
+            None => Pick::Nothing,
+            Some(item) if secondary => {
+                let collection = self.collection_of(collection);
+                let selecting = collection.and_then(|c| c.selecting.as_ref());
+                if selecting.is_some_and(|s| (s.is_selected)(item)) {
+                    return;
+                }
+                Pick::Only(item)
+            }
+            Some(item) if modifiers.shift => Pick::Through(item),
+            Some(item) if modifiers.is_shortcut() => Pick::Toggle(item),
+            Some(item) => Pick::Only(item),
+        };
+        self.pick(collection, pick, cx);
+    }
+
+    /// Returns false when nothing in collection `index` is selected.
+    pub(crate) fn pick(&mut self, index: usize, pick: Pick, cx: &mut EventCx) -> bool {
+        let collection = self.collection_of(index);
+        let Some(selecting) = collection.and_then(|c| c.selecting.as_ref()) else {
+            return false;
+        };
+        let handler = Rc::clone(&selecting.pick);
+        cx.from = Some(index);
+        handler(pick, cx);
+        true
+    }
+
+    /// Opens the innermost item on `path`. Returns false when nothing does.
+    pub(crate) fn open_item(&mut self, path: &[usize], cx: &mut EventCx) -> bool {
+        let Some((index, item)) = self.item_on(path) else {
+            return false;
+        };
+        let collection = self.collection_of(index);
+        let Some(handler) = collection.and_then(|c| c.on_open.clone()) else {
+            return false;
+        };
+        cx.from = Some(index);
+        handler(item, cx);
+        true
+    }
+
+    /// The node of the item of collection `index` that the focus is in.
+    pub(crate) fn focused_item(&self, index: usize) -> Option<usize> {
+        let path = self.focus.map(|focus| self.path_to(focus))?;
+        let at = path.iter().position(|&i| i == index)?;
+        path.get(at + 1).copied()
+    }
+
+    /// Of collection `index`, the item the focus goes to when it comes from outside: the one
+    /// selected last, or else where it was before.
+    pub(crate) fn entry(&self, index: usize) -> usize {
+        let Some(collection) = self.collection_of(index) else {
+            return 0;
+        };
+        let selecting = collection.selecting.as_ref();
+        let last = selecting
+            .filter(|_| self.focused_item(index).is_none())
+            .and_then(|selecting| (selecting.last)());
+        last.unwrap_or_else(|| collection.cursor.map_or(0, |(_, item)| item))
+    }
+
+    /// The item of collection `index` that `to` leads to from where the focus is in it.
+    pub(crate) fn item_toward(&self, index: usize, to: Travel) -> Option<usize> {
+        let collection = self.collection_of(index).filter(|c| c.count > 0)?;
+        let Some((_, from)) = collection.cursor else {
+            return Some(0);
+        };
+        let layout = &collection.layout;
+        let (forward, view) = match to {
+            Travel::By(toward) => return layout.neighbor(from, toward),
+            Travel::First => return Some(0),
+            Travel::Last => return Some(collection.count - 1),
+            Travel::Page { forward } => {
+                let node = self.node(index);
+                (forward, node.frame.inset(node.padding).size())
+            }
+        };
+        let start = layout.frame_of(from)?;
+        let ways = if forward {
+            [Toward::Down, Toward::Right]
+        } else {
+            [Toward::Up, Toward::Left]
+        };
+        ways.into_iter().find_map(|toward| {
+            let far = |frame: Rect| match toward {
+                Toward::Down | Toward::Up => (frame.y - start.y).abs() + frame.height > view.height,
+                _ => (frame.x - start.x).abs() + frame.width > view.width,
+            };
+            let mut to = layout.neighbor(from, toward)?;
+            while let Some(next) = layout.neighbor(to, toward)
+                && !layout.frame_of(next).is_none_or(far)
+            {
+                to = next;
+            }
+            Some(to)
+        })
+    }
+}
+
+/// How a key moves the focus among items.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Travel {
+    By(Toward),
+    First,
+    Last,
+    /// As far as shows at once.
+    Page {
+        forward: bool,
+    },
 }
 
 impl Pass<'_> {
@@ -425,13 +687,30 @@ impl Pass<'_> {
             wanted.push((key, i, frame));
         }
         wanted.sort_by_key(|(_, i, _)| *i);
+        let mut keys = HashSet::new();
+        for (key, i, _) in &mut wanted {
+            if !keys.insert(*key) {
+                if !std::mem::replace(&mut collection.told, true) {
+                    eprintln!("[lorius] collection: item {i} has the key of another");
+                }
+                *key = hash_of((*key, *i));
+            }
+        }
+        let takes_items = collection.takes_items();
+        let selected: Vec<bool> = wanted
+            .iter()
+            .map(|&(_, i, _)| {
+                let selecting = collection.selecting.as_ref();
+                selecting.is_some_and(|selecting| (selecting.is_selected)(i))
+            })
+            .collect();
         let stale = std::mem::take(&mut collection.stale);
         let mut previous = std::mem::take(&mut collection.built);
         let (item, owner) = (Rc::clone(&collection.item), collection.owner);
 
         let mut built = HashMap::new();
         let mut children = Vec::with_capacity(wanted.len());
-        for (key, i, frame) in wanted {
+        for ((key, i, frame), selected) in wanted.into_iter().zip(selected) {
             let node = match previous.remove(&key) {
                 Some((was, node)) if was == i && !stale => node,
                 kept => {
@@ -445,6 +724,7 @@ impl Pass<'_> {
                 }
             };
             self.tree.node_mut(node).parent = Some(index);
+            self.tree.mark_item(node, takes_items.then_some(selected));
             built.insert(key, (i, node));
             children.push(node);
             let frame = Rect {

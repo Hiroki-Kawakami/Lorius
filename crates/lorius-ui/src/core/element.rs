@@ -175,6 +175,7 @@ pub struct Interaction {
     pub(crate) actions: Vec<(TypeId, ActionHandler)>,
     pub(crate) focusable: Focusable,
     pub(crate) window_drag: bool,
+    pub(crate) confirms: bool,
     pub(crate) state_source: bool,
     pub(crate) inherit: Condition,
 }
@@ -362,6 +363,9 @@ interact_methods! {
     fn focusable(focusable: Focusable) => |on| on.focusable = focusable;
     /// Names a context of the keymap for while the focus is on the element or inside it.
     fn key_context(context: &str) => |on| on.key_context = Some(context.into());
+    /// In a dialog, has Enter press the element wherever the focus is, unless something handles
+    /// [`Confirm`](crate::Confirm). Of several, the first that is not disabled is pressed.
+    fn confirms() => |on| on.confirms = true;
     /// Dragging from the element moves the window, and a double click does what one on a title
     /// bar does, where nothing inside takes the press.
     fn window_drag() => |on| on.window_drag = true;
