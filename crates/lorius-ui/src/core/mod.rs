@@ -5,6 +5,7 @@
 
 pub(crate) mod app;
 pub(crate) mod arrange;
+pub(crate) mod carry;
 pub(crate) mod collection;
 pub(crate) mod component;
 pub(crate) mod dialogs;

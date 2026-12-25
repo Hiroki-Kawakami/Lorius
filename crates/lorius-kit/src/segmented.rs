@@ -7,19 +7,21 @@ use std::rc::Rc;
 
 use lorius_gfx::{Color, Point};
 use lorius_ui::{
-    Align, Built, Button, ChooseExt, Common, Condition, Element, ElementExt, EventCx, Interact,
-    InteractExt, Interaction, Justify, Look, Paint, PaintExt, Style, TextStyle, ViewCx, Visual,
-    Widget, icon, row, style, text,
+    Align, Built, Button, ChooseExt, Common, Condition, Element, ElementExt, EventCx, Flex,
+    Interact, InteractExt, Interaction, Justify, Look, Paint, PaintExt, Style, TextStyle, ViewCx,
+    Visual, Widget, icon, row, style, text,
 };
 
 use crate::choice::{Choice, Choices};
-use crate::theme::{Theme, WHITE, control, face, fainter, off, rim, theme};
+use crate::tabs::{Dress, Kind, edges};
+use crate::theme::{TabStyles, Theme, WHITE, control, face, fainter, off, rim, theme};
 
 pub struct Segmented<T> {
     common: Common,
     look: Look,
     interaction: Interaction,
     choices: Choices<T>,
+    underlined: bool,
 }
 
 /// `choices` side by side in one box, of which `chosen` is chosen. The view keeps it up to date
@@ -33,10 +35,18 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
         look: Look::default(),
         interaction: Interaction::default(),
         choices: Choices::new(chosen, choices),
+        underlined: false,
     })
 }
 
 impl<T> Segmented<T> {
+    /// Has a line under the one chosen in place of the box, as for what fills the room below. For
+    /// what opens and closes, see [`tabs`](crate::tabs).
+    pub fn underlined(mut self: Box<Self>) -> Box<Self> {
+        self.underlined = true;
+        self
+    }
+
     /// Runs with the value of another choice when the user takes it.
     pub fn on_change(
         mut self: Box<Self>,
@@ -67,6 +77,15 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
     fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let styles = &theme.segmented;
+        // As high as other controls, with the line closer to the text than that of tabs.
+        let low = TabStyles {
+            whole: style().height(theme.control.layout.height.unwrap_or(24.0)),
+            fill: style().absolute(edges(2.0, 3.0)),
+            ..TabStyles::default()
+        };
+        let dress = self
+            .underlined
+            .then(|| Dress::new(&theme, Kind::Underlined, &[&low, &styles.underlined]));
         let disabled = self.interaction.condition().contains(Condition::DISABLED);
         let (choose, tell) = (self.choices.choose(), self.choices.teller());
         let mut value = String::new();
@@ -79,11 +98,13 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             if !choice.text.is_empty() {
                 shown.push(text(choice.text).max_lines(1));
             }
+            let shown = row([]).children(shown).style(line_up());
+            let item = match &dress {
+                Some(dress) => underlined(dress, shown, chosen),
+                None => shown.style(segment(&theme)).style(styles.item.clone()),
+            };
             let tell = tell.clone();
-            let mut item = row([])
-                .children(shown)
-                .style(segment(&theme))
-                .style(styles.item.clone())
+            let mut item = item
                 .role("radio")
                 .selected(chosen)
                 .disabled(disabled || choice.disabled)
@@ -103,14 +124,16 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             }
             items.push(item);
         }
-        let mut element = row([])
-            .children(items)
-            .style(control().style(around(&theme)))
-            .style(theme.control.clone())
-            // Of the control, only the outside is for the box around the segments.
-            .style(style().padding(2.0).gap(1.0))
-            .style(styles.whole.clone())
-            .look(self.look);
+        let whole = match dress {
+            Some(dress) => dress.whole,
+            None => control()
+                .style(around(&theme))
+                .style(theme.control.clone())
+                // Of the control, only the outside is for the box around the segments.
+                .style(style().padding(2.0).gap(1.0))
+                .style(styles.whole.clone()),
+        };
+        let mut element = row([]).children(items).style(whole).look(self.look);
         *element.interaction_mut() = self.interaction;
         element
             .value(&value)
@@ -134,23 +157,45 @@ fn around(theme: &Theme) -> Style {
         })
 }
 
+fn line_up() -> Style {
+    style()
+        .grow(1.0)
+        .gap(5.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+}
+
+/// `shown` with what is behind it and, if it is chosen, the line.
+fn underlined(dress: &Dress, mut shown: Box<Flex>, chosen: bool) -> Box<Flex> {
+    let mut tab = dress.tab.clone();
+    if let Some(padding) = tab.layout.padding.take() {
+        shown = shown.padding_insets(padding);
+    }
+    row([dress.fill(), shown])
+        .children(chosen.then(|| dress.mark()))
+        .grow(1.0)
+        .style(tab)
+        .state_source()
+}
+
 fn segment(theme: &Theme) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     let chosen = |v: Visual| v.foreground(WHITE).background(colors.accent_solid);
     style()
-        .grow(1.0)
         .padding_xy(8.0, 0.0)
-        .gap(5.0)
-        .align(Align::Center)
-        .justify(Justify::Center)
         .radius(3.0)
         .text_style(TextStyle {
             weight: 500,
             ..theme.text
         })
         .foreground(colors.ink_secondary)
-        .when(Condition::HOVERED, |v| v.foreground(colors.ink))
+        .when(Condition::HOVERED, |v| {
+            v.foreground(colors.ink).background(gloss.face_hovered)
+        })
         .when(Condition::SELECTED, chosen)
+        .when(Condition::SELECTED | Condition::HOVERED, |v| {
+            v.background(colors.accent_solid.mix(WHITE, 0.09))
+        })
         .when(Condition::PRESSED, |v| {
             v.foreground(colors.ink).background(gloss.face_pressed)
         })

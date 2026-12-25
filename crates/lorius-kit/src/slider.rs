@@ -133,6 +133,7 @@ impl Widget for Slider {
 /// An empty box that changes with the part it is in.
 pub(crate) fn part(style: Style) -> Box<Flex> {
     let all = [
+        Condition::HOVER_WITHIN,
         Condition::HOVERED,
         Condition::SELECTED,
         Condition::PRESSED,

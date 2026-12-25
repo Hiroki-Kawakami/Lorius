@@ -83,7 +83,7 @@ fn configure(context: HINTERACTIONCONTEXT, hold: Hold) -> Result<()> {
     let none = INTERACTION_CONFIGURATION_FLAG_NONE;
     let (held, secondary, feedback) = match hold {
         Hold::Nothing => (none, none, OFF),
-        Hold::Selects => (INTERACTION_CONFIGURATION_FLAG_HOLD, none, OFF),
+        Hold::AtOnce => (INTERACTION_CONFIGURATION_FLAG_HOLD, none, OFF),
         Hold::SecondaryTap => (
             INTERACTION_CONFIGURATION_FLAG_HOLD,
             INTERACTION_CONFIGURATION_FLAG_SECONDARY_TAP,

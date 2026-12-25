@@ -65,6 +65,10 @@ actions![
     ChooseFirst,
     /// Takes the last of the choices with the focus.
     ChooseLast,
+    /// Asks for the tab after the one shown. An app that has tabs handles it.
+    NextTab,
+    /// Asks for the tab before the one shown. An app that has tabs handles it.
+    PreviousTab,
     /// Moves the slider with the focus a step on.
     Increase,
     /// Moves the slider with the focus a step back.
@@ -364,7 +368,16 @@ impl Keymap {
             quit.bind("menu", OpenMenu, "")
                 .bind("shift-f10", OpenMenu, "")
         };
-        menu.bind("tab", FocusNext, "")
+        let tabs = if cfg!(target_os = "macos") {
+            menu.bind("mod-}", NextTab, "")
+                .bind("mod-{", PreviousTab, "")
+        } else {
+            menu.bind("ctrl-pagedown", NextTab, "")
+                .bind("ctrl-pageup", PreviousTab, "")
+        };
+        tabs.bind("ctrl-tab", NextTab, "")
+            .bind("ctrl-shift-tab", PreviousTab, "")
+            .bind("tab", FocusNext, "")
             .bind("shift-tab", FocusPrevious, "")
             .bind("escape", Blur, "")
             .bind("down", FocusNext, "Popover && !TextInput")
@@ -401,6 +414,10 @@ impl Keymap {
             .bind("up", ChoosePrevious, "Choice")
             .bind("home", ChooseFirst, "Choice")
             .bind("end", ChooseLast, "Choice")
+            .bind("right", ChooseNext, "Tabs")
+            .bind("left", ChoosePrevious, "Tabs")
+            .bind("home", ChooseFirst, "Tabs")
+            .bind("end", ChooseLast, "Tabs")
             .bind("right", Increase, "Slider")
             .bind("up", Increase, "Slider")
             .bind("left", Decrease, "Slider")

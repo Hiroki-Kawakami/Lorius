@@ -39,6 +39,8 @@ enum Doing {
     },
     /// Only what it pressed follows it.
     Pressing,
+    /// It was held on what it carries since then.
+    Carrying,
     /// It did what it was for, and nothing more happens until it lifts.
     Done,
 }
@@ -124,16 +126,26 @@ impl Window {
             return Hold::Nothing;
         };
         if self.pressed_field().is_some() {
-            Hold::Selects
+            Hold::AtOnce
         } else if self
             .tree
             .secondary_at(finger.down.pointer.position)
             .is_some()
         {
             Hold::SecondaryTap
+        } else if self.pressed_giver().is_some() {
+            Hold::AtOnce
         } else {
             Hold::Nothing
         }
+    }
+
+    /// The node around what is pressed that gives something to carry. A finger reaches what is
+    /// small in it from so far that it hardly can press beside that.
+    fn pressed_giver(&self) -> Option<usize> {
+        let pressed = self.pressed.as_ref().map(|press| press.node);
+        let pressed = pressed.filter(|&node| self.tree.is_live(node));
+        pressed.and_then(|node| self.tree.giver(node))
     }
 
     fn pressed_field(&self) -> Option<usize> {
@@ -158,6 +170,7 @@ impl Window {
         finger.at = at;
         match finger.doing {
             Doing::Pressing => return false,
+            Doing::Carrying => return self.carry(pointer),
             Doing::Selecting { field, by } => {
                 if self.tree.is_field(field) {
                     let to = Point {
@@ -236,8 +249,12 @@ impl Window {
                 }
             }
             (Gesture::GlideEnd, _) => self.glide = None,
-            (Gesture::Hold, Some(Doing::Undecided)) => self.held(platform),
+            (Gesture::Hold, Some(Doing::Undecided)) => return self.held(platform),
             (Gesture::SecondaryTap, Some(Doing::Undecided | Doing::Held)) => {
+                return self.secondary_tap(platform);
+            }
+            (Gesture::SecondaryTap, Some(Doing::Carrying)) if self.only_holds() => {
+                self.tree.drop_nowhere();
                 return self.secondary_tap(platform);
             }
             _ => {}
@@ -314,34 +331,65 @@ impl Window {
         if !recognizer.is_some_and(|r| r.is_held(now)) {
             return true;
         }
-        self.gesture(Gesture::Hold, platform) && self.gesture(Gesture::SecondaryTap, platform)
+        if !self.gesture(Gesture::Hold, platform) {
+            return false;
+        }
+        // What it holds may be carried instead, which shows only later.
+        self.only_holds() || self.gesture(Gesture::SecondaryTap, platform)
     }
 
-    fn held(&mut self, platform: &dyn Platform) {
-        let Some(at) = self.finger.as_ref().map(|f| f.down.pointer.position) else {
-            return;
+    /// Ends what the finger carries as it lifts: held without moving, it is a secondary tap.
+    /// Returns false when a handler asked to close the window.
+    pub(super) fn finger_lets_go(&mut self, platform: &dyn Platform) -> bool {
+        let open = if self.only_holds() {
+            self.tree.drop_nowhere();
+            self.secondary_tap(platform)
+        } else {
+            self.let_go()
         };
+        self.finger = None;
+        open
+    }
+
+    /// Returns false when a handler asked to close the window.
+    fn held(&mut self, platform: &dyn Platform) -> bool {
+        let Some((down, at)) = self.finger.as_ref().map(|f| (f.down, f.at)) else {
+            return true;
+        };
+        let from = down.pointer.position;
         let field = self.pressed_field();
+        let giver = self.pressed_giver().filter(|_| field.is_none());
         let doing = if field.is_some() {
             Doing::Done
-        } else if self.tree.secondary_at(at).is_some() {
+        } else if giver.is_some() {
+            Doing::Carrying
+        } else if self.tree.secondary_at(from).is_some() {
             Doing::Held
         } else {
-            return;
+            return true;
         };
         self.unpress();
         if let Some(finger) = &mut self.finger {
             finger.doing = doing;
         }
+        if let Some(giver) = giver {
+            let pointer = Pointer {
+                position: at,
+                ..down.pointer
+            };
+            self.pick_up(giver, from, pointer);
+            return self.went_down(giver, &down, platform);
+        }
         if let Some(field) = field {
             self.tree.focus_pressed(field);
-            self.tree.field_press(field, at, 2, false);
+            self.tree.field_press(field, from, 2, false);
             self.sync_text(platform);
             platform.show_keyboard(self.key_surface());
             if self.tree.node(field).on.context_menu.is_some() {
-                self.show_flyout(field, How::Menu(at), true, platform);
+                self.show_flyout(field, How::Menu(from), true, platform);
             }
         }
+        true
     }
 
     fn secondary_tap(&mut self, platform: &dyn Platform) -> bool {

@@ -12,7 +12,7 @@ use lorius_gfx::Rect;
 use lorius_kit::{
     Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, dialog, divider,
     float, icons, list_row, load_fonts, menu, meter, radio_group, segmented, select, slider,
-    switch, text_field,
+    switch, tab, tabs, text_field,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -644,24 +644,182 @@ impl Component for Grouped {
 }
 
 #[test]
-fn grouped_buttons_touch_and_are_pressed_one_by_one() {
+fn grouped_buttons_fill_the_box_and_are_pressed_one_by_one() {
     let said = state(String::new());
     let mut app = open(Grouped(said.clone()), 300.0, 60.0);
     let mut frame = |name: &str| app.find(name).frame();
     let (group, left, off) = (frame("group"), frame("'Left'"), frame("'Off'"));
     let (line, right) = (frame("'line'"), frame("'Right'"));
-    assert_eq!(left.x, group.x);
-    assert_eq!(left.height, group.height);
-    assert_eq!(off.x, left.x + left.width);
-    assert_eq!((line.x, line.width), (off.x + off.width, 1.0));
+    assert_eq!((left.x, left.y), (group.x + 2.0, group.y + 2.0));
+    assert_eq!(left.height, group.height - 4.0);
+    assert_eq!(off.x, left.x + left.width + 1.0);
+    assert_eq!((line.x, line.width), (off.x + off.width + 1.5, 1.0));
     assert_eq!((line.y, line.height), (group.y + 5.0, group.height - 10.0));
-    assert_eq!(right.x, line.x + 1.0);
-    assert_eq!(right.x + right.width, group.x + group.width);
+    assert_eq!(right.x, line.x + 2.5);
+    assert_eq!(right.x + right.width, group.x + group.width - 2.0);
     app.key("tab");
     app.key("tab");
     app.key("space");
     assert_eq!(said.get(), "Right");
     assert!(app.find("'Right'").is("selected"));
+}
+
+#[derive(Clone)]
+struct Tabbed {
+    active: State<u32>,
+    unsaved: State<bool>,
+    said: State<String>,
+    theme: Theme,
+}
+
+impl Tabbed {
+    fn new() -> Self {
+        Self {
+            active: state(0),
+            unsaved: state(false),
+            said: state(String::new()),
+            theme: Theme::light(),
+        }
+    }
+}
+
+impl Component for Tabbed {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.theme.clone());
+        let say = |what: &'static str| {
+            let said = self.said.clone();
+            move |_: &mut EventCx| said.set(what.into())
+        };
+        let (choosing, moved) = (self.active.clone(), self.said.clone());
+        let strip = tabs(
+            cx.read(&self.active),
+            [
+                tab(0, "Plain"),
+                tab(1, "Marked").unsaved(cx.read(&self.unsaved)),
+                tab(2, "Closes").on_close(say("closed")),
+                tab(3, "Off").on_close(say("closed off")).disabled(true),
+                tab(4, "A name far too long to show all of it"),
+            ],
+        )
+        .on_change(move |to, _| choosing.set(to))
+        .on_reorder(move |id, before, _| moved.set(format!("{id} {before:?}")))
+        .after([button("")
+            .quiet()
+            .icon(icons::PLUS)
+            .label("Add")
+            .on_press(say("added"))])
+        .label("strip");
+        column([strip])
+    }
+}
+
+#[test]
+fn tabs_keep_room_for_what_they_show() {
+    let tabbed = Tabbed::new();
+    let mut app = open(tabbed.clone(), 700.0, 60.0);
+    let frame = |app: &mut TestApp, name: &str| app.find(name).frame();
+    let sides = |app: &mut TestApp, name: &str| {
+        let tab = frame(app, &format!("tab '{name}'"));
+        let text = frame(app, &format!("tab '{name}' > '{name}'"));
+        let left = text.x - tab.x;
+        (left, tab.width - text.width - left)
+    };
+    let near = |(a, b): (f32, f32), to: (f32, f32)| {
+        assert!(
+            (a - to.0).abs() < 0.01 && (b - to.1).abs() < 0.01,
+            "{a} {b}"
+        );
+    };
+    near(sides(&mut app, "Plain"), (10.0, 10.0));
+    near(sides(&mut app, "Marked"), (18.0, 18.0));
+    near(sides(&mut app, "Closes"), (18.0, 26.0));
+    assert_eq!(frame(&mut app, "'strip'").height, 30.0);
+    let long = "tab 'A name far too long to show all of it'";
+    assert_eq!(frame(&mut app, long).width, 176.0);
+    let marked = frame(&mut app, "tab 'Marked'");
+    tabbed.unsaved.set(true);
+    assert_eq!(frame(&mut app, "tab 'Marked'"), marked);
+    let value = app.find("tab 'Marked'").value();
+    assert_eq!(value.as_deref(), Some("unsaved"));
+}
+
+#[test]
+fn tabs_are_closed_with_their_button() {
+    let tabbed = Tabbed::new();
+    let mut app = open(tabbed.clone(), 700.0, 60.0);
+    assert_eq!(app.count("tab 'Off' > button"), 0);
+    app.find("tab 'Closes' > button").tap();
+    assert_eq!((tabbed.active.get(), &*tabbed.said.get()), (2, ""));
+    app.find("tab 'Closes' > button").tap();
+    assert_eq!(tabbed.said.get(), "closed");
+    tabbed.active.set(0);
+    tabbed.said.set(String::new());
+    app.find("tab 'Closes' > button").click();
+    assert_eq!((tabbed.active.get(), &*tabbed.said.get()), (0, "closed"));
+    app.find("button 'Add'").click();
+    assert_eq!(tabbed.said.get(), "added");
+}
+
+#[test]
+fn tabs_are_dragged_to_another_place() {
+    let tabbed = Tabbed::new();
+    let mut app = open(tabbed.clone(), 700.0, 60.0);
+    app.find("tab 'Plain'").drag(600.0, 0.0);
+    assert_eq!(tabbed.said.get(), "0 None");
+    let closes = app.find("tab 'Closes'").frame();
+    let to_start = 5.0 - (closes.x + closes.width / 2.0);
+    app.find("tab 'Closes'").drag(to_start, 0.0);
+    assert_eq!((tabbed.active.get(), &*tabbed.said.get()), (2, "2 Some(0)"));
+}
+
+#[test]
+fn tabs_with_a_least_width_shrink_before_they_scroll() {
+    let mut tabbed = Tabbed::new();
+    tabbed.theme.tabs.all.tab = style().min_width(50.0);
+    let mut app = open(tabbed, 280.0, 60.0);
+    let mut width = |name: &str| {
+        let width = app.find(&format!("tab '{name}'")).frame().width;
+        (width * 100.0).round() / 100.0
+    };
+    assert_eq!(width("Plain"), 50.0);
+    assert_eq!(width("Closes"), 50.0);
+    assert_eq!(width("A name far too long to show all of it"), 50.0);
+    let add = app.find("button 'Add'").frame();
+    assert!(add.x + add.width <= 280.0);
+}
+
+struct Underlined(State<u32>);
+
+impl Component for Underlined {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let chosen = self.0.clone();
+        let choices = [choice(0, "One"), choice(1, "Two")];
+        let segments = segmented(cx.read(&self.0), choices)
+            .underlined()
+            .on_change(move |to, _| chosen.set(to));
+        row([segments]).align(Align::Start)
+    }
+}
+
+#[test]
+fn underlined_segments_are_chosen_as_others_are() {
+    let chosen = state(0);
+    let mut app = open(Underlined(chosen.clone()), 300.0, 60.0);
+    let (one, two) = (
+        app.find("radio 'One'").frame(),
+        app.find("radio 'Two'").frame(),
+    );
+    assert_eq!((one.height, two.x), (24.0, one.x + one.width));
+    app.find("radio 'Two'").click();
+    assert_eq!(chosen.get(), 1);
 }
 
 struct Divided;

@@ -152,7 +152,10 @@ impl<'p> Pass<'p> {
         }
         let reveal = self.tree.reveal.take();
         if let Some(index) = reveal.filter(|&index| self.tree.is_live(index)) {
-            self.reveal(index);
+            self.reveal(index, false);
+        }
+        for index in std::mem::take(&mut self.tree.newly_selected) {
+            self.reveal(index, true);
         }
     }
 
@@ -238,11 +241,11 @@ impl<'p> Pass<'p> {
                 let mut children = self.arranged_children(index, inner, Rect::default());
                 arrange.measure(room.width, room.height, &mut children)
             }
-            &NodeKind::Scroll { direction } => {
-                let wanted = self.scrolled_size(index, direction, room);
+            &NodeKind::Scroll(way) => {
+                let wanted = self.scrolled_size(index, way, room);
                 let within =
                     |wanted: f32, room: Option<f32>| room.map_or(wanted, |r| wanted.min(r));
-                match direction {
+                match way.direction {
                     Direction::Column => Size {
                         height: within(wanted.height, room.height),
                         ..wanted
@@ -417,22 +420,30 @@ impl<'p> Pass<'p> {
             }
             free = 0.0;
         } else if free < 0.0 {
-            let shrink = |child: usize| of(child).shrink.unwrap_or(0.0);
-            let shrinks: f32 = children
+            let mut weights: Vec<f32> = children
                 .iter()
                 .zip(&mains)
-                .map(|(&c, main)| shrink(c) * main)
-                .sum();
-            if shrinks > 0.0 {
-                for (main, &child) in mains.iter_mut().zip(children) {
+                .map(|(&child, main)| of(child).shrink.unwrap_or(0.0) * main)
+                .collect();
+            // What one cannot give for its minimum, the others do.
+            while free < 0.0 {
+                let shrinks: f32 = weights.iter().sum();
+                if shrinks <= 0.0 {
+                    break;
+                }
+                let missing = std::mem::take(&mut free);
+                for ((main, &child), weight) in mains.iter_mut().zip(children).zip(&mut weights) {
                     let min = match direction {
                         Direction::Row => of(child).min_width,
                         Direction::Column => of(child).min_height,
                     };
-                    let cut = -free * shrink(child) * *main / shrinks;
-                    *main = clamp(*main - cut, min, None);
+                    let wanted = *main + missing * *weight / shrinks;
+                    *main = clamp(wanted, min, None);
+                    if *main > wanted {
+                        free += wanted - *main;
+                        *weight = 0.0;
+                    }
                 }
-                free = 0.0;
             }
         }
         (mains, free)
@@ -488,7 +499,7 @@ impl<'p> Pass<'p> {
                 let mut children = self.arranged_children(index, inner, content);
                 arrange.place(content.size(), &mut children);
             }
-            &NodeKind::Scroll { direction } => self.place_scroll(index, direction, frame),
+            &NodeKind::Scroll(way) => self.place_scroll(index, way, frame),
             NodeKind::Collection(_) => self.place_collection(index, frame),
             NodeKind::TextInput(_) => self.place_field(index, content),
             &NodeKind::Flex { direction, .. } => {
@@ -503,7 +514,7 @@ impl<'p> Pass<'p> {
     pub(crate) fn place_again(&mut self, index: usize) {
         let frame = self.tree.node(index).frame;
         match self.tree.node(index).kind {
-            NodeKind::Scroll { direction } => self.place_scroll(index, direction, frame),
+            NodeKind::Scroll(way) => self.place_scroll(index, way, frame),
             NodeKind::Collection(_) => self.place_collection(index, frame),
             _ => {}
         }

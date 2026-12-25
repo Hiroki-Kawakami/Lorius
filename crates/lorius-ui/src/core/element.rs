@@ -14,6 +14,7 @@ use lorius_gfx::Size;
 
 use crate::behavior::text_input::FieldSpec;
 use crate::core::arrange::Arrange;
+use crate::core::carry::Receive;
 use crate::core::collection::CollectionSpec;
 use crate::core::component::{AnyComponent, EventCx, ViewCx};
 use crate::core::events::{Click, CloseRequest, Drag};
@@ -22,6 +23,7 @@ use crate::core::focus::{Focusable, NodeHandle};
 use crate::core::geometry::{Insets, SafeArea, Sides};
 use crate::core::keymap::Action;
 use crate::core::popover::PopoverSpec;
+use crate::core::scroll::Way;
 use crate::core::style::{Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style};
 use crate::render::Painter;
 
@@ -142,7 +144,7 @@ pub(crate) enum Kind {
     Component(Rc<dyn AnyComponent>),
     Popover(PopoverSpec),
     Scroll {
-        direction: Direction,
+        way: Way,
         content: Element,
     },
     Collection(CollectionSpec),
@@ -160,6 +162,8 @@ pub(crate) type CloseHandler = Rc<dyn Fn(CloseRequest, &mut EventCx) -> bool>;
 pub struct Interaction {
     /// Of `SELECTED` and `DISABLED`.
     pub(crate) condition: Condition,
+    /// For the primary button as it goes down, or a finger once it turns out to tap or hold.
+    pub(crate) on_down: Option<ClickHandler>,
     pub(crate) on_click: Option<ClickHandler>,
     pub(crate) on_secondary_click: Option<ClickHandler>,
     /// In place of `on_secondary_click`.
@@ -168,6 +172,11 @@ pub struct Interaction {
     pub(crate) hint: Option<Make>,
     pub(crate) on_drag: Option<DragHandler>,
     pub(crate) drag_along: Option<Direction>,
+    /// What the pointer carries once it moves away with the element pressed.
+    pub(crate) gives: Option<Rc<dyn Any>>,
+    /// Tells the element from the others before which something can be put.
+    pub(crate) slot: Option<Rc<dyn Any>>,
+    pub(crate) receives: Option<Rc<Receive>>,
     pub(crate) on_focus: Option<EventHandler>,
     pub(crate) on_blur: Option<EventHandler>,
     pub(crate) on_close_request: Option<CloseHandler>,
@@ -176,6 +185,8 @@ pub struct Interaction {
     pub(crate) focusable: Focusable,
     pub(crate) window_drag: bool,
     pub(crate) confirms: bool,
+    /// Has the scroller around the element show it when it becomes `SELECTED`.
+    pub(crate) shows_selected: bool,
     pub(crate) state_source: bool,
     pub(crate) inherit: Condition,
 }

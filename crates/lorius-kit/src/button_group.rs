@@ -28,7 +28,7 @@ impl GroupItem for Button {
 
 impl GroupItem for Divider {
     fn grouped(self: Box<Self>) -> Element {
-        row([self]).padding_xy(0.0, 5.0)
+        row([self]).padding_xy(0.5, 3.0)
     }
 }
 
@@ -68,10 +68,9 @@ impl Widget for ButtonGroup {
             .style(control().style(around(&theme)))
             .style(theme.control.clone())
             // Of the control, only the outside is for the box around the buttons.
-            .style(style().padding(0.0).gap(0.0).align(Align::Stretch))
-            .style(theme.button_group.clone())
+            .style(style().padding(2.0).gap(1.0).align(Align::Stretch))
+            .style(theme.button_group.whole.clone())
             .look(self.look)
-            .clip()
             .into()
     }
 }

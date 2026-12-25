@@ -21,8 +21,8 @@ use crate::core::style::Condition;
 use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{
-    Button, Frame, KeyEvent, Metrics, Over, Panel, Platform, Pointer, PointerButton, TextState,
-    WindowEvent, WindowId, WindowOptions,
+    Button, Frame, Key, KeyEvent, Metrics, Over, Panel, Platform, Pointer, PointerButton,
+    TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::render::{Drawer, ground, title_bar_color};
 use crate::text::TextSystem;
@@ -116,6 +116,8 @@ pub(crate) struct Window {
     losses: u64,
     pointer: Option<Point>,
     hovered: Option<usize>,
+    /// The nodes in [`Condition::HOVER_WITHIN`].
+    hovered_within: Vec<usize>,
     pub(super) resting: Resting,
     pub(super) pressed: Option<Press>,
     pub(super) finger: Option<Finger>,
@@ -147,6 +149,7 @@ impl Window {
             losses: 0,
             pointer: None,
             hovered: None,
+            hovered_within: Vec::new(),
             resting: Resting::default(),
             pressed: None,
             finger: None,
@@ -214,6 +217,7 @@ impl Window {
             }
             if let WindowEvent::PointerUp(_) | WindowEvent::PointerCancelled(_) = event {
                 self.finger = None;
+                self.tree.drop_nowhere();
             }
             return true;
         }
@@ -290,14 +294,29 @@ impl Window {
         self.frame(true, shared)
     }
 
-    fn hover(&mut self) {
+    pub(super) fn hover(&mut self) {
         let path = self.pointer.map(|p| self.tree.path_at(p));
         self.hover_on(&path.unwrap_or_default());
     }
 
     fn hover_on(&mut self, path: &[usize]) {
+        let path = if self.tree.carried.is_some() {
+            &[]
+        } else {
+            path
+        };
         self.rest_on(path);
         let hit = self.tree.hit_on(path);
+        let around = path.iter().position(|&i| Some(i) == hit);
+        let within = around.map_or(&[][..], |at| &path[..=at]);
+        for &old in self.hovered_within.iter().filter(|i| !within.contains(i)) {
+            self.tree.set_condition(old, Condition::HOVER_WITHIN, false);
+        }
+        for &index in within {
+            self.tree
+                .set_condition(index, Condition::HOVER_WITHIN, true);
+        }
+        self.hovered_within = within.to_vec();
         if hit != self.hovered {
             if let Some(old) = self.hovered {
                 self.tree.set_condition(old, Condition::HOVERED, false);
@@ -370,7 +389,7 @@ impl Window {
 
     pub(super) fn pointer_moved(&mut self, pointer: Pointer, platform: &dyn Platform) -> bool {
         self.point(pointer);
-        if pointer.is_touch() && self.finger_moved(pointer, platform) {
+        if pointer.is_touch() && self.finger_moved(pointer, platform) || self.carry(pointer) {
             return true;
         }
         let at = pointer.position;
@@ -378,6 +397,12 @@ impl Window {
             return true;
         };
         if !self.tree.is_live(press.node) {
+            return true;
+        }
+        if self.picks_up(press.node, &press.down, at) {
+            self.tree
+                .set_condition(press.node, Condition::PRESSED, false);
+            self.pick_up(press.node, press.down.pointer.position, pointer);
             return true;
         }
         if press.undecided {
@@ -407,7 +432,7 @@ impl Window {
         self.point(down.pointer);
         let at = down.pointer.position;
         let touch = down.pointer.is_touch();
-        if self.pressed.is_some() || self.finger.is_some() {
+        if self.pressed.is_some() || self.finger.is_some() || self.tree.carried.is_some() {
             return true;
         }
         self.touched(touch);
@@ -485,7 +510,23 @@ impl Window {
             return self.keep(press, None);
         }
         let started = self.drag(&mut press, DragPhase::Start, at);
-        self.keep(press, started)
+        self.keep(press, started) && (touch || self.went_down(node, &down, platform))
+    }
+
+    /// Tells node `index` that `by` went down on it. Returns false when a handler asked to close
+    /// the window.
+    pub(super) fn went_down(
+        &mut self,
+        index: usize,
+        by: &PointerButton,
+        platform: &dyn Platform,
+    ) -> bool {
+        match self.tree.node(index).on.on_down.clone() {
+            Some(handler) if by.button == Button::Primary => {
+                self.click(index, &*handler, by, platform)
+            }
+            _ => true,
+        }
     }
 
     fn pointer_up(&mut self, up: PointerButton, platform: &dyn Platform) -> bool {
@@ -493,6 +534,15 @@ impl Window {
         let touch = up.pointer.is_touch();
         if !touch {
             self.pointer = Some(at);
+        }
+        let carried = self.tree.carried.as_ref();
+        if up.button == Button::Primary && carried.is_some_and(|c| c.is_by(&up.pointer)) {
+            self.carry(up.pointer);
+            return if touch {
+                self.finger_lets_go(platform)
+            } else {
+                self.let_go()
+            };
         }
         let tap = touch && self.finger_taps();
         if touch && self.finger_up(up.pointer, platform) {
@@ -542,6 +592,9 @@ impl Window {
         if !self.tree.is_live(node) {
             return true;
         }
+        if touch && !self.went_down(node, &up, platform) {
+            return false;
+        }
         let on = &self.tree.node(node).on;
         let opens = on.opens.as_ref().map(|(opens, _)| *opens);
         let opens_item = primary && up.count == 2 && self.tree.node(node).item.is_some();
@@ -572,6 +625,11 @@ impl Window {
     fn pointer_cancelled(&mut self, pointer: Pointer) -> bool {
         if pointer.is_touch() {
             self.finger = None;
+        }
+        let carried = self.tree.carried.as_ref();
+        if carried.is_some_and(|carried| carried.is_by(&pointer)) {
+            self.tree.drop_nowhere();
+            return true;
         }
         let Some(mut press) = self.pressed.take_if(|p| p.down.pointer.is(&pointer)) else {
             return true;
@@ -630,6 +688,10 @@ impl Window {
         self.touched(false);
         self.hide_hint();
         self.glide = None;
+        if key.key == Key::Escape && self.tree.drop_nowhere() {
+            self.hover();
+            return true;
+        }
         let mut cx = EventCx::default();
         let handled = self.tree.key_down(key, shared.keymap, &mut cx);
         self.tree.exchange_clipboard(shared.platform, &mut cx);
@@ -657,6 +719,7 @@ impl Window {
         if !self.finger_time(platform) {
             return false;
         }
+        self.carry_time();
         self.rest();
         // Another window or app took the keyboard: popovers go, as menus do.
         if !self.tree.takers().is_empty() && !platform.is_key(self.key_surface()) {
@@ -668,6 +731,7 @@ impl Window {
         if self.tree.layout_dirty || !self.tree.requests.scroll.borrow().is_empty() {
             self.tree.screen = platform.screen_area(self.id);
             self.tree.lay_out(&mut shared.drawing.text);
+            self.tree.aim();
             self.hover();
             self.sync_overlays(platform);
             self.sync_text(platform);

@@ -51,8 +51,7 @@ pub struct Theme {
     pub quiet: Style,
     /// Of plain and quiet buttons that are selected, over the rest.
     pub selected: Style,
-    /// Of the box around the buttons, over `control`, of which it does not take the padding.
-    pub button_group: Style,
+    pub button_group: ButtonGroupStyles,
     /// Over `control`.
     pub field: Style,
     pub slider: SliderStyles,
@@ -60,6 +59,7 @@ pub struct Theme {
     pub radio: RadioStyles,
     pub switch: SwitchStyles,
     pub segmented: SegmentedStyles,
+    pub tabs: TabsStyles,
     pub meter: MeterStyles,
     pub badge: Style,
     pub divider: Style,
@@ -85,6 +85,8 @@ pub struct Colors {
     pub float: Color,
     /// In fields and the tracks of sliders, over what is behind.
     pub well: Color,
+    /// Behind tabs that join what they stand for, over what is behind.
+    pub strip: Color,
     /// Over the window while a dialog shows.
     pub scrim: Color,
     /// Between regions.
@@ -116,7 +118,9 @@ pub struct Gloss {
     pub focus_rim: f32,
     /// The face of what can be pressed, over what is behind.
     pub face: Color,
+    /// Over the face, or over what has none, with the pointer on it.
     pub face_hovered: Color,
+    /// In place of the face.
     pub face_pressed: Color,
     /// How strong the white over a face is, at the top left, the middle and the bottom right.
     pub sheen: [f32; 3],
@@ -161,6 +165,8 @@ pub struct Icons {
     pub open: Icon,
     /// In an item of a menu that opens another.
     pub submenu: Icon,
+    /// In a tab that can be closed.
+    pub close: Icon,
 }
 
 /// Of what a checkbox is made of.
@@ -189,12 +195,49 @@ pub struct SwitchStyles {
     pub thumb: Style,
 }
 
+/// Of what a group of buttons is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ButtonGroupStyles {
+    /// Over `control`, of which it does not take the padding.
+    pub whole: Style,
+    /// Each button, over `button`.
+    pub item: Style,
+}
+
 /// Of what segmented choices are made of.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SegmentedStyles {
     /// Over `control`, of which it does not take the padding.
     pub whole: Style,
     pub item: Style,
+    /// In place of the two for underlined ones, of which each choice is a `tab`.
+    pub underlined: TabStyles,
+}
+
+/// Of the kinds of tabs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TabsStyles {
+    /// Of all, under those of each kind.
+    pub all: TabStyles,
+    pub joined: TabStyles,
+    pub underlined: TabStyles,
+    pub filled: TabStyles,
+    /// Of the boxes around what is before the tabs, after them and at the end.
+    pub placed: Style,
+}
+
+/// Of what tabs are made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TabStyles {
+    pub whole: Style,
+    /// Its padding is that of a tab without marks, which take room besides.
+    pub tab: Style,
+    /// What shows behind a tab that is hovered, pressed or selected.
+    pub fill: Style,
+    /// The line at the edge of the tab that is selected.
+    pub mark: Style,
+    /// The dot of a tab for what is not saved.
+    pub unsaved: Style,
 }
 
 /// Of what a meter is made of.
@@ -244,6 +287,7 @@ impl Theme {
             surface: Color::rgb(0x1b1d1f),
             float: Color::rgb(0x232629),
             well: BLACK.alpha(0.28),
+            strip: BLACK.alpha(0.24),
             scrim: BLACK.alpha(0.3),
             line: WHITE.alpha(0.07),
             ink: Color::rgb(0xe6e8ea),
@@ -260,7 +304,7 @@ impl Theme {
             rim: 0.5,
             focus_rim: 1.0,
             face: WHITE.alpha(0.06),
-            face_hovered: WHITE.alpha(0.11),
+            face_hovered: WHITE.alpha(0.1),
             face_pressed: WHITE.alpha(0.17),
             sheen: [0.042, 0.02, 0.03],
             glow: WHITE.alpha(0.05),
@@ -281,6 +325,7 @@ impl Theme {
             surface: Color::rgb(0xeaecee),
             float: Color::rgb(0xf7f8f9),
             well: WHITE,
+            strip: BLACK.alpha(0.055),
             scrim: Color::rgb(0x3c4248).alpha(0.24),
             line: BLACK.alpha(0.11),
             ink: Color::rgb(0x1b1e21),
@@ -297,8 +342,8 @@ impl Theme {
             rim: 0.5,
             focus_rim: 1.0,
             face: WHITE.alpha(0.3),
-            face_hovered: WHITE.alpha(0.85),
-            face_pressed: BLACK.alpha(0.09),
+            face_hovered: BLACK.alpha(0.065),
+            face_pressed: BLACK.alpha(0.13),
             sheen: [0.67, 0.45, 0.55],
             glow: WHITE.alpha(0.9),
             line: BLACK.alpha(0.45),
@@ -332,6 +377,7 @@ impl Theme {
                 mixed: icons::MINUS,
                 open: icons::SELECTOR,
                 submenu: icons::CHEVRON_RIGHT,
+                close: icons::X,
             },
             control: Style::default(),
             button: Style::default(),
@@ -339,13 +385,14 @@ impl Theme {
             danger: Style::default(),
             quiet: Style::default(),
             selected: Style::default(),
-            button_group: Style::default(),
+            button_group: ButtonGroupStyles::default(),
             field: Style::default(),
             slider: SliderStyles::default(),
             checkbox: CheckboxStyles::default(),
             radio: RadioStyles::default(),
             switch: SwitchStyles::default(),
             segmented: SegmentedStyles::default(),
+            tabs: TabsStyles::default(),
             meter: MeterStyles::default(),
             badge: Style::default(),
             divider: Style::default(),
@@ -390,7 +437,12 @@ pub(crate) fn control() -> Style {
 
 /// `color` under white of the strengths in `sheen`, from the top left to the bottom right.
 pub(crate) fn face(color: Color, sheen: [f32; 3]) -> Fill {
-    let [from, middle, to] = sheen.map(|strength| WHITE.alpha(strength).over(color));
+    face_under(Color::TRANSPARENT, color, sheen)
+}
+
+/// [`face`] with `over` on it.
+pub(crate) fn face_under(over: Color, color: Color, sheen: [f32; 3]) -> Fill {
+    let [from, middle, to] = sheen.map(|strength| over.over(WHITE.alpha(strength).over(color)));
     LinearGradient::new(LIGHT_ANGLE, &[(0.0, from), (0.5, middle), (1.0, to)]).into()
 }
 

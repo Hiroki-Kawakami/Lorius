@@ -15,6 +15,7 @@ use lorius_gfx::{Point, Rect};
 
 use crate::behavior::text_input::Field;
 use crate::core::arrange::Arrange;
+use crate::core::carry::Carried;
 use crate::core::collection::CollectionNode;
 use crate::core::component::{AnyComponent, EventCx, InitCx, ViewCx, WindowInfo};
 use crate::core::dialogs::OpenDialog;
@@ -27,7 +28,7 @@ use crate::core::focus::{Focusable, NodeHandle, Requests, detach};
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::layout::Measured;
 use crate::core::popover::{Anchor, Form, PopoverNode};
-use crate::core::scroll::ScrollState;
+use crate::core::scroll::{ScrollState, Way};
 use crate::core::state::{ComponentId, Dirty, Subscriber, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
 use crate::platform::{Controls, Metrics};
@@ -47,9 +48,7 @@ pub(crate) enum NodeKind {
     Component(ComponentId),
     Popover(PopoverNode),
     /// Holds its content as its only child, moved by the scroll offset.
-    Scroll {
-        direction: Direction,
-    },
+    Scroll(Way),
     Collection(Box<CollectionNode>),
     TextInput(Box<Field>),
 }
@@ -176,6 +175,7 @@ impl Node {
 
     pub(crate) fn takes_presses(&self) -> bool {
         (self.on.on_click.is_some()
+            || self.on.on_down.is_some()
             || self.item.is_some()
             || self.on.on_drag.is_some()
             || self.on.opens.is_some()
@@ -314,6 +314,9 @@ pub(crate) struct Tree {
     pub(crate) asked: Vec<EventCx>,
     /// A node the scrollers around it move to show, such as one the focus moved to.
     pub(crate) reveal: Option<usize>,
+    /// Nodes that became selected, for the scroller around each to show.
+    pub(crate) newly_selected: Vec<usize>,
+    pub(crate) carried: Option<Carried>,
     /// When the caret last moved, which its blinking starts from.
     pub(crate) caret_since: Duration,
     /// Whether a finger came last of all that gives input.
@@ -354,6 +357,8 @@ impl Tree {
             focus_item: None,
             asked: Vec::new(),
             reveal: None,
+            newly_selected: Vec::new(),
+            carried: None,
             caret_since: Duration::ZERO,
             touch_last: false,
         }
@@ -494,6 +499,8 @@ impl Tree {
             self.mark_focus_path();
         }
         self.reveal.take_if(|shown| *shown == index);
+        self.newly_selected.retain(|&selected| selected != index);
+        self.carried.take_if(|carried| carried.source == index);
         self.menu_return.take_if(|back| *back == index);
         self.dialog_returns
             .retain(|&dialog, back| dialog != index && *back != index);
@@ -616,7 +623,7 @@ impl Tree {
                 };
                 (NodeKind::Popover(node), vec![spec.content])
             }
-            Kind::Scroll { direction, content } => (NodeKind::Scroll { direction }, vec![content]),
+            Kind::Scroll { way, content } => (NodeKind::Scroll(way), vec![content]),
             Kind::Collection(spec) => {
                 let node = CollectionNode::new(spec, owner);
                 (NodeKind::Collection(Box::new(node)), Vec::new())
@@ -710,13 +717,20 @@ impl Tree {
             .with(Condition::SELECTED, node.is_selected_by_view())
             .with(Condition::DISABLED, disabled);
         if disabled {
-            condition = condition.with(Condition::HOVERED | Condition::PRESSED, false);
+            let pointed = Condition::HOVER_WITHIN | Condition::HOVERED | Condition::PRESSED;
+            condition = condition.with(pointed, false);
         }
-        repaint |= std::mem::replace(&mut node.condition, condition) != condition;
+        let before = std::mem::replace(&mut node.condition, condition);
+        repaint |= before != condition;
+        let is_new = |c| condition.contains(c) && !before.contains(c);
+        let shows = node.on.shows_selected && is_new(Condition::SELECTED);
         node.role = common.role;
         node.label = common.label;
         node.value = common.value;
-        self.layout_dirty |= relayout;
+        if shows {
+            self.newly_selected.push(index);
+        }
+        self.layout_dirty |= relayout || shows;
         self.paint_dirty |= repaint;
         self.track(index, common.tracked);
         common.attached
@@ -1035,7 +1049,7 @@ impl Tree {
         while let Some(at) = around {
             let node = self.node(at);
             let along = match node.kind {
-                NodeKind::Scroll { direction: along } => along == direction,
+                NodeKind::Scroll(way) => way.direction == direction,
                 NodeKind::Collection(_) => true,
                 _ => false,
             };
@@ -1132,7 +1146,7 @@ impl Tree {
 
 fn same_kind(a: &NodeKind, b: &NodeKind) -> bool {
     match (a, b) {
-        (NodeKind::Scroll { direction: a }, NodeKind::Scroll { direction: b }) => a == b,
+        (NodeKind::Scroll(a), NodeKind::Scroll(b)) => a == b,
         (NodeKind::Popover(a), NodeKind::Popover(b)) => {
             std::mem::discriminant(&a.form) == std::mem::discriminant(&b.form)
         }

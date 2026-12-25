@@ -24,6 +24,8 @@ const SELECTION: Color = Color::rgb(0x3d7eff).alpha(0.35);
 const PLACEHOLDER: f32 = 0.45;
 /// Of scrollbars, against the text.
 const SCROLLBAR: f32 = 0.4;
+/// Of the copy of what the pointer carries.
+const CARRIED: f32 = 0.7;
 
 /// What is behind the content of a window.
 pub(crate) fn ground(appearance: Appearance) -> Color {
@@ -52,7 +54,12 @@ pub(crate) fn title_bar_color(tree: &Tree) -> Color {
             })
         )
     });
-    let mut at = title_bar.or(tree.root);
+    foreground_from(tree, title_bar.or(tree.root))
+}
+
+/// The color of text in node `from`, or without one that of the system.
+fn foreground_from(tree: &Tree, from: Option<usize>) -> Color {
+    let mut at = from;
     while let Some(index) = at {
         let node = tree.node(index);
         if let Some(color) = node.look.at(node.condition).foreground {
@@ -122,7 +129,49 @@ impl Drawer<'_> {
         };
         visit(self.tree, index, &mut painter, from);
         draw_handles(self.tree, index, &mut painter);
+        draw_carried(self.tree, index, &mut painter);
     }
+}
+
+/// The popover node `index` is in, or the root.
+fn root_of(tree: &Tree, index: usize) -> usize {
+    let mut over = index;
+    while let Some(parent) = tree.node(over).parent.filter(|_| !tree.is_popover(over)) {
+        over = parent;
+    }
+    over
+}
+
+/// The line where what the pointer carries would go, and a copy of that at the pointer, over all
+/// else in the window or popover `root`.
+fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
+    let Some(carried) = &tree.carried else {
+        return;
+    };
+    let source = carried.source;
+    if !tree.is_live(source) || root_of(tree, source) != root {
+        return;
+    }
+    if let Some((line, color)) = tree.landing_line() {
+        let shape = Shape {
+            fill: color.into(),
+            ..Shape::default()
+        };
+        painter.opacity = 1.0;
+        painter.shape(line, &shape);
+    }
+    let (frame, to, origin) = (tree.node(source).frame, carried.origin(), painter.origin);
+    painter.origin = Point {
+        x: origin.x + to.x - frame.x,
+        y: origin.y + to.y - frame.y,
+    };
+    let from = Inherited {
+        opacity: CARRIED,
+        foreground: foreground_from(tree, tree.node(source).parent),
+        source: Condition::NONE,
+    };
+    visit(tree, source, painter, from);
+    painter.origin = origin;
 }
 
 /// The handles of selected text, over all else in the window or popover `root`.
@@ -131,11 +180,7 @@ fn draw_handles(tree: &Tree, root: usize, painter: &mut Painter) {
     let Some((field, handles)) = tree.handles() else {
         return;
     };
-    let mut over = field;
-    while let Some(parent) = tree.node(over).parent.filter(|_| !tree.is_popover(over)) {
-        over = parent;
-    }
-    if over != root {
+    if root_of(tree, field) != root {
         return;
     }
     let node = tree.node(field);

@@ -285,7 +285,7 @@ pub(crate) enum Gesture {
 pub(crate) enum Hold {
     Nothing,
     /// Something at [`Gesture::Hold`].
-    Selects,
+    AtOnce,
     /// Something at [`Gesture::SecondaryTap`].
     SecondaryTap,
 }

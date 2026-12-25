@@ -7,7 +7,7 @@
 
 use lorius::kit::{
     Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, dialog, divider,
-    float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch,
+    float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch, tab, tabs,
     text_field,
 };
 use lorius::*;
@@ -55,6 +55,105 @@ fn devices() -> Vec<Device> {
     (0..).zip(all).map(device).collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Page {
+    Home,
+    File(u32),
+}
+
+#[derive(Clone, PartialEq)]
+struct File {
+    page: Page,
+    name: String,
+    unsaved: bool,
+}
+
+impl File {
+    fn new(id: u32, name: &str, unsaved: bool) -> Self {
+        Self {
+            page: Page::File(id),
+            name: name.into(),
+            unsaved,
+        }
+    }
+}
+
+fn files() -> Vec<File> {
+    let home = File {
+        page: Page::Home,
+        name: "Home".into(),
+        unsaved: false,
+    };
+    vec![
+        home,
+        File::new(1, "main.rs", false),
+        File::new(2, "Notes", true),
+        File::new(3, "A name too long to show all of it", false),
+    ]
+}
+
+/// The files open and the one shown.
+#[derive(Clone)]
+struct Files {
+    open: State<Vec<File>>,
+    active: State<Page>,
+    added: State<u32>,
+}
+
+impl Files {
+    fn new() -> Self {
+        Self {
+            open: state(files()),
+            active: state(Page::File(1)),
+            added: state(3),
+        }
+    }
+
+    fn add(&self) {
+        self.added.update(|n| *n += 1);
+        let file = File::new(
+            self.added.get(),
+            &format!("File {}", self.added.get()),
+            true,
+        );
+        self.active.set(file.page);
+        self.open.update(|open| open.push(file));
+    }
+
+    /// Goes to the file after the one closed, or else before it.
+    fn close(&self, page: Page) {
+        let mut open = self.open.get();
+        let Some(at) = open.iter().position(|file| file.page == page) else {
+            return;
+        };
+        open.remove(at);
+        if self.active.get() == page {
+            let next = open[..].get(at).or(open.last()).map(|file| file.page);
+            self.active.set(next.unwrap_or(Page::Home));
+        }
+        self.open.set(open);
+    }
+
+    fn put(&self, page: Page, before: Option<Page>) {
+        self.open.update(|open| {
+            let Some(from) = open.iter().position(|file| file.page == page) else {
+                return;
+            };
+            let file = open.remove(from);
+            let to = before.and_then(|before| open.iter().position(|file| file.page == before));
+            open.insert(to.unwrap_or(open.len()), file);
+        });
+    }
+
+    fn step(&self, by: isize) {
+        let (open, active) = (self.open.get(), self.active.get());
+        if let Some(at) = open.iter().position(|file| file.page == active) {
+            let next = (at as isize + by).rem_euclid(open.len() as isize);
+            self.active.set(open[next as usize].page);
+        }
+    }
+}
+
 struct Kit;
 
 struct KitState {
@@ -72,6 +171,7 @@ struct KitState {
     delay: State<String>,
     level: State<f32>,
     steps: State<f32>,
+    files: Files,
 }
 
 impl KitState {
@@ -130,6 +230,7 @@ impl Component for Kit {
             delay: state("250".into()),
             level: state(40.0),
             steps: state(3.0),
+            files: Files::new(),
         }
     }
 
@@ -142,6 +243,7 @@ impl Component for Kit {
             make_roomy(&mut theme);
         }
         cx.provide(theme.clone());
+        let (next, previous) = (s.files.clone(), s.files.clone());
         column([
             title_bar([text("Kit").grow(1.0)]).padding_xy(12.0, 0.0),
             divider(),
@@ -153,6 +255,8 @@ impl Component for Kit {
         .text_style(theme.text)
         .background(theme.colors.surface)
         .foreground(theme.colors.ink)
+        .on_action(move |_: &NextTab, _| next.step(1))
+        .on_action(move |_: &PreviousTab, _| previous.step(-1))
     }
 }
 
@@ -162,6 +266,10 @@ fn make_roomy(theme: &mut Theme) {
     theme.control = style().height(32.0).radius(7.0).padding_xy(13.0, 0.0);
     theme.button = style().padding_xy(15.0, 0.0);
     theme.segmented.item = style().padding_xy(13.0, 0.0).radius(5.0);
+    theme.button_group.item = style().radius(5.0);
+    theme.tabs.all.tab = style().padding_xy(14.0, 0.0);
+    theme.tabs.all.fill = style().radius(6.0);
+    theme.tabs.joined.fill = style().radius(0.0);
     theme.menu.item = style().height(28.0).padding_xy(9.0, 0.0).radius(5.0);
     theme.row = 32.0;
     theme.list_row = style().padding_xy(10.0, 0.0).gap(8.0).radius(6.0);
@@ -300,6 +408,8 @@ impl Kit {
                     ]),
                 ],
             ),
+            divider(),
+            self.tabs(s, theme, cx),
             divider(),
             self.list(s, theme, cx),
             self.dialogs(s, theme),
@@ -525,6 +635,7 @@ impl Kit {
             ]
         };
         let (from_group, from_segments) = (s.span.clone(), s.span.clone());
+        let from_underlined = s.span.clone();
         let from_select = s.span.clone();
         column([
             part(
@@ -567,8 +678,56 @@ impl Kit {
                     segmented(span, choices()).disabled(true),
                 ],
             ),
+            part(
+                "Underlined",
+                theme,
+                [
+                    segmented(span, choices())
+                        .underlined()
+                        .label("Underlined")
+                        .on_change(move |to, _| from_underlined.set(to)),
+                    segmented(span, choices()).underlined().disabled(true),
+                ],
+            ),
         ])
         .gap(theme.gap * 2.0)
+    }
+
+    fn tabs(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
+        let (open, active) = (cx.read(&s.files.open), cx.read(&s.files.active));
+        let strip = || {
+            let of_files = open.iter().map(|file| {
+                let (page, files) = (file.page, s.files.clone());
+                let shown = tab(page, &file.name);
+                match page {
+                    Page::Home => shown.icon(icons::HOME),
+                    Page::File(_) => shown
+                        .unsaved(file.unsaved)
+                        .on_close(move |_| files.close(page)),
+                }
+            });
+            let (choosing, moving) = (s.files.active.clone(), s.files.clone());
+            tabs(active, of_files)
+                .on_change(move |page, _| choosing.set(page))
+                .on_reorder(move |page, before, _| moving.put(page, before))
+        };
+        let quiet = |shown: Icon, name: &str| button("").quiet().icon(shown).label(name);
+        let (adding, stepping) = (s.files.clone(), s.files.clone());
+        let shown = open.iter().find(|file| file.page == active);
+        let shown = shown.map_or("Nothing is open", |file| &file.name);
+        column([
+            strip()
+                .label("joined")
+                .leading([
+                    quiet(icons::CHEVRON_LEFT, "Previous tab").on_press(move |_| stepping.step(-1))
+                ])
+                .after([quiet(icons::PLUS, "New tab").on_press(move |_| adding.add())])
+                .trailing([quiet(icons::DOTS, "All tabs").on_press(|_| {})]),
+            row([text(shown).foreground(theme.colors.ink_secondary)]).padding(10.0),
+            strip().underlined().label("underlined"),
+            strip().filled().label("filled"),
+        ])
+        .gap(theme.gap)
     }
 
     fn choices(&self, s: &KitState, theme: &Theme) -> Element {

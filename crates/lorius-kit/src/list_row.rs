@@ -72,10 +72,13 @@ fn line(theme: &Theme) -> Style {
         .text_style(theme.text)
         .background(flat(Color::TRANSPARENT))
         .when(Condition::HOVERED, |v| {
-            v.background(flat(theme.gloss.highlight))
+            v.background(flat(theme.gloss.face_hovered))
         })
         .when(Condition::SELECTED, |v| {
             v.background(flat(colors.accent.alpha(0.24)))
+        })
+        .when(Condition::SELECTED | Condition::HOVERED, |v| {
+            v.background(flat(colors.accent.alpha(0.32)))
         })
         .when(Condition::INACTIVE, |v| {
             v.background(flat(colors.ink.alpha(0.15)))

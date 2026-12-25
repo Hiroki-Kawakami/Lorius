@@ -10,7 +10,7 @@ use lorius_ui::{
     text,
 };
 
-use crate::theme::{BLACK, Theme, WHITE, control, face, fainter, rim, theme};
+use crate::theme::{BLACK, Theme, WHITE, control, face, face_under, fainter, rim, theme};
 
 const NO_SHEEN: [f32; 3] = [0.0; 3];
 
@@ -116,7 +116,9 @@ impl Widget for Button {
         // What the theme sets for all buttons goes under the face of the kinds that stand out.
         let mut look = match self.kind {
             kind if self.grouped => {
-                let look = all(shape).style(quiet(&theme));
+                let mut look = all(shape).style(quiet(&theme)).radius(3.0);
+                look.layout.height = None;
+                let look = look.style(theme.button_group.item.clone());
                 match kind {
                     Kind::Primary => look.foreground(theme.colors.accent),
                     Kind::Danger => look.foreground(theme.colors.danger),
@@ -158,7 +160,7 @@ impl Widget for Button {
 
 pub(crate) fn plain(theme: &Theme) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
-    let hovered = |color| fainter(color, 1.2);
+    let hovered = |color| fainter(color, 1.25);
     let pressed = |v: Visual| {
         v.background(face(gloss.face_pressed, NO_SHEEN))
             .border(gloss.rim, rim(gloss.line, gloss.line))
@@ -170,7 +172,7 @@ pub(crate) fn plain(theme: &Theme) -> Style {
         .border(gloss.rim, rim(gloss.glint, gloss.line))
         .inner_shadow(Point::default(), 3.0, gloss.glow)
         .when(Condition::HOVERED, |v| {
-            v.background(face(gloss.face_hovered, gloss.sheen))
+            v.background(face_under(gloss.face_hovered, gloss.face, gloss.sheen))
                 .border(gloss.rim, rim(hovered(gloss.glint), hovered(gloss.line)))
         })
         .when(Condition::OPEN, pressed)
@@ -208,11 +210,12 @@ fn selected(theme: &Theme, boxed: bool) -> Style {
         Appearance::Light => (accent.alpha(0.28), accent.alpha(0.75)),
     };
     let tint = |strength| face(accent.alpha(strength), NO_SHEEN);
+    let (hovered, pressed) = if boxed { (0.3, 0.38) } else { (0.32, 0.4) };
     let tinted = style()
         .foreground(accent.mix(colors.ink, 0.35))
         .background(tint(0.22))
-        .when(Condition::HOVERED, |v| v.background(tint(0.3)))
-        .when(Condition::PRESSED, |v| v.background(tint(0.38)));
+        .when(Condition::HOVERED, |v| v.background(tint(hovered)))
+        .when(Condition::PRESSED, |v| v.background(tint(pressed)));
     if !boxed {
         return tinted;
     }

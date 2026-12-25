@@ -50,7 +50,8 @@ What can be set on any element works on all of them too, with the same methods: 
 | `checkbox` | on or off, with text beside it that can be pressed too. While it is checked, `mixed` shows that only some of what it stands for is |
 | `switch` | on or off at once. Its thumb can be slid as well as pressed. `label` has to name it |
 | `radio_group` | one of several, below each other |
-| `segmented` | one of several, side by side in one box |
+| `segmented` | one of several, side by side in one box, or with a line under the one chosen when `underlined` |
+| `tabs` | what is open, of which one shows, as [tabs](#tabs) |
 | `select` | one of several, which show when it is pressed. `placeholder` shows while none is chosen |
 | `list_row` | a line of a [list](#lists), with anything in it. Alone, `on_press` makes it a button |
 | `dialog` | a [dialog](#dialogs) with a heading, around anything. `closable` shows the system's close button |
@@ -97,6 +98,27 @@ collection(cx.read(&s.devices), ListLayout::rows(theme.row), |device, _| {
 ```
 
 What is selected is gray while the focus is elsewhere.
+
+## Tabs
+
+```rust
+let mut open = vec![tab(Page::Home, "Home").icon(icons::HOME)];
+open.extend(files.iter().map(|file| {
+    tab(Page::File(file.id), &file.name)
+        .unsaved(file.unsaved)
+        .on_close(close(file.id))
+}));
+tabs(cx.read(&s.active), open)
+    .on_change(move |page, _| active.set(page))
+    .on_reorder(move |page, before, _| put(page, before))
+    .after([button("").quiet().icon(icons::PLUS).label("New").on_press(add)])
+```
+
+The tab selected has the background `theme.colors.surface`, and so joins what is below the tabs where that has the same. `underlined` marks it with a line instead, and `filled` with the accent. For a few choices with nothing to open or close, `segmented(…).underlined()` is simpler.
+
+A tab is as wide as its name, which is cut at 176 points. `max_width` changes that, and `min_width` lets the tab shrink for want of room. `on_close` gives it a button, which shows while the tab is selected or hovered, and `unsaved(true)` a dot before the name. The room for both is kept while they do not show; `unsaved(false)` keeps it for the dot.
+
+How tabs are chosen, dragged and scrolled, and what the keys do, is in [ui.md](ui.md#tabs). For tabs of another look, `tab_strip` there takes any elements.
 
 ## Dialogs
 
@@ -165,19 +187,20 @@ cx.provide(theme);
 | `gloss` | the faces, lines and light that parts share |
 | `text`, `mono`, `gap` | for the app's own elements as much as for the parts. `set_text_size` sets sizes and line heights |
 | `row` | the height of a `list_row`, for the layout of its list too |
-| `icons` | what parts show by themselves: `check` in checkboxes and menus, `mixed` in checkboxes, `open` in selects, `submenu` in menus |
+| `icons` | what parts show by themselves: `check` in checkboxes and menus, `mixed` in checkboxes, `open` in selects, `submenu` in menus, `close` in tabs |
 | `control` | a `Style` for buttons, fields, selects and the box of `segmented`, which leaves its padding out. Sliders take its height |
 | `button`, `field`, `select` | over `control` |
 | `primary`, `danger`, `quiet` | over `button`, each for its kind |
 | `selected` | over `button` and `quiet`, while selected |
-| `button_group` | for the box around the buttons, over `control`, whose padding it leaves out |
+| `button_group` | for `whole`, the box around the buttons, over `control`, whose padding it leaves out, and for each `item`, over `button`. With a larger radius for controls, the items want one too |
 | `list_row` | a `Style` |
 | `dialog` | for `whole`, for the `title`, and for the `actions`, whose padding keeps them off what is above |
 | `slider` | a `Style` each for `whole`, `track`, `filled` and `thumb` |
 | `checkbox` | for `whole`, `square` and `mark` |
 | `radio` | for `whole`, and for the `item`, `circle` and `dot` of each choice |
 | `switch` | for `track` and `thumb` |
-| `segmented` | for `whole`, over `control`, and for each `item`. With a larger radius for controls, the items want one too |
+| `segmented` | for `whole`, over `control`, and for each `item`. With a larger radius for controls, the items want one too. `underlined` holds the same styles as a kind of `tabs` |
+| `tabs` | for `joined`, `underlined` and `filled`, and for `all` under those. Each has a style for `whole`, each `tab`, the `fill` behind it, the `mark` at its edge while it is selected, and the dot when it is `unsaved`. `placed` is for the boxes around what is beside the tabs |
 | `meter` | for `track` and `filled` |
 | `float` | for the surface of what is over the window |
 | `menu` | for `whole`, over `float`, whose padding it leaves out, and for each `item` and `separator`. The list of a select takes them too |

@@ -35,8 +35,18 @@ pub struct Scroll {
     common: Common,
     look: Look,
     interaction: Interaction,
-    direction: Direction,
+    way: Way,
     content: Element,
+}
+
+/// How a [`scroll`] scrolls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Way {
+    pub(crate) direction: Direction,
+    /// Turning the wheel across the direction scrolls too.
+    pub(crate) any_wheel: bool,
+    /// The content shrinks as far as it can before it scrolls.
+    pub(crate) shrinks: bool,
 }
 
 impl_widget!(Scroll);
@@ -49,9 +59,25 @@ pub fn scroll(direction: Direction, content: Element) -> Box<Scroll> {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
-        direction,
+        way: Way {
+            direction,
+            any_wheel: false,
+            shrinks: false,
+        },
         content,
     })
+}
+
+impl Scroll {
+    pub(crate) fn any_wheel(mut self: Box<Self>) -> Box<Self> {
+        self.way.any_wheel = true;
+        self
+    }
+
+    pub(crate) fn shrinks(mut self: Box<Self>) -> Box<Self> {
+        self.way.shrinks = true;
+        self
+    }
 }
 
 impl Widget for Scroll {
@@ -61,7 +87,7 @@ impl Widget for Scroll {
 
     fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
         let kind = Kind::Scroll {
-            direction: self.direction,
+            way: self.way,
             content: self.content,
         };
         Built::spec(kind, self.look, self.interaction)
@@ -86,12 +112,10 @@ impl Tree {
         let node = self.node(index);
         let (view, content) = (node.frame, node.scroll.content);
         let (x, y) = match node.kind {
-            NodeKind::Scroll {
-                direction: Direction::Row,
-            } => (true, false),
-            NodeKind::Scroll {
-                direction: Direction::Column,
-            } => (false, true),
+            NodeKind::Scroll(way) => (
+                way.direction == Direction::Row,
+                way.direction == Direction::Column,
+            ),
             _ => (true, true),
         };
         let within = |on: bool, at: f32, end: f32| if on { at.min(end).max(0.0) } else { 0.0 };
@@ -101,10 +125,25 @@ impl Tree {
         }
     }
 
-    /// Moves the innermost scroller at `point` that can move by `delta`.
+    /// Moves the innermost scroller at `point` that the wheel turning by `delta` can move.
     pub(crate) fn scroll_at(&mut self, point: Point, delta: Point) {
         for index in self.path_at(point).into_iter().rev() {
-            if self.node(index).scrolls() && self.scroll_node(index, delta) {
+            let node = self.node(index);
+            if !node.scrolls() {
+                continue;
+            }
+            let delta = match node.kind {
+                NodeKind::Scroll(way) if way.any_wheel => {
+                    let more = if delta.x.abs() >= delta.y.abs() {
+                        delta.x
+                    } else {
+                        delta.y
+                    };
+                    Point { x: more, y: more }
+                }
+                _ => delta,
+            };
+            if self.scroll_node(index, delta) {
                 return;
             }
         }
@@ -161,18 +200,14 @@ impl Pass<'_> {
         self.tree.node_mut(index).scroll.offset = offset;
     }
 
-    /// What the content of scroll `index` wants without its padding, unbounded along
-    /// `direction`.
-    pub(crate) fn scrolled_size(
-        &mut self,
-        index: usize,
-        direction: Direction,
-        room: Offer,
-    ) -> Size {
+    /// What the content of scroll `index` wants without its padding, unbounded along its
+    /// direction unless it shrinks.
+    pub(crate) fn scrolled_size(&mut self, index: usize, way: Way, room: Offer) -> Size {
         let Some(&child) = self.tree.node(index).children.first() else {
             return Size::default();
         };
-        let offer = match direction {
+        let offer = match way.direction {
+            _ if way.shrinks => room,
             Direction::Column => Offer {
                 height: None,
                 ..room
@@ -185,14 +220,14 @@ impl Pass<'_> {
         self.measure(child, offer, Reach::default())
     }
 
-    pub(crate) fn place_scroll(&mut self, index: usize, direction: Direction, view: Rect) {
+    pub(crate) fn place_scroll(&mut self, index: usize, way: Way, view: Rect) {
         let Some(&child) = self.tree.node(index).children.first() else {
             return;
         };
         let padding = self.tree.node(index).padding;
         let inner = view.inset(padding);
-        let wanted = self.scrolled_size(index, direction, Offer::within(inner.size()));
-        let size = match direction {
+        let wanted = self.scrolled_size(index, way, Offer::within(inner.size()));
+        let size = match way.direction {
             Direction::Column => Size {
                 width: inner.width,
                 height: wanted.height.max(inner.height),
@@ -273,9 +308,9 @@ impl Pass<'_> {
         self.scroll_by(index, by);
     }
 
-    /// Moves each scroller around node `index`, innermost first, as little as shows it. What a
-    /// popover was opened from is not around it.
-    pub(crate) fn reveal(&mut self, index: usize) {
+    /// Moves each scroller around node `index`, innermost first, or only that one, as little as
+    /// shows it. What a popover was opened from is not around it.
+    pub(crate) fn reveal(&mut self, index: usize, innermost: bool) {
         let mut inner = index;
         while !self.tree.is_popover(inner)
             && let Some(scroller) = self.tree.node(inner).parent
@@ -292,6 +327,9 @@ impl Pass<'_> {
                     y: reveal(frame.y, frame.height, view.y, view.height),
                 };
                 self.scroll_by(scroller, by);
+                if innermost {
+                    return;
+                }
             }
         }
     }

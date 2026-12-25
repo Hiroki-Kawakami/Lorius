@@ -78,9 +78,9 @@ The order of calls matters only where two set the same thing: the later wins.
 .when(Condition::HOVERED, |v| v.background(hover).border(1.0, line))
 ```
 
-`v` starts with nothing set. The closure runs at once and only its result is kept, so a change of condition runs no view. `FOCUS_VISIBLE` is the focus moved by the keyboard, the one to show a ring for, and `FOCUS_WITHIN` holds for everything around the focus too.
+`v` starts with nothing set. The closure runs at once and only its result is kept, so a change of condition runs no view. `FOCUS_VISIBLE` is the focus moved by the keyboard, the one to show a ring for, and `FOCUS_WITHIN` holds for everything around the focus too, as `HOVER_WITHIN` does around what is hovered.
 
-Where several conditions hold, all of them show. Where they set the same thing, such as the background, the strongest wins, in whatever order they were written. From the weakest: `HOVERED`, `SELECTED`, `INACTIVE`, `OPEN`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`. `INACTIVE` holds with `SELECTED` on an item of a collection while the focus is elsewhere. `OPEN` holds while a menu or a drop-down of the element shows. Joined ones, such as `SELECTED | HOVERED`, hold when all do and win over each of them alone.
+Where several conditions hold, all of them show. Where they set the same thing, such as the background, the strongest wins, in whatever order they were written. From the weakest: `HOVER_WITHIN`, `HOVERED`, `SELECTED`, `INACTIVE`, `OPEN`, `PRESSED`, `FOCUS_WITHIN`, `FOCUSED`, `FOCUS_VISIBLE`, `DISABLED`. `INACTIVE` holds with `SELECTED` on an item of a collection while the focus is elsewhere. `OPEN` holds while a menu or a drop-down of the element shows. Joined ones, such as `SELECTED | HOVERED`, hold when all do and win over each of them alone.
 
 With `state_source` and `inherit_state`, a part follows the condition of what it is in, and leaves the pointer to that.
 
@@ -131,6 +131,31 @@ With `single`, a click selects only that item whatever is held, and `mod-a` does
 
 A selection changed by the app neither scrolls nor moves the focus. The next time the focus comes to the collection, it starts at the item that was added last. To show an item, `track` a `NodeHandle` and call `scroll_to` with `ScrollTarget::key(&id)` or `ScrollTarget::Index(i)`.
 
+## Tabs
+
+`tab_strip` puts elements side by side as tabs, without a look of its own:
+
+```rust
+let tabs = files.iter().map(|file| {
+    strip_tab(file.id, row([text(&file.name)]).when(Condition::SELECTED, chosen))
+        .on_close(close(file.id))
+});
+tab_strip(cx.read(&s.active), tabs)
+    .on_change(move |id, _| active.set(id))
+    .on_reorder(move |id, before, _| put(id, before))
+    .after([add_button])
+```
+
+Each tab stands for an ID, and the IDs of all are of one type. What a tab stands for is shown by the app, which keeps the order and what is open too: the handlers only tell what the user asks for.
+
+- A tab is chosen as the button goes down on it, or with a tap. The middle button runs its `on_close`.
+- All tabs take the focus once, and the arrow keys, Home and End choose among them.
+- Where they lack room, tabs with a `min_width` shrink to that, and then all scroll, also with a wheel that turns up and down. The one chosen comes into view when that changes.
+- `leading`, `after` and `trailing` place elements before the tabs, right after them and at the end. Those do not scroll.
+- With `on_reorder`, a tab can be dragged. A copy of it follows the pointer, a line shows where it would go, and it goes there when it is let go. Near an end of the tabs, they scroll. Escape gives up. A finger scrolls the tabs, unless it holds one first.
+
+The actions `NextTab` and `PreviousTab` are for going through tabs while the focus is elsewhere. An element around both the tabs and what they stand for handles them. They are bound to `ctrl-tab` and `ctrl-shift-tab`, and to `mod-}` and `mod-{` on macOS and `ctrl-pagedown` and `ctrl-pageup` elsewhere.
+
 ## Layout
 
 Sizes are in points. Lines work as in CSS flexbox, with these differences:
@@ -170,7 +195,7 @@ The same handlers serve a mouse, a pen and fingers, with these differences for f
 - The focus moves and the caret is placed when the finger lifts, not when it goes down.
 - A finger that moves away in a direction something around can scroll no longer presses anything, but scrolls that. Lifted while it moves, it lets the scrolling go on and slow down, until it ends, a finger touches the window or the content reaches its end.
 - An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so, and `on_toggle` with a thumb.
-- A long press is a click of the secondary button, for `on_secondary_click` and `context_menu`. It comes while the finger is still down, or on Windows when it lifts. In a text field a long press selects a word at once and opens the field's `context_menu`, if it has one. The selection gets a handle at each end to change it with.
+- A long press is a click of the secondary button, for `on_secondary_click` and `context_menu`. It comes while the finger is still down, or on Windows when it lifts. On a tab that can be dragged, it comes when the finger lifts without having moved. In a text field a long press selects a word at once and opens the field's `context_menu`, if it has one. The selection gets a handle at each end to change it with.
 - A tap on a text field shows the on-screen keyboard, where the system has one. The field scrolls out from under it, if something around it scrolls.
 
 One finger is followed at a time. [Automation](automation.md#fingers) can simulate them.
@@ -187,7 +212,7 @@ actions![Save, Rename];
 app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
 ```
 
-`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `DropDown`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `Tabs`, `DropDown`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
 
 Tab goes through what is `focusable`. A collection counts once, and arrows move inside it. From one of its items, Tab goes on to the buttons in that item.
 

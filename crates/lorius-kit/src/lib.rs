@@ -23,6 +23,7 @@ mod segmented;
 mod select;
 mod slider;
 mod switch;
+mod tabs;
 mod text_field;
 mod theme;
 mod tooltip;
@@ -45,10 +46,11 @@ pub use segmented::{Segmented, segmented};
 pub use select::{Select, select};
 pub use slider::{Slider, slider};
 pub use switch::{Switch, switch};
+pub use tabs::{Tab, Tabs, tab, tabs};
 pub use text_field::{TextField, text_field};
 pub use theme::{
-    CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuStyles, MeterStyles, RadioStyles,
-    SegmentedStyles, SliderStyles, SwitchStyles, Theme, theme,
+    ButtonGroupStyles, CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuStyles, MeterStyles,
+    RadioStyles, SegmentedStyles, SliderStyles, SwitchStyles, TabStyles, TabsStyles, Theme, theme,
 };
 pub use tooltip::TooltipExt;
 
