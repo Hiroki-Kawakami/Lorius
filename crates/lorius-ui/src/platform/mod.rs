@@ -20,13 +20,15 @@ pub(crate) use macos::run;
 pub(crate) use windows::run;
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Device, Point, Rect, Result, Size, Texture};
 
-use crate::behavior::text_edit::EditCommand;
-use crate::core::geometry::SafeArea;
+use crate::behavior::edit::EditCommand;
+use crate::core::geometry::{RectExt, SafeArea};
+use crate::text::lines::{Lines, Spot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct WindowId(pub(crate) u64);
@@ -302,7 +304,6 @@ pub(crate) enum TextEvent {
     },
     /// Puts `text` in place of `range`: typed, or with `selected`, as what an input method
     /// composes.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Replace {
         range: Range<usize>,
         text: String,
@@ -335,11 +336,76 @@ impl TextEvent {
 /// What text input knows of the field with the focus. Ranges are bytes of `text`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TextState {
-    pub(crate) text: String,
+    pub(crate) text: Rc<str>,
     pub(crate) selection: Range<usize>,
     pub(crate) marked: Option<Range<usize>>,
     /// The caret, or the start of the composed text, in the window it is told for.
     pub(crate) caret: Rect,
+    pub(crate) place: Option<TextPlace>,
+}
+
+/// Where the text is in the window it is told for.
+#[derive(Debug, Clone)]
+pub(crate) struct TextPlace {
+    pub(crate) lines: Rc<Lines>,
+    /// Of the first line.
+    pub(crate) origin: Point,
+    /// The part of the window the text shows in.
+    pub(crate) shown: Rect,
+}
+
+impl PartialEq for TextPlace {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.lines, &other.lines)
+            && self.origin == other.origin
+            && self.shown == other.shown
+    }
+}
+
+impl TextState {
+    /// `None` while the text is not laid out as it is now.
+    fn placed(&self) -> Option<&TextPlace> {
+        let place = self.place.as_ref();
+        place.filter(|place| place.lines.len() == self.text.len())
+    }
+
+    /// The boxes of `range`, one for each line, each with the end of what it holds; for an empty
+    /// one that of a caret.
+    pub(crate) fn boxes(&self, range: &Range<usize>) -> Vec<(Rect, usize)> {
+        let Some(TextPlace { lines, origin, .. }) = self.placed() else {
+            return vec![(self.caret, range.end)];
+        };
+        if range.is_empty() {
+            let caret = lines.caret(Spot::at(range.start));
+            return vec![(caret.moved(*origin), range.end)];
+        }
+        let boxes = lines.boxes(range.clone());
+        let boxes = boxes.map(|(rect, end)| (rect.moved(*origin), end));
+        boxes.collect()
+    }
+
+    /// Whether all of `rect` shows.
+    #[cfg(windows)]
+    pub(crate) fn shows(&self, rect: Rect) -> bool {
+        self.place.as_ref().is_none_or(|place| {
+            let shown = place.shown.intersection(rect);
+            shown.height >= rect.height && shown.width >= rect.width
+        })
+    }
+
+    /// The offset nearest to `point`, `None` outside of what shows.
+    pub(crate) fn offset_at(&self, point: Point) -> Option<usize> {
+        let TextPlace {
+            lines,
+            origin,
+            shown,
+        } = self.placed()?;
+        let inside = Point {
+            x: point.x - origin.x,
+            y: point.y - origin.y,
+        };
+        shown.contains(point).then(|| lines.spot_at(inside).at)
+    }
 }
 
 pub(crate) enum Event {

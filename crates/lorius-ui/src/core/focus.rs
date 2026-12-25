@@ -19,10 +19,10 @@ use crate::core::component::EventCx;
 use crate::core::element::hash_of;
 use crate::core::flyout::{How, Opens};
 use crate::core::keymap::{
-    Action, Activate, AnyAction, Blur, CloseSubmenu, Confirm, Dismiss, ExtendDown, ExtendLeft,
-    ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusNext, FocusPageDown,
-    FocusPageUp, FocusPrevious, FocusRight, FocusUp, Keymap, OpenItem, OpenMenu, OpenSubmenu, Quit,
-    SelectAll,
+    Action, Activate, AnyAction, Blur, CloseSubmenu, Confirm, Copy, Dismiss, ExtendDown,
+    ExtendLeft, ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusNext,
+    FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp, Keymap, OpenItem, OpenMenu,
+    OpenSubmenu, Quit, SelectAll,
 };
 use crate::core::state::{State, state};
 use crate::core::style::Condition;
@@ -314,10 +314,9 @@ impl Tree {
                 for handle in &node.tracked {
                     handle.0.focused.set(false);
                 }
-                if let NodeKind::TextInput(field) = &mut node.kind {
-                    field.edit.unmark();
-                }
-                if let Some(handler) = node.on.on_blur.clone() {
+                let on_blur = node.on.on_blur.clone();
+                self.settle_field(old);
+                if let Some(handler) = on_blur {
                     self.tell_focus(old, &*handler);
                 }
             }
@@ -326,6 +325,9 @@ impl Tree {
             return;
         };
         self.caret_since = self.now;
+        if self.is_field(new) {
+            self.clear_text_selection();
+        }
         let node = self.node_mut(new);
         node.condition = node
             .condition
@@ -350,6 +352,10 @@ impl Tree {
             ..EventCx::default()
         };
         handler(&mut cx);
+        self.ask_later(cx);
+    }
+
+    pub(crate) fn ask_later(&mut self, cx: EventCx) {
         if !cx.dialogs.is_empty() {
             self.asked.push(cx);
         }
@@ -507,7 +513,14 @@ impl Tree {
             self.step_focus(false);
         } else if any.is::<SelectAll>() {
             let collection = path.iter().rfind(|&&i| self.takes_items(i));
-            return collection.is_some_and(|&index| self.pick(index, Pick::All, cx));
+            return collection.is_some_and(|&index| self.pick(index, Pick::All, cx))
+                || self.select_all_text(path);
+        } else if any.is::<Copy>() {
+            let text = self.copied_text();
+            if text.is_empty() {
+                return false;
+            }
+            *self.requests.copied.borrow_mut() = Some(text);
         } else if any.is::<OpenItem>() {
             return self.open_item(path, cx);
         } else if any.is::<Confirm>() {

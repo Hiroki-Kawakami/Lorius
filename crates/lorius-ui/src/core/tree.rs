@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use lorius_gfx::{Point, Rect};
 
-use crate::behavior::text_input::Field;
+use crate::behavior::field::Field;
+use crate::behavior::text_select::TextSelection;
 use crate::core::arrange::Arrange;
 use crate::core::carry::Carried;
 use crate::core::collection::CollectionNode;
@@ -32,7 +33,7 @@ use crate::core::scroll::{ScrollState, Way};
 use crate::core::state::{ComponentId, Dirty, Subscriber, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
 use crate::platform::{Controls, Metrics};
-use crate::text::Paragraph;
+use crate::text::lines::Lines;
 
 pub(crate) enum NodeKind {
     Empty,
@@ -50,7 +51,7 @@ pub(crate) enum NodeKind {
     /// Holds its content as its only child, moved by the scroll offset.
     Scroll(Way),
     Collection(Box<CollectionNode>),
-    TextInput(Box<Field>),
+    Field(Box<Field>),
 }
 
 pub(crate) struct TextNode {
@@ -58,9 +59,9 @@ pub(crate) struct TextNode {
     pub(crate) max_lines: Option<usize>,
     pub(crate) trim: bool,
     /// Laid out in lines for the widths asked for since the text last changed.
-    pub(crate) paragraphs: Vec<(Option<f32>, Rc<Paragraph>)>,
+    pub(crate) laid: Vec<(Option<f32>, Rc<Lines>)>,
     /// For the width it is placed in.
-    pub(crate) shown: Option<Rc<Paragraph>>,
+    pub(crate) lines: Option<Rc<Lines>>,
 }
 
 pub(crate) struct Node {
@@ -125,7 +126,47 @@ impl Node {
     }
 
     pub(crate) fn scrolls(&self) -> bool {
-        matches!(self.kind, NodeKind::Scroll { .. } | NodeKind::Collection(_))
+        match &self.kind {
+            NodeKind::Scroll(_) | NodeKind::Collection(_) => true,
+            NodeKind::Field(field) => field.is_area(),
+            _ => false,
+        }
+    }
+
+    /// The lines of its text as of the last layout, and where in the window they start.
+    pub(crate) fn lines(&self) -> Option<(&Rc<Lines>, Point)> {
+        let view = self.frame.inset(self.padding);
+        match &self.kind {
+            NodeKind::Text(text) => {
+                let lines = text.lines.as_ref()?;
+                let above = if text.trim {
+                    lines.above_capitals()
+                } else {
+                    0.0
+                };
+                let origin = Point {
+                    x: view.x,
+                    y: view.y - above,
+                };
+                Some((lines, origin))
+            }
+            NodeKind::Field(field) => {
+                let lines = field.lines.as_ref()?;
+                let origin = if field.is_area() {
+                    Point {
+                        x: view.x - self.scroll.offset.x,
+                        y: view.y - self.scroll.offset.y,
+                    }
+                } else {
+                    Point {
+                        x: view.x - field.scroll,
+                        y: view.y + (view.height - lines.height) / 2.0,
+                    }
+                };
+                Some((lines, origin))
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn is_disabled(&self) -> bool {
@@ -173,14 +214,17 @@ impl Node {
             })
     }
 
-    pub(crate) fn takes_presses(&self) -> bool {
-        (self.on.on_click.is_some()
+    /// Whether it is there to be pressed, if only while it is not disabled.
+    pub(crate) fn is_control(&self) -> bool {
+        self.on.on_click.is_some()
             || self.on.on_down.is_some()
-            || self.item.is_some()
             || self.on.on_drag.is_some()
             || self.on.opens.is_some()
-            || matches!(self.kind, NodeKind::TextInput(_)))
-            && !self.is_disabled()
+            || matches!(self.kind, NodeKind::Field(_))
+    }
+
+    pub(crate) fn takes_presses(&self) -> bool {
+        (self.is_control() || self.item.is_some()) && !self.is_disabled()
     }
 
     fn takes_pointer(&self) -> bool {
@@ -314,6 +358,12 @@ pub(crate) struct Tree {
     pub(crate) asked: Vec<EventCx>,
     /// A node the scrollers around it move to show, such as one the focus moved to.
     pub(crate) reveal: Option<usize>,
+    /// The caret moved in a field of many lines, for scrollers to show it.
+    pub(crate) reveal_caret: bool,
+    /// The field or text the pointer selects in, where that is, and when it came there or the
+    /// text last scrolled under it.
+    pub(crate) selecting: Option<(usize, Point, Duration)>,
+    pub(crate) text_selection: Option<TextSelection>,
     /// Nodes that became selected, for the scroller around each to show.
     pub(crate) newly_selected: Vec<usize>,
     pub(crate) carried: Option<Carried>,
@@ -357,6 +407,9 @@ impl Tree {
             focus_item: None,
             asked: Vec::new(),
             reveal: None,
+            reveal_caret: false,
+            selecting: None,
+            text_selection: None,
             newly_selected: Vec::new(),
             carried: None,
             caret_since: Duration::ZERO,
@@ -498,6 +551,7 @@ impl Tree {
             self.focus = None;
             self.mark_focus_path();
         }
+        self.text_selection.take_if(|s| s.involves(index));
         self.reveal.take_if(|shown| *shown == index);
         self.newly_selected.retain(|&selected| selected != index);
         self.carried.take_if(|carried| carried.source == index);
@@ -605,8 +659,8 @@ impl Tree {
                     text,
                     max_lines,
                     trim,
-                    paragraphs: Vec::new(),
-                    shown: None,
+                    laid: Vec::new(),
+                    lines: None,
                 };
                 (NodeKind::Text(node), Vec::new())
             }
@@ -628,9 +682,9 @@ impl Tree {
                 let node = CollectionNode::new(spec, owner);
                 (NodeKind::Collection(Box::new(node)), Vec::new())
             }
-            Kind::TextInput(mut spec) => {
+            Kind::Field(mut spec) => {
                 let sides = spec.take_sides();
-                (NodeKind::TextInput(Box::new(Field::new(spec))), sides)
+                (NodeKind::Field(Box::new(Field::new(spec))), sides)
             }
             Kind::Component(_) => unreachable!("handled above"),
         };
@@ -651,7 +705,13 @@ impl Tree {
                     (_, NodeKind::Canvas(_)) => true,
                     _ => false,
                 };
+                let reworded = match (&node.kind, &kind) {
+                    (NodeKind::Text(old), NodeKind::Text(new)) => old.text != new.text,
+                    _ => false,
+                };
                 let relayout = update_kind(&mut node.kind, kind, restyled);
+                self.text_selection
+                    .take_if(|s| reworded && s.involves(index));
                 self.layout_dirty |= relayout || restyled;
                 self.paint_dirty |= repaint;
                 index
@@ -688,20 +748,21 @@ impl Tree {
         mut on: Interaction,
     ) -> Vec<Element> {
         let node = self.node_mut(index);
-        let context = match node.kind {
+        let context = match &node.kind {
             NodeKind::Popover(PopoverNode {
                 form: Form::Dialog { .. },
                 ..
             }) => Some("Popover Dialog"),
             NodeKind::Popover(_) => Some("Popover"),
             NodeKind::Collection(_) => Some("Collection"),
-            NodeKind::TextInput(_) => Some("TextInput"),
+            NodeKind::Field(field) if field.is_area() => Some("TextInput TextArea"),
+            NodeKind::Field(_) => Some("TextInput"),
             _ => None,
         };
         if let Some(context) = context {
             on.key_context = Some(context.into());
         }
-        if let NodeKind::TextInput(_) = node.kind {
+        if let NodeKind::Field(_) = node.kind {
             on.focusable = Focusable::TabAndClick;
         }
         let relayout = node.layout != common.layout;
@@ -1050,8 +1111,7 @@ impl Tree {
             let node = self.node(at);
             let along = match node.kind {
                 NodeKind::Scroll(way) => way.direction == direction,
-                NodeKind::Collection(_) => true,
-                _ => false,
+                _ => node.scrolls(),
             };
             let (content, view) = match direction {
                 Direction::Row => (node.scroll.content.width, node.frame.width),
@@ -1147,6 +1207,7 @@ impl Tree {
 fn same_kind(a: &NodeKind, b: &NodeKind) -> bool {
     match (a, b) {
         (NodeKind::Scroll(a), NodeKind::Scroll(b)) => a == b,
+        (NodeKind::Field(a), NodeKind::Field(b)) => a.is_area() == b.is_area(),
         (NodeKind::Popover(a), NodeKind::Popover(b)) => {
             std::mem::discriminant(&a.form) == std::mem::discriminant(&b.form)
         }
@@ -1185,7 +1246,7 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             *old = new;
             true
         }
-        (NodeKind::TextInput(old), NodeKind::TextInput(new)) => old.update(*new, restyled),
+        (NodeKind::Field(old), NodeKind::Field(new)) => old.update(*new, restyled),
         (old @ NodeKind::Flex { .. }, new) => {
             let same = matches!(
                 (&*old, &new),

@@ -21,6 +21,7 @@ pub use behavior::press::PressExt;
 pub use behavior::select::Selection;
 pub use behavior::slide::{Slide, SlideExt};
 pub use behavior::tabs::{StripTab, TabStrip, strip_tab, tab_strip};
+pub use behavior::text_area::{TextArea, text_area};
 pub use behavior::text_input::{TextInput, text_input};
 pub use behavior::toggle::{Toggle, ToggleExt};
 pub use core::app::{App, WindowHandle, run};
@@ -45,8 +46,8 @@ pub use core::keymap::{
     Action, Activate, Blur, Cancel, ChooseFirst, ChooseLast, ChooseNext, ChoosePrevious,
     CloseSubmenu, Confirm, Copy, Cut, Decrease, Dismiss, ExtendDown, ExtendLeft, ExtendRight,
     ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusNext, FocusPageDown, FocusPageUp,
-    FocusPrevious, FocusRight, FocusUp, Increase, Keymap, NextTab, OpenItem, OpenMenu, OpenSubmenu,
-    Paste, PreviousTab, Quit, Redo, SelectAll, ToMaximum, ToMinimum, Undo, keymap,
+    FocusPrevious, FocusRight, FocusUp, Increase, Keymap, NewLine, NextTab, OpenItem, OpenMenu,
+    OpenSubmenu, Paste, PreviousTab, Quit, Redo, SelectAll, ToMaximum, ToMinimum, Undo, keymap,
 };
 pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};

@@ -122,6 +122,7 @@ pub(crate) trait RectExt {
     fn inset(&self, by: Insets) -> Rect;
     fn is_empty(&self) -> bool;
     fn center(&self) -> Point;
+    fn moved(&self, by: Point) -> Rect;
 }
 
 impl RectExt for Rect {
@@ -167,6 +168,14 @@ impl RectExt for Rect {
         Point {
             x: self.x + self.width / 2.0,
             y: self.y + self.height / 2.0,
+        }
+    }
+
+    fn moved(&self, by: Point) -> Rect {
+        Rect {
+            x: self.x + by.x,
+            y: self.y + by.y,
+            ..*self
         }
     }
 }

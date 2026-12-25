@@ -46,6 +46,8 @@ What can be set on any element works on all of them too, with the same methods: 
 | `button` | `primary` for what is most likely wanted, `danger` for what cannot be undone, `quiet` for one without a box. `icon` shows one before the label; without a label, `button("")` is a square, and `label` has to name it. `on_press` runs on a click, a tap, Space and Enter. `selected` shows that what a plain or quiet one stands for is on |
 | `button_group` | buttons in one box, for what belongs together, with a `divider` where one is wanted. Each has a face only while it is hovered, pressed or selected |
 | `text_field` | `leading` and `trailing` put an icon or a unit inside, `invalid` marks it. It has a menu to cut, copy and paste, unless `context_menu` sets another. The rest is as on `text_input` |
+| `text_area` | the same for many lines, at least three unless `min_lines` says so. The rest is as on the [`text_area`](ui.md#text-input) of lorius-ui |
+| `copy_menu` | a menu to copy text that is [`selectable`](ui.md#selecting-text): `context_menu(copy_menu)`. The color of what is selected is `theme.colors.selection()`, to set on the root with `selection` |
 | `slider` | a value in a range, any or by `step`. Arrow keys, Home and End move it |
 | `checkbox` | on or off, with text beside it that can be pressed too. While it is checked, `mixed` shows that only some of what it stands for is |
 | `switch` | on or off at once. Its thumb can be slid as well as pressed. `label` has to name it |
@@ -63,7 +65,7 @@ What can be set on any element works on all of them too, with the same methods: 
 | `meter` | a bar filled from 0 to 1 |
 | `divider` | a line between regions, across the row or column it is in. `basis` makes it thicker |
 
-A text field, a slider and a meter need a width, or `grow`, where nothing stretches them.
+Text fields, a slider and a meter need a width, or `grow`, where nothing stretches them.
 
 A part never changes its value by itself: it tells the new one to `on_change`, and shows what the view gives it next.
 

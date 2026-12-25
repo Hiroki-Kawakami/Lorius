@@ -90,6 +90,8 @@ actions![
     Confirm,
     /// Gives up editing a field.
     Cancel,
+    /// Ends the line in a field of many lines.
+    NewLine,
     Copy,
     Cut,
     Paste,
@@ -380,6 +382,8 @@ impl Keymap {
             .bind("tab", FocusNext, "")
             .bind("shift-tab", FocusPrevious, "")
             .bind("escape", Blur, "")
+            .bind("mod-c", Copy, "")
+            .bind("mod-a", SelectAll, "")
             .bind("down", FocusNext, "Popover && !TextInput")
             .bind("up", FocusPrevious, "Popover && !TextInput")
             .bind("right", OpenSubmenu, "Popover && !TextInput")
@@ -425,6 +429,9 @@ impl Keymap {
             .bind("home", ToMinimum, "Slider")
             .bind("end", ToMaximum, "Slider")
             .bind("enter", Confirm, "TextInput")
+            .bind("enter", NewLine, "TextArea")
+            .bind("shift-enter", NewLine, "TextArea")
+            .bind("mod-enter", Confirm, "TextArea")
             .bind("escape", Cancel, "TextInput")
             .bind("mod-c", Copy, "TextInput")
             .bind("mod-x", Cut, "TextInput")

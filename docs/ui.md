@@ -51,6 +51,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `row`, `column`, `spacer` | children in a line |
 | `text` | wraps; `max_lines` ends it with "…" |
 | `text_input` | a line of text to edit |
+| `text_area` | many lines of text to edit |
 | `icon` | an `Icon`: a character of a font made of pictures, in the color of text. It is a square a little larger than the text, unless a size is set |
 | `canvas` | a box to draw in with a `Painter` |
 | `scroll` | scrolls one element |
@@ -195,7 +196,7 @@ The same handlers serve a mouse, a pen and fingers, with these differences for f
 - The focus moves and the caret is placed when the finger lifts, not when it goes down.
 - A finger that moves away in a direction something around can scroll no longer presses anything, but scrolls that. Lifted while it moves, it lets the scrolling go on and slow down, until it ends, a finger touches the window or the content reaches its end.
 - An element with `on_drag` gets the finger at once and keeps it. With `drag_along`, it gets only fingers that start out in that direction and leaves the others to what scrolls. `on_slide` does so, and `on_toggle` with a thumb.
-- A long press is a click of the secondary button, for `on_secondary_click` and `context_menu`. It comes while the finger is still down, or on Windows when it lifts. On a tab that can be dragged, it comes when the finger lifts without having moved. In a text field a long press selects a word at once and opens the field's `context_menu`, if it has one. The selection gets a handle at each end to change it with.
+- A long press is a click of the secondary button, for `on_secondary_click` and `context_menu`. It comes while the finger is still down, or on Windows when it lifts. On a tab that can be dragged, it comes when the finger lifts without having moved. In a text field and on selectable text a long press selects a word at once and opens the `context_menu`, if there is one. The selection gets a handle at each end to change it with.
 - A tap on a text field shows the on-screen keyboard, where the system has one. The field scrolls out from under it, if something around it scrolls.
 
 One finger is followed at a time. [Automation](automation.md#fingers) can simulate them.
@@ -212,13 +213,40 @@ actions![Save, Rename];
 app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
 ```
 
-`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput`, `Button`, `Slider`, `Toggle`, `Choice`, `Tabs`, `DropDown`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput` for all text fields, `TextArea` for those of many lines, `Button`, `Slider`, `Toggle`, `Choice`, `Tabs`, `DropDown`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
 
 Tab goes through what is `focusable`. A collection counts once, and arrows move inside it. From one of its items, Tab goes on to the buttons in that item.
 
 ### Text input
 
 `text_input` shows the value a view gives it and tells of each change with `on_change`; the view stores it. While an input method composes, nothing is told until it ends. `on_submit` is Enter. `leading` and `trailing` put elements inside the field, beside the text; a press on them goes to the field unless they take it.
+
+`text_area` is the same for many lines. It breaks lines where they have no more room and is as high as its text, from `min_lines` up to `max_lines`, unless something else sizes it. Text that is higher scrolls inside.
+
+Enter starts a new line in it, and `mod-enter` is `on_submit`, or without that what `confirms` in the dialog around it. Two actions do this, `NewLine` and `Confirm`, so a keymap can turn them around, such as for a chat:
+
+```rust
+app.set_keymap(
+    keymap()
+        .bind("enter", Confirm, "TextArea")
+        .bind("shift-enter", NewLine, "TextArea"),
+);
+```
+
+### Selecting text
+
+Text that is not in a field can be selected and copied where `selectable` is set, on a `text` or on what is around several:
+
+```rust
+column([text(&device.name), text(&device.address)]).selectable()
+```
+
+- A window has one such selection. A drag goes from one text to the next, wherever they are in the window, and leaves out those that are not selectable. Text in a button or anything else that is pressed is not.
+- It has nothing to do with the focus. `mod-a` and `mod-c` go to what has the focus first. If that does not use them, they select all selectable text in the window, or in the dialog that is open, and copy what is selected.
+- Copied texts that are beside each other have a tab between them, and others a line break. Of a text that ends in "…", all is copied.
+- The selection goes when something else is pressed, when a field gets the focus and when one of its texts changes.
+- In a collection, what is selected stays in one item, and `mod-a` from outside leaves items out. The selection goes when its item is scrolled so far away that the collection drops it.
+- `selection` sets the color behind it, for all text inside the element it is set on.
 
 ## Popovers and dialogs
 

@@ -32,9 +32,9 @@ enum Doing {
     Scrolling {
         scroller: usize,
     },
-    /// Moves an end of the selected text of `field`, which is `by` from the finger.
+    /// Moves an end of the text selected in field or text `node`, which is `by` from the finger.
     Selecting {
-        field: usize,
+        node: usize,
         by: Point,
     },
     /// Only what it pressed follows it.
@@ -83,8 +83,8 @@ impl Window {
         let caught = caught.filter(|&s| self.tree.is_live(s) && self.tree.path_at(at).contains(&s));
         let doing = if let Some(scroller) = caught {
             Doing::Scrolling { scroller }
-        } else if let Some((field, by)) = self.tree.grab_handle(at) {
-            Doing::Selecting { field, by }
+        } else if let Some((node, by)) = self.tree.grab_handle(at) {
+            Doing::Selecting { node, by }
         } else {
             Doing::Undecided
         };
@@ -125,13 +125,10 @@ impl Window {
         let Some(finger) = &self.finger else {
             return Hold::Nothing;
         };
-        if self.pressed_field().is_some() {
+        let at = finger.down.pointer.position;
+        if self.pressed_field().is_some() || self.tree.selects_at(at) {
             Hold::AtOnce
-        } else if self
-            .tree
-            .secondary_at(finger.down.pointer.position)
-            .is_some()
-        {
+        } else if self.tree.secondary_at(at).is_some() {
             Hold::SecondaryTap
         } else if self.pressed_giver().is_some() {
             Hold::AtOnce
@@ -171,13 +168,13 @@ impl Window {
         match finger.doing {
             Doing::Pressing => return false,
             Doing::Carrying => return self.carry(pointer),
-            Doing::Selecting { field, by } => {
-                if self.tree.is_field(field) {
+            Doing::Selecting { node, by } => {
+                if self.tree.holds_text(node) {
                     let to = Point {
                         x: at.x + by.x,
                         y: at.y + by.y,
                     };
-                    self.tree.select_to(field, to);
+                    self.tree.select_to(node, to);
                 }
                 return true;
             }
@@ -188,6 +185,14 @@ impl Window {
             self.gesture(gesture, platform);
         }
         !self.finger_is_pressing()
+    }
+
+    /// The field or text an end of whose selection the finger moves.
+    pub(super) fn finger_selects(&self) -> Option<usize> {
+        match self.finger.as_ref()?.doing {
+            Doing::Selecting { node, .. } => Some(node),
+            _ => None,
+        }
     }
 
     /// Whether the finger would have tapped if it lifted now.
@@ -358,8 +363,9 @@ impl Window {
         };
         let from = down.pointer.position;
         let field = self.pressed_field();
-        let giver = self.pressed_giver().filter(|_| field.is_none());
-        let doing = if field.is_some() {
+        let text = field.is_none() && self.tree.selects_at(from);
+        let giver = self.pressed_giver().filter(|_| field.is_none() && !text);
+        let doing = if field.is_some() || text {
             Doing::Done
         } else if giver.is_some() {
             Doing::Carrying
@@ -379,6 +385,13 @@ impl Window {
             };
             self.pick_up(giver, from, pointer);
             return self.went_down(giver, &down, platform);
+        }
+        if text {
+            self.tree.focus_at(from);
+            self.tree.text_press(from, 2, false);
+            let menu = self.tree.secondary_at(from);
+            let menu = menu.filter(|&node| self.tree.node(node).on.context_menu.is_some());
+            return menu.is_none_or(|node| self.show_flyout(node, How::Menu(from), true, platform));
         }
         if let Some(field) = field {
             self.tree.focus_pressed(field);

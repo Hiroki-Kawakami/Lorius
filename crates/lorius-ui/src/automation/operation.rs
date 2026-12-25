@@ -31,6 +31,8 @@ pub enum Operation {
     Find { target: String },
     /// Tells how many elements there are.
     Count { target: String },
+    /// Tells what text is selected in the window that got input last.
+    Selected,
     Click {
         target: String,
         #[serde(default)]
@@ -42,8 +44,17 @@ pub enum Operation {
         #[serde(default)]
         held: String,
     },
-    /// Holds the primary button from the middle of the element on, moving by `x` and `y`.
-    Drag { target: String, x: f32, y: f32 },
+    /// Holds the primary button while the pointer moves by `x` and `y`.
+    Drag {
+        target: String,
+        /// Where it starts, from the middle of the element.
+        #[serde(default)]
+        from_x: f32,
+        #[serde(default)]
+        from_y: f32,
+        x: f32,
+        y: f32,
+    },
     /// Touches the element with a finger and lifts it, `x` and `y` from its middle.
     Tap {
         target: String,
@@ -103,6 +114,7 @@ pub enum Reply {
     Outline(String),
     Found(Found),
     Count(usize),
+    Selected(String),
     Failed(String),
 }
 
@@ -151,6 +163,11 @@ impl Operator<'_> {
                 let query = Query::parse(target)?;
                 let count = |(_, item): &(WindowId, Item)| query.find(item).len();
                 return Ok(Reply::Count(self.describe().iter().map(count).sum()));
+            }
+            Operation::Selected => {
+                let front = self.front()?;
+                let selected = self.window(front)?.tree.selected_text();
+                return Ok(Reply::Selected(selected));
             }
             Operation::Find { target } => {
                 let (_, item) = self.find(target)?;
@@ -201,9 +218,19 @@ impl Operator<'_> {
                 let (window, at) = self.point_at(target, false)?;
                 self.point(window, mouse(at), WindowEvent::PointerMoved);
             }
-            Operation::Drag { target, x, y } => {
-                let (window, from) = self.point_at(target, true)?;
-                let end = self.hold(window, mouse(from), *x, *y);
+            Operation::Drag {
+                target,
+                from_x,
+                from_y,
+                x,
+                y,
+            } => {
+                let (window, middle) = self.point_at(target, true)?;
+                let from = mouse(Point {
+                    x: middle.x + from_x,
+                    y: middle.y + from_y,
+                });
+                let end = self.hold(window, from, *x, *y);
                 self.release(window, end, Button::Primary, 1);
             }
             Operation::LongPress { target } => {
@@ -349,9 +376,12 @@ impl Operator<'_> {
         let Some(node) = item.node else {
             return Ok((id, item.frame.center()));
         };
-        window.tree.reveal = Some(node);
-        window.tree.layout_dirty = true;
-        self.settle();
+        // One with the focus would scroll back to its caret.
+        if window.tree.shown_part(node) != window.tree.node(node).frame {
+            window.tree.reveal = Some(node);
+            window.tree.layout_dirty = true;
+            self.settle();
+        }
         let tree = &self.window(id)?.tree;
         if !tree.is_live(node) {
             return Err(format!("{} went away as it was scrolled to", item.line()));

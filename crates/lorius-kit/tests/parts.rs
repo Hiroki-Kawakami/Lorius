@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use lorius_gfx::Rect;
 use lorius_kit::{
-    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, dialog, divider,
-    float, icons, list_row, load_fonts, menu, meter, radio_group, segmented, select, slider,
-    switch, tab, tabs, text_field,
+    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
+    divider, float, icons, list_row, load_fonts, menu, meter, radio_group, segmented, select,
+    slider, switch, tab, tabs, text_area, text_field,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -468,6 +468,55 @@ fn a_text_field_has_a_menu_of_its_own_or_another() {
     app.find("text-input 'own'").secondary_click();
     app.find("menu-item 'Clear'").click();
     assert_eq!(of.text.get(), "");
+}
+
+struct Areas(Theme);
+
+impl Component for Areas {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.0.clone());
+        column([
+            text_field("a").label("field").into_element(),
+            text_area("a").label("line").min_lines(1).into_element(),
+            text_area("a").label("lines").into_element(),
+            text("shown")
+                .selectable()
+                .context_menu(copy_menu)
+                .into_element(),
+        ])
+        .text_style(self.0.text)
+    }
+}
+
+#[test]
+fn a_text_area_of_one_line_is_as_high_as_a_text_field() {
+    let mut roomy = Theme::light();
+    roomy.set_text_size(14.0);
+    roomy.control = style().height(32.0).padding_xy(12.0, 0.0);
+    for theme in [Theme::light(), roomy] {
+        let line = theme.text.line_height;
+        let mut app = open(Areas(theme), 200.0, 200.0);
+        let mut height = |name: &str| app.find(name).frame().height;
+        let one = height("'field'");
+        assert_eq!(height("'line'"), one);
+        assert_eq!(height("'lines'"), one + 2.0 * line);
+    }
+}
+
+#[test]
+fn selected_text_and_a_text_area_have_menus() {
+    let mut app = open(Areas(Theme::light()), 200.0, 200.0);
+    app.find("text 'shown'").secondary_click();
+    assert!(app.find("menu-item 'Copy'").is("disabled"));
+    app.find("menu-item 'Select All'").click();
+    app.key("mod-c");
+    assert_eq!(app.clipboard().unwrap(), "shown");
+    app.find("text-area 'lines'").secondary_click();
+    assert_eq!(app.count("menu-item"), 4);
 }
 
 fn choose_last(items: Vec<MenuItem>) -> Flyout {

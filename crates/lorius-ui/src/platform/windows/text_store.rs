@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
 use std::ops::Range;
 
+use lorius_gfx::Rect;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, HWND, POINT, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, FORMATETC, IDataObject};
 use windows::Win32::UI::TextServices::*;
@@ -23,7 +24,7 @@ use windows::core::{
 };
 
 use super::dispatch;
-use super::window::{native, pixels, to_screen};
+use super::window::{from_screen, native, pixels, to_screen};
 use crate::platform::queue::{after_handler, automated, is_busy};
 use crate::platform::{Event, TextEvent, TextState, WindowEvent, WindowId};
 
@@ -730,8 +731,15 @@ impl ITextStoreACP_Impl for Store_Impl {
         Ok(VIEW)
     }
 
-    fn GetACPFromPoint(&self, _: u32, _: *const POINT, _: u32) -> Result<i32> {
-        Err(TS_E_INVALIDPOINT.into())
+    fn GetACPFromPoint(&self, _: u32, point: *const POINT, _: u32) -> Result<i32> {
+        let point = unsafe { *point };
+        let at = state(|state| {
+            let (window, field) = state.field.as_ref()?;
+            let at = field.offset_at(from_screen(*window, point))?;
+            Some(field.text[..at].encode_utf16().count())
+        });
+        at.map(|at| at as i32)
+            .ok_or_else(|| TS_E_INVALIDPOINT.into())
     }
 
     fn GetTextExt(
@@ -743,14 +751,23 @@ impl ITextStoreACP_Impl for Store_Impl {
         clipped: *mut BOOL,
     ) -> Result<()> {
         check_lock(TS_LF_READ)?;
-        let place = state(|state| {
-            checked(&state.copy, start, end)?;
+        let (window, around, shows) = state(|state| {
+            let range = checked(&state.copy, start, end)?;
             let (window, field) = state.field.as_ref().ok_or(Error::from(TS_E_NOLAYOUT))?;
-            Ok::<_, Error>((*window, field.caret))
+            // What was done under this lock is not in the field yet.
+            let around = if state.copy.text.len() == field.text.encode_utf16().count() {
+                let copy = &state.copy.text;
+                let boxes = field.boxes(&(byte(copy, range.start)..byte(copy, range.end)));
+                boxes.into_iter().map(|(rect, _)| rect).reduce(around)
+            } else {
+                None
+            };
+            let around = around.unwrap_or(field.caret);
+            Ok::<_, Error>((*window, around, field.shows(around)))
         })?;
         unsafe {
-            rect.write(to_screen(place.0, place.1));
-            clipped.write(false.into());
+            rect.write(to_screen(window, around));
+            clipped.write((!shows).into());
         }
         Ok(())
     }
@@ -760,7 +777,7 @@ impl ITextStoreACP_Impl for Store_Impl {
         let Some((window, hwnd)) = window.and_then(|w| Some((w, native(w)?))) else {
             return Ok(RECT::default());
         };
-        let corner = to_screen(window, lorius_gfx::Rect::default());
+        let corner = to_screen(window, Rect::default());
         let (width, height) = pixels(hwnd);
         Ok(RECT {
             right: corner.left + width as i32,
@@ -773,6 +790,14 @@ impl ITextStoreACP_Impl for Store_Impl {
         let window = state(|state| state.field.as_ref().map(|(window, _)| *window));
         window.and_then(native).ok_or_else(|| E_INVALIDARG.into())
     }
+}
+
+/// What holds both.
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+    Rect::new(x, y, right - x, bottom - y)
 }
 
 /// # Safety
@@ -919,7 +944,7 @@ fn is_target(atom: u32, services: &Services) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::behavior::text_edit::TextEdit;
+    use crate::behavior::edit::TextEdit;
 
     fn units_of(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
@@ -935,8 +960,7 @@ mod tests {
         let mut edit = TextEdit::new(before);
         if let Some(marked) = &marked {
             let text = before[marked.clone()].to_owned();
-            edit.pick(marked.clone());
-            edit.set_marked(&text, 0..0);
+            edit.replace(marked.clone(), &text, Some(0..0));
         }
         let marked = marked.map(|marked| units(before, &marked));
         let text = units_of(after);
@@ -949,13 +973,7 @@ mod tests {
                     range,
                     text,
                     selected,
-                } => {
-                    edit.pick(range);
-                    match selected {
-                        Some(selected) => edit.set_marked(&text, selected),
-                        None => edit.insert(&text),
-                    }
-                }
+                } => edit.replace(range, &text, selected),
                 TextEvent::Select(range) => edit.pick(range),
                 _ => panic!("{event:?}"),
             }
@@ -990,10 +1008,10 @@ mod tests {
         for (before, marked, after, composed) in cases {
             let edit = field(before, marked.clone(), after, composed.clone());
             let case = format!("{before} {marked:?} to {after} {composed:?}");
-            assert_eq!(edit.text(), after, "{case}");
+            assert_eq!(&**edit.shown(), after, "{case}");
             assert_eq!(edit.marked(), composed, "{case}");
             assert_eq!(
-                edit.caret(),
+                edit.caret().at,
                 composed.map_or(after.len(), |c| c.end),
                 "{case}"
             );

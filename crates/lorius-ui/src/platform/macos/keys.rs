@@ -5,7 +5,7 @@
 
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 
-use crate::behavior::text_edit::{EditCommand, Motion};
+use crate::behavior::edit::{EditCommand, Motion};
 use crate::platform::{Key, Modifiers};
 
 pub(super) fn modifiers_of(flags: NSEventModifierFlags) -> Modifiers {
@@ -84,12 +84,14 @@ pub(super) fn edit_command(selector: &str) -> Option<EditCommand> {
         "deleteForward" => EditCommand::Delete(Motion::Right),
         "deleteWordBackward" => EditCommand::Delete(Motion::WordLeft),
         "deleteWordForward" => EditCommand::Delete(Motion::WordRight),
-        "deleteToBeginningOfLine" | "deleteToBeginningOfParagraph" => {
-            EditCommand::Delete(Motion::Start)
-        }
-        "deleteToEndOfLine" | "deleteToEndOfParagraph" => EditCommand::Delete(Motion::End),
+        "deleteToBeginningOfLine" => EditCommand::Delete(Motion::LineStart),
+        "deleteToEndOfLine" => EditCommand::Delete(Motion::LineEnd),
+        "deleteToBeginningOfParagraph" => EditCommand::Delete(Motion::ParagraphStart),
+        "deleteToEndOfParagraph" => EditCommand::Delete(Motion::ParagraphEnd),
         "selectAll" => EditCommand::SelectAll,
-        "insertNewline" | "insertLineBreak" => EditCommand::Submit,
+        "insertNewline" | "insertLineBreak" | "insertNewlineIgnoringFieldEditor" => {
+            EditCommand::Enter
+        }
         "cancelOperation" => EditCommand::Cancel,
         "insertTab" => EditCommand::Tab { backward: false },
         "insertBacktab" => EditCommand::Tab { backward: true },
@@ -103,18 +105,16 @@ fn motion_of(command: &str) -> Option<Motion> {
         "moveRight" | "moveForward" => Motion::Right,
         "moveWordLeft" | "moveWordBackward" => Motion::WordLeft,
         "moveWordRight" | "moveWordForward" => Motion::WordRight,
-        "moveToBeginningOfLine"
-        | "moveToLeftEndOfLine"
-        | "moveToBeginningOfParagraph"
-        | "moveToBeginningOfDocument"
-        | "moveParagraphBackward"
-        | "moveUp" => Motion::Start,
-        "moveToEndOfLine"
-        | "moveToRightEndOfLine"
-        | "moveToEndOfParagraph"
-        | "moveToEndOfDocument"
-        | "moveParagraphForward"
-        | "moveDown" => Motion::End,
+        "moveUp" => Motion::Up,
+        "moveDown" => Motion::Down,
+        "pageUp" => Motion::PageUp,
+        "pageDown" => Motion::PageDown,
+        "moveToBeginningOfLine" | "moveToLeftEndOfLine" => Motion::LineStart,
+        "moveToEndOfLine" | "moveToRightEndOfLine" => Motion::LineEnd,
+        "moveToBeginningOfParagraph" | "moveParagraphBackward" => Motion::ParagraphStart,
+        "moveToEndOfParagraph" | "moveParagraphForward" => Motion::ParagraphEnd,
+        "moveToBeginningOfDocument" => Motion::Start,
+        "moveToEndOfDocument" => Motion::End,
         _ => return None,
     })
 }
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(edit_command("moveLeft:"), moving(Motion::Left, false));
         assert_eq!(
             edit_command("moveUpAndModifySelection:"),
-            moving(Motion::Start, true)
+            moving(Motion::Up, true)
         );
         assert_eq!(
             edit_command("deleteWordBackward:"),

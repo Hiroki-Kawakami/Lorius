@@ -50,7 +50,7 @@ use super::{
     Controls, Event, Frame, Hold, KeyEvent, Panel, Platform, TextEvent, TextState, WindowEvent,
     WindowId, WindowOptions,
 };
-use crate::behavior::text_edit::EditCommand;
+use crate::behavior::edit::EditCommand;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -315,6 +315,7 @@ impl Platform for System {
         let Some(_open) = Clipboard::open() else {
             return;
         };
+        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
         let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
         let write = || -> windows::core::Result<()> {
             unsafe {

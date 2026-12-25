@@ -109,6 +109,16 @@ pub struct Colors {
     pub warn: Color,
 }
 
+impl Colors {
+    /// Behind selected text. Set on the root of a window with [`PaintExt::selection`], it is for
+    /// all text there that is selectable.
+    ///
+    /// [`PaintExt::selection`]: lorius_ui::PaintExt::selection
+    pub fn selection(&self) -> Color {
+        self.accent.alpha(0.35)
+    }
+}
+
 /// How light shows on the parts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gloss {

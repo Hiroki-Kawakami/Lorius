@@ -7,6 +7,7 @@
 
 mod atlas;
 pub(crate) mod cluster;
+pub(crate) mod lines;
 #[cfg(target_os = "macos")]
 mod macos;
 mod system;
@@ -112,81 +113,6 @@ pub(crate) struct GlyphImage {
     pub(crate) colored: bool,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Paragraph {
-    pub(crate) lines: Vec<ShapedText>,
-    pub(crate) width: f32,
-}
-
-impl Paragraph {
-    pub(crate) fn height(&self, style: &TextStyle) -> f32 {
-        self.lines.len() as f32 * style.line_height
-    }
-
-    /// From the top of the first line's capitals to the last line's baseline.
-    pub(crate) fn trimmed_height(&self, style: &TextStyle) -> f32 {
-        let cap_height = self.lines.first().map_or(0.0, |line| line.cap_height);
-        cap_height + self.lines.len().saturating_sub(1) as f32 * style.line_height
-    }
-}
-
-/// Lays `text` out in lines no wider than `width`, at most `max_lines` of them.
-pub(crate) fn paragraph(
-    shaper: &mut dyn Shaper,
-    text: &str,
-    style: &TextStyle,
-    width: Option<f32>,
-    max_lines: Option<usize>,
-) -> Paragraph {
-    let limit = max_lines.unwrap_or(usize::MAX);
-    let mut lines = Vec::new();
-    let mut hard_lines = text.split('\n').peekable();
-    while let Some(line) = hard_lines.next() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let left = limit - lines.len();
-        let ends = match width {
-            Some(width) if !line.is_empty() => shaper.breaks(line, style, width, left),
-            _ => vec![line.len()],
-        };
-        let complete = ends.last().is_none_or(|&end| end == line.len());
-        let more = hard_lines.peek().is_some();
-        let mut start = 0;
-        for (i, &end) in ends.iter().enumerate() {
-            let last = i + 1 == left && (!complete || more);
-            lines.push(if last {
-                ellipsized(shaper, &line[start..], style, width)
-            } else if i + 1 < ends.len() {
-                shaper.shape(line[start..end].trim_end(), style)
-            } else {
-                shaper.shape(&line[start..end], style)
-            });
-            start = end;
-        }
-        if lines.len() >= limit {
-            break;
-        }
-    }
-    let width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
-    Paragraph { lines, width }
-}
-
-/// As much of `text` as fits `width` together with the "…" that ends it.
-fn ellipsized(
-    shaper: &mut dyn Shaper,
-    text: &str,
-    style: &TextStyle,
-    width: Option<f32>,
-) -> ShapedText {
-    let mut end = text.len();
-    if let Some(width) = width {
-        let room = width - shaper.shape("…", style).width;
-        let shaped = shaper.shape(text, style);
-        let fits = shaped.carets.iter().rfind(|(_, x)| *x <= room + 0.5);
-        end = fits.map_or(0, |(at, _)| *at);
-    }
-    shaper.shape(&format!("{}…", text[..end].trim_end()), style)
-}
-
 /// Shapes every character half as wide as the text is high.
 #[cfg(test)]
 pub(crate) struct FixedShaper;
@@ -226,40 +152,5 @@ impl Shaper for FixedShaper {
             start = end;
         }
         ends
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 5 points a character.
-    const STYLE: TextStyle = TextStyle {
-        family: crate::core::style::Family::System,
-        size: 10.0,
-        weight: 400,
-        line_height: 12.0,
-        letter_spacing: 0.0,
-    };
-
-    fn widths(text: &str, width: Option<f32>, max_lines: Option<usize>) -> Vec<f32> {
-        let paragraph = paragraph(&mut FixedShaper, text, &STYLE, width, max_lines);
-        paragraph.lines.iter().map(|line| line.width).collect()
-    }
-
-    #[test]
-    fn lines_break_at_words_and_line_breaks() {
-        assert_eq!(widths("one two three", Some(40.0), None), [35.0, 25.0]);
-        assert_eq!(widths("one\n\ntwo four", None, None), [15.0, 0.0, 40.0]);
-        assert_eq!(widths("abcdef", Some(20.0), None), [20.0, 10.0]);
-        assert_eq!(widths("", Some(20.0), None), [0.0]);
-    }
-
-    #[test]
-    fn the_last_line_allowed_ends_with_an_ellipsis() {
-        assert_eq!(widths("one two three", Some(40.0), Some(1)), [40.0]);
-        assert_eq!(widths("one two three", Some(40.0), Some(2)), [35.0, 25.0]);
-        assert_eq!(widths("one\ntwo", None, Some(1)), [20.0]);
-        assert_eq!(widths("abc", Some(1.0), Some(1)), [5.0]);
     }
 }

@@ -172,8 +172,16 @@ define_class!(
 
     unsafe impl NSTextInputClient for View {
         #[unsafe(method(insertText:replacementRange:))]
-        unsafe fn insert_text(&self, string: &AnyObject, _replacement: NSRange) {
-            self.text(TextEvent::Insert(string_of(string)));
+        unsafe fn insert_text(&self, string: &AnyObject, replacement: NSRange) {
+            let text = string_of(string);
+            self.text(match self.bytes_of(replacement) {
+                Some(range) => TextEvent::Replace {
+                    range,
+                    text,
+                    selected: None,
+                },
+                None => TextEvent::Insert(text),
+            });
         }
 
         #[unsafe(method(doCommandBySelector:))]
@@ -188,14 +196,17 @@ define_class!(
             &self,
             string: &AnyObject,
             selected: NSRange,
-            _replacement: NSRange,
+            replacement: NSRange,
         ) {
             let text = string_of(string);
-            let start = byte_offset(&text, selected.location);
-            let end = byte_offset(&text, selected.location.saturating_add(selected.length));
-            self.text(TextEvent::SetMarked {
-                text,
-                selected: start..end,
+            let selected = byte_range(&text, selected);
+            self.text(match self.bytes_of(replacement) {
+                Some(range) => TextEvent::Replace {
+                    range,
+                    text,
+                    selected: Some(selected),
+                },
+                None => TextEvent::SetMarked { text, selected },
             });
         }
 
@@ -225,10 +236,19 @@ define_class!(
         #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
         unsafe fn attributed_substring(
             &self,
-            _range: NSRange,
-            _actual: *mut NSRange,
+            range: NSRange,
+            actual: *mut NSRange,
         ) -> Option<Retained<NSAttributedString>> {
-            None
+            let bytes = self.bytes_of(range).filter(|bytes| !bytes.is_empty());
+            let part = bytes.and_then(|bytes| {
+                self.text_state(|s| (utf16_range(&s.text, &bytes), s.text[bytes].to_owned()))
+            });
+            part.map(|(range, text)| {
+                if !actual.is_null() {
+                    unsafe { actual.write(range) };
+                }
+                NSAttributedString::from_nsstring(&NSString::from_str(&text))
+            })
         }
 
         #[unsafe(method_id(validAttributesForMarkedText))]
@@ -237,13 +257,26 @@ define_class!(
         }
 
         #[unsafe(method(firstRectForCharacterRange:actualRange:))]
-        unsafe fn first_rect(&self, _range: NSRange, _actual: *mut NSRange) -> NSRect {
-            let Some(caret) = self.text_state(|s| s.caret) else {
+        unsafe fn first_rect(&self, range: NSRange, actual: *mut NSRange) -> NSRect {
+            let bytes = self.bytes_of(range);
+            let first = self.text_state(|s| {
+                let Some(bytes) = bytes else {
+                    return s.caret;
+                };
+                let Some((rect, end)) = s.boxes(&bytes).into_iter().next() else {
+                    return s.caret;
+                };
+                if !actual.is_null() {
+                    unsafe { actual.write(utf16_range(&s.text, &(bytes.start..end))) };
+                }
+                rect
+            });
+            let Some(first) = first else {
                 return NSRect::ZERO;
             };
             let rect = NSRect::new(
-                NSPoint::new(f64::from(caret.x), f64::from(caret.y)),
-                NSSize::new(f64::from(caret.width), f64::from(caret.height)),
+                NSPoint::new(f64::from(first.x), f64::from(first.y)),
+                NSSize::new(f64::from(first.width), f64::from(first.height)),
             );
             let in_window = self.convertRect_toView(rect, None);
             match self.window() {
@@ -253,8 +286,21 @@ define_class!(
         }
 
         #[unsafe(method(characterIndexForPoint:))]
-        fn character_index(&self, _point: NSPoint) -> usize {
-            NSNotFound as usize
+        fn character_index(&self, point: NSPoint) -> usize {
+            let Some(window) = self.window() else {
+                return NOWHERE.location;
+            };
+            let at = self.convertPoint_fromView(window.convertPointFromScreen(point), None);
+            let at = Point {
+                x: at.x as f32,
+                y: at.y as f32,
+            };
+            self.text_state(|s| {
+                let at = s.offset_at(at)?;
+                Some(s.text[..at].encode_utf16().count())
+            })
+            .flatten()
+            .unwrap_or(NOWHERE.location)
         }
     }
 );
@@ -335,6 +381,14 @@ impl View {
     fn text_state<T>(&self, read: impl FnOnce(&TextState) -> T) -> Option<T> {
         TEXT_STATES.with_borrow(|states| states.get(self.ivars()).map(read))
     }
+
+    /// `range` of the text as bytes, `None` for nowhere.
+    fn bytes_of(&self, range: NSRange) -> Option<Range<usize>> {
+        if range.location == NOWHERE.location {
+            return None;
+        }
+        self.text_state(|s| byte_range(&s.text, range))
+    }
 }
 
 /// The range of `bytes` in `text`, as AppKit counts.
@@ -354,6 +408,11 @@ fn byte_offset(text: &str, units: usize) -> usize {
         count += c.len_utf16();
     }
     text.len()
+}
+
+fn byte_range(text: &str, units: NSRange) -> Range<usize> {
+    let start = byte_offset(text, units.location);
+    start..start + byte_offset(&text[start..], units.length)
 }
 
 /// The text in what AppKit hands a text input client: a string, plain or attributed.
@@ -376,5 +435,7 @@ mod tests {
         assert_eq!(byte_offset(text, 2), 4);
         assert_eq!(byte_offset(text, 4), 8);
         assert_eq!(byte_offset(text, 99), text.len());
+        assert_eq!(byte_range(text, NSRange::new(1, 3)), 1..8);
+        assert_eq!(byte_range(text, NSRange::new(9, 3)), 9..9);
     }
 }

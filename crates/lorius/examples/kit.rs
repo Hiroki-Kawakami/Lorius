@@ -6,9 +6,9 @@
 //! The parts of lorius-kit, and what a theme changes of them.
 
 use lorius::kit::{
-    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, dialog, divider,
-    float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch, tab, tabs,
-    text_field,
+    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
+    divider, float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch,
+    tab, tabs, text_area, text_field,
 };
 use lorius::*;
 
@@ -169,6 +169,7 @@ struct KitState {
     pressed: State<String>,
     name: State<String>,
     delay: State<String>,
+    notes: State<String>,
     level: State<f32>,
     steps: State<f32>,
     files: Files,
@@ -228,6 +229,9 @@ impl Component for Kit {
             pressed: state("Nothing yet".into()),
             name: state("Filled in".into()),
             delay: state("250".into()),
+            notes: state(
+                "Lines break where they have no more room.\nEnter starts a new one.".into(),
+            ),
             level: state(40.0),
             steps: state(3.0),
             files: Files::new(),
@@ -255,6 +259,7 @@ impl Component for Kit {
         .text_style(theme.text)
         .background(theme.colors.surface)
         .foreground(theme.colors.ink)
+        .selection(theme.colors.selection())
         .on_action(move |_: &NextTab, _| next.step(1))
         .on_action(move |_: &PreviousTab, _| previous.step(-1))
     }
@@ -296,7 +301,7 @@ impl Kit {
             let pressed = s.pressed.clone();
             move |_: &mut EventCx| pressed.set(format!("{name} was pressed"))
         };
-        let (typed, delayed) = (s.name.clone(), s.delay.clone());
+        let (typed, delayed, noted) = (s.name.clone(), s.delay.clone(), s.notes.clone());
         let (level, steps) = (cx.read(&s.level), cx.read(&s.steps));
         let (sliding, stepping) = (s.level.clone(), s.steps.clone());
         let delay = cx.read(&s.delay);
@@ -433,6 +438,28 @@ impl Kit {
                         .on_change(move |text, _| delayed.set(text.into()))
                         .width(80.0),
                     text_field("Disabled").disabled(true).width(90.0),
+                ],
+            ),
+            part(
+                "Text",
+                theme,
+                [
+                    text_area(cx.read(&s.notes))
+                        .placeholder("Notes")
+                        .max_lines(6)
+                        .on_change(move |text, _| noted.set(text.into()))
+                        .on_submit(press("Mod-Enter"))
+                        .scrollbar(theme.colors.ink_faint)
+                        .width(220.0),
+                    column([
+                        text("Sensor A").into_element(),
+                        text("This text can be selected and copied, together with the line above.")
+                            .foreground(theme.colors.ink_secondary)
+                            .into_element(),
+                    ])
+                    .selectable()
+                    .context_menu(copy_menu)
+                    .width(190.0),
                 ],
             ),
             part(

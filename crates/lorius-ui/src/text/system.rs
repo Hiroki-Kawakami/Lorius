@@ -337,7 +337,7 @@ impl Shaper for TextSystem {
 mod tests {
     use super::*;
     use crate::core::style::Family;
-    use crate::text::paragraph;
+    use crate::text::lines::{Lines, Setting};
 
     #[test]
     fn pens_land_on_quarters_where_pixels_are_large() {
@@ -393,11 +393,19 @@ mod tests {
         let text = "日本語の文章は単語の間でなくても折り返す。Words do not. 👨‍👩‍👧";
         let ends = system.breaks(text, &style, 90.0, usize::MAX);
         assert_eq!(ends.last(), Some(&text.len()));
-        let lines = paragraph(&mut system, text, &style, Some(90.0), None);
-        assert_eq!(lines.lines.len(), ends.len());
+        let setting = Setting {
+            width: Some(90.0),
+            ..Setting::new(&style)
+        };
+        let lines = Lines::lay(&mut system, text, &setting, None);
+        assert_eq!(lines.all().count(), ends.len());
         assert!(lines.width <= 90.5, "{}", lines.width);
-        let two = paragraph(&mut system, text, &style, Some(90.0), Some(2));
-        assert_eq!(two.lines.len(), 2);
+        let setting = Setting {
+            max_lines: Some(2),
+            ..setting
+        };
+        let two = Lines::lay(&mut system, text, &setting, None);
+        assert_eq!(two.all().count(), 2);
         assert!(two.width <= 90.5);
     }
 

@@ -62,6 +62,7 @@ pub(crate) fn surface(theme: &Theme) -> Style {
         .radius(8.0)
         .text_style(theme.text)
         .foreground(colors.ink)
+        .selection(colors.selection())
         .background(face(colors.float, [0.012, 0.0, 0.0]))
         .border(gloss.rim, rim(gloss.float_glint, gloss.float_line))
         .shadow(Point { x: 0.0, y: 6.0 }, 20.0, gloss.shadow)

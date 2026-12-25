@@ -16,7 +16,8 @@ use crate::core::geometry::RectExt;
 use crate::core::safe_area::Reach;
 use crate::core::style::{Align, Direction, Justify, Layout};
 use crate::core::tree::{NodeKind, Tree};
-use crate::text::{Paragraph, Shaper, paragraph};
+use crate::text::Shaper;
+use crate::text::lines::{Lines, Setting};
 
 const ICON_TO_TEXT: f32 = 7.0 / 6.0;
 
@@ -150,9 +151,17 @@ impl<'p> Pass<'p> {
                 self.tree.set_focus(Some(target), true);
             }
         }
+        let mut caret = std::mem::take(&mut self.tree.reveal_caret);
         let reveal = self.tree.reveal.take();
         if let Some(index) = reveal.filter(|&index| self.tree.is_live(index)) {
-            self.reveal(index, false);
+            if self.tree.focus == Some(index) && self.tree.is_area(index) {
+                caret = true;
+            } else {
+                self.reveal(index, false);
+            }
+        }
+        if caret && let Some(index) = self.tree.focused_field() {
+            self.reveal_caret(index);
         }
         for index in std::mem::take(&mut self.tree.newly_selected) {
             self.reveal(index, true);
@@ -201,15 +210,12 @@ impl<'p> Pass<'p> {
         let mut min_height = layout.min_height;
         let content = match &self.tree.node(index).kind {
             NodeKind::Text(_) => {
-                let paragraph = self.paragraph(index, room.width);
-                let node = self.tree.node(index);
+                let lines = self.text_lines(index, room.width);
                 Size {
-                    width: paragraph.width,
-                    height: match &node.kind {
-                        NodeKind::Text(text) if text.trim => {
-                            paragraph.trimmed_height(&node.text_style)
-                        }
-                        _ => paragraph.height(&node.text_style),
+                    width: lines.width,
+                    height: match &self.tree.node(index).kind {
+                        NodeKind::Text(text) if text.trim => lines.trimmed_height(),
+                        _ => lines.height,
                     },
                 }
             }
@@ -225,7 +231,7 @@ impl<'p> Pass<'p> {
                     height: side,
                 }
             }
-            NodeKind::TextInput(_) => self.measure_field(index),
+            NodeKind::Field(_) => self.measure_field(index, room.width),
             &NodeKind::Flex {
                 direction,
                 title_bar,
@@ -288,33 +294,39 @@ impl<'p> Pass<'p> {
         }
     }
 
-    fn paragraph(&mut self, index: usize, width: Option<f32>) -> Rc<Paragraph> {
+    fn text_lines(&mut self, index: usize, width: Option<f32>) -> Rc<Lines> {
         let node = self.tree.node_mut(index);
         let style = node.text_style;
         let NodeKind::Text(text) = &mut node.kind else {
             unreachable!("text node");
         };
+        let setting = Setting {
+            max_lines: text.max_lines,
+            ..Setting::new(&style)
+        };
         // What fits as it is needs no lines of its own for each width.
-        let natural = match text.paragraphs.first() {
+        let natural = match text.laid.first() {
             Some((None, natural)) => Rc::clone(natural),
             _ => {
-                let natural = paragraph(self.shaper, &text.text, &style, None, text.max_lines);
-                let natural = Rc::new(natural);
-                text.paragraphs.insert(0, (None, Rc::clone(&natural)));
+                let natural = Rc::new(Lines::lay(self.shaper, &text.text, &setting, None));
+                text.laid.insert(0, (None, Rc::clone(&natural)));
                 natural
             }
         };
         let Some(width) = width.filter(|&w| natural.width > w + 0.5) else {
             return natural;
         };
-        if let Some((_, known)) = text.paragraphs.iter().find(|(w, _)| *w == Some(width)) {
+        if let Some((_, known)) = text.laid.iter().find(|(w, _)| *w == Some(width)) {
             return Rc::clone(known);
         }
-        let wrapped = paragraph(self.shaper, &text.text, &style, Some(width), text.max_lines);
-        let wrapped = Rc::new(wrapped);
+        let setting = Setting {
+            width: Some(width),
+            ..setting
+        };
+        let wrapped = Rc::new(Lines::lay(self.shaper, &text.text, &setting, None));
         // Resizing asks for a new width each time.
-        text.paragraphs.truncate(4);
-        text.paragraphs.push((Some(width), Rc::clone(&wrapped)));
+        text.laid.truncate(4);
+        text.laid.push((Some(width), Rc::clone(&wrapped)));
         wrapped
     }
 
@@ -488,9 +500,9 @@ impl<'p> Pass<'p> {
                 }
             }
             NodeKind::Text(_) => {
-                let shown = self.paragraph(index, Some(content.width));
+                let lines = self.text_lines(index, Some(content.width));
                 if let NodeKind::Text(text) = &mut self.tree.node_mut(index).kind {
-                    text.shown = Some(shown);
+                    text.lines = Some(lines);
                 }
             }
             NodeKind::Arranged(arrange) => {
@@ -501,7 +513,7 @@ impl<'p> Pass<'p> {
             }
             &NodeKind::Scroll(way) => self.place_scroll(index, way, frame),
             NodeKind::Collection(_) => self.place_collection(index, frame),
-            NodeKind::TextInput(_) => self.place_field(index, content),
+            NodeKind::Field(_) => self.place_field(index, content),
             &NodeKind::Flex { direction, .. } => {
                 self.place_absolute(index, content, inner);
                 self.place_children(index, direction, content, inner);
@@ -516,6 +528,7 @@ impl<'p> Pass<'p> {
         match self.tree.node(index).kind {
             NodeKind::Scroll(way) => self.place_scroll(index, way, frame),
             NodeKind::Collection(_) => self.place_collection(index, frame),
+            NodeKind::Field(_) => self.place_area(index),
             _ => {}
         }
     }

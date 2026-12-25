@@ -122,6 +122,15 @@ impl TestApp {
         }
     }
 
+    /// The text selected in the window that got input last; empty without any.
+    #[track_caller]
+    pub fn selected_text(&mut self) -> String {
+        match self.run(Operation::Selected) {
+            Reply::Selected(text) => text,
+            reply => unreachable!("{reply:?}"),
+        }
+    }
+
     /// What every window shows, a line for each element.
     #[track_caller]
     pub fn outline(&mut self) -> String {
@@ -299,8 +308,20 @@ impl Target<'_> {
     /// Holds the primary button from its middle on, moving by `x` and `y`.
     #[track_caller]
     pub fn drag(self, x: f32, y: f32) {
+        self.drag_off((0.0, 0.0), (x, y));
+    }
+
+    /// Drags by `by` from a place `from` away from its middle.
+    #[track_caller]
+    pub fn drag_off(self, from: (f32, f32), by: (f32, f32)) {
         let target = self.query;
-        self.app.run(Operation::Drag { target, x, y });
+        self.app.run(Operation::Drag {
+            target,
+            from_x: from.0,
+            from_y: from.1,
+            x: by.0,
+            y: by.1,
+        });
     }
 
     /// Turns the wheel over it, to show what is `x` further right and `y` further down.

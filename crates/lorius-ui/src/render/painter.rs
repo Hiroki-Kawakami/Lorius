@@ -8,7 +8,8 @@ use lorius_gfx::{
 };
 
 use crate::core::style::{Icon, TextStyle};
-use crate::text::{GlyphImage, ShapedText, TextSystem, paragraph};
+use crate::text::lines::{LineAt, Lines, Setting};
+use crate::text::{GlyphImage, TextSystem};
 
 /// Draws in an element, in points from its top left.
 pub struct Painter<'a> {
@@ -113,23 +114,18 @@ impl Painter<'_> {
 
     /// Text in one line for each of its own, the first with its top left at `at`.
     pub fn text(&mut self, text: &str, style: &TextStyle, at: Point, color: Color) {
-        let lines = paragraph(self.text, text, style, None, None).lines;
-        for (i, line) in lines.iter().enumerate() {
-            let top = at.y + i as f32 * style.line_height;
-            let baseline = Point {
-                x: at.x,
-                y: top + line.baseline(style.line_height),
-            };
-            self.line(line, baseline, color);
+        let lines = Lines::lay(self.text, text, &Setting::new(style), None);
+        for line in lines.all() {
+            self.line(&line, at, color);
         }
     }
 
     /// The size [`text`](Self::text) takes.
     pub fn text_size(&mut self, text: &str, style: &TextStyle) -> Size {
-        let paragraph = paragraph(self.text, text, style, None, None);
+        let lines = Lines::lay(self.text, text, &Setting::new(style), None);
         Size {
-            width: paragraph.width,
-            height: paragraph.height(style),
+            width: lines.width,
+            height: lines.height,
         }
     }
 
@@ -150,13 +146,13 @@ impl Painter<'_> {
         }
     }
 
-    /// `line` from `start` on, which is on its baseline.
-    pub(super) fn line(&mut self, line: &ShapedText, start: Point, color: Color) {
+    /// `line` of a text whose top left is at `origin`.
+    pub(super) fn line(&mut self, line: &LineAt, origin: Point, color: Color) {
         let scale = self.scale();
         let color = self.faded(color);
-        let x = self.origin.x + start.x;
-        let baseline = ((self.origin.y + start.y) * scale).round();
-        for glyph in &line.glyphs {
+        let x = self.origin.x + origin.x;
+        let baseline = ((self.origin.y + origin.y + line.baseline) * scale).round();
+        for glyph in &line.shaped.glyphs {
             let pen = (x + glyph.x) * scale;
             let image = self
                 .text

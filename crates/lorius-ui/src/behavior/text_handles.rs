@@ -9,6 +9,7 @@ use lorius_gfx::{Point, Rect};
 
 use crate::core::geometry::RectExt;
 use crate::core::tree::{Tree, touch_area};
+use crate::text::lines::Spot;
 
 pub(crate) const HANDLE_RADIUS: f32 = 6.0;
 
@@ -30,41 +31,55 @@ impl Handle {
 }
 
 impl Tree {
-    /// The field whose selection has handles, and those that show.
+    /// The field or text whose selection has handles, and those that show.
     pub(crate) fn handles(&self) -> Option<(usize, Vec<Handle>)> {
-        let index = self.focused_field().filter(|_| self.touch_last)?;
-        let field = self.field(index)?;
-        let selection = field.edit.selection();
-        if selection.is_empty() || field.edit.marked().is_some() {
+        if !self.touch_last {
             return None;
         }
-        let shaped = field.shaped.as_ref()?;
-        let node = self.node(index);
-        let view = node.frame.inset(node.padding);
-        let shown = self.shown_part(index).intersection(view);
-        let baseline = view.y + shaped.baseline(view.height);
-        let ends = [(true, selection.start), (false, selection.end)];
-        let handles = ends.into_iter().map(|(starts, at)| Handle {
-            starts,
-            x: view.x - field.scroll + shaped.caret_x(at),
-            top: baseline - shaped.ascent,
-            bottom: baseline + shaped.descent,
-        });
-        let middle = view.y + view.height / 2.0;
-        let shows = |handle: &Handle| {
-            // The caret at the end of the text is right at the edge.
-            shown.x - 1.0 <= handle.x
-                && handle.x <= shown.x + shown.width + 1.0
-                && shown.y <= middle
-                && middle <= shown.y + shown.height
+        let [start, end] = match self.focused_field() {
+            Some(index) => {
+                let edit = &self.field(index)?.edit;
+                let selection = edit.selection();
+                if selection.is_empty() || edit.marked().is_some() {
+                    return None;
+                }
+                [(index, selection.start), (index, selection.end)]
+            }
+            None => self.text_selection.as_ref()?.ends()?,
         };
-        Some((index, handles.filter(shows).collect()))
+        let ends = [(true, start), (false, end)];
+        let handles = ends
+            .into_iter()
+            .filter_map(|(starts, (index, at))| self.handle(index, at, starts));
+        Some((start.0, handles.collect()))
     }
 
-    /// The field of the handle a finger at `point` takes hold of, whose end of the selection
-    /// the caret moves to, and how far from the finger that is.
+    /// The handle at offset `at` of field or text `index`, if that shows.
+    fn handle(&self, index: usize, at: usize, starts: bool) -> Option<Handle> {
+        let node = self.node(index);
+        let (lines, origin) = node.lines()?;
+        let ends_line = !starts;
+        let caret = lines.caret(Spot { at, ends_line }).moved(origin);
+        let shown = self.shown_part(index);
+        let shown = shown.intersection(node.frame.inset(node.padding));
+        let middle = caret.y + caret.height / 2.0;
+        // The caret at the end of the text is right at the edge.
+        let shows = shown.x - 1.0 <= caret.x
+            && caret.x <= shown.x + shown.width + 1.0
+            && shown.y <= middle
+            && middle <= shown.y + shown.height;
+        shows.then_some(Handle {
+            starts,
+            x: caret.x,
+            top: caret.y,
+            bottom: caret.y + caret.height,
+        })
+    }
+
+    /// The field or text of the handle a finger at `point` takes hold of, whose end of the
+    /// selection is the one that moves then, and how far from the finger that is.
     pub(crate) fn grab_handle(&mut self, point: Point) -> Option<(usize, Point)> {
-        let (field, handles) = self.handles()?;
+        let (index, handles) = self.handles()?;
         let away = |handle: &Handle| {
             let circle = handle.circle().center();
             (circle.x - point.x).hypot(circle.y - point.y)
@@ -73,11 +88,11 @@ impl Tree {
             .into_iter()
             .filter(|handle| touch_area(handle.circle()).contains(point))
             .min_by(|a, b| away(a).total_cmp(&away(b)))?;
-        self.take_end(field, grabbed.starts);
+        self.take_end(index, grabbed.starts);
         let by = Point {
             x: grabbed.x - point.x,
             y: (grabbed.top + grabbed.bottom) / 2.0 - point.y,
         };
-        Some((field, by))
+        Some((index, by))
     }
 }

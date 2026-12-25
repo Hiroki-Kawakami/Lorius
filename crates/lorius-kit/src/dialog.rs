@@ -71,6 +71,7 @@ impl Widget for Dialog {
             .gap(theme.gap + 2.0)
             .text_style(theme.text)
             .foreground(theme.colors.ink)
+            .selection(theme.colors.selection())
             .background(face(theme.colors.float, [0.012, 0.0, 0.0]));
         let inside = column([
             text(self.title.clone())

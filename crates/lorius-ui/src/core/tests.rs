@@ -7,8 +7,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
-use lorius_gfx::{Rect, Size};
+use lorius_gfx::{Point, Rect, Size};
 
 use crate::core::tree::Tree;
 use crate::text::FixedShaper;
@@ -399,6 +400,59 @@ fn icons_are_square_and_follow_the_text() {
         sizes,
         [(15.0, 15.0), (28.0, 28.0), (20.0, 20.0), (22.0, 22.0)]
     );
+}
+
+#[test]
+fn what_is_selected_scrolls_while_the_pointer_is_past_its_end() {
+    let long = |n: i32| (0..n).map(|i| format!("{i}\n")).collect::<String>();
+    let style = TextStyle {
+        size: 10.0,
+        line_height: 12.0,
+        ..TextStyle::default()
+    };
+    let area = Test::new(100.0, 60.0, move |_, _| {
+        text_area(long(40)).label("it").text_style(style)
+    });
+    let texts = Test::new(100.0, 60.0, |_, _| {
+        let lines: Vec<_> = (0..40).map(|_| words("line")).collect();
+        let first = words("first").label("it").selectable();
+        let lines = column([]).children(lines).selectable();
+        scroll(
+            Direction::Column,
+            column([first.into_element(), lines.into_element()]),
+        )
+    });
+    for mut test in [area, texts] {
+        let mut nodes = test.tree.nodes.iter();
+        let index = nodes
+            .position(|node| {
+                node.as_ref()
+                    .is_some_and(|n| n.label.as_deref() == Some("it"))
+            })
+            .unwrap();
+        let at = |x: f32, y: f32| Point { x, y };
+        if test.tree.is_field(index) {
+            test.tree.set_focus(Some(index), false);
+            test.tree.field_press(index, at(0.0, 6.0), 1, false);
+        } else {
+            test.tree.text_press(at(0.0, 6.0), 1, false);
+        }
+        test.tree.drag_selection(index, at(0.0, 70.0));
+        let mut selected = Vec::new();
+        for _ in 0..3 {
+            test.settle();
+            selected.push(test.tree.selected_text().len());
+            test.tree.now += Duration::from_millis(100);
+            let (index, point) = test.tree.scroll_selecting().unwrap();
+            test.settle();
+            test.tree.drag_selection(index, point);
+        }
+        assert!(selected[0] < selected[1] && selected[1] < selected[2]);
+        // Not while the pointer is over it.
+        test.tree.drag_selection(index, at(0.0, 30.0));
+        test.tree.now += Duration::from_millis(100);
+        assert!(test.tree.scroll_selecting().is_none());
+    }
 }
 
 struct Reader;

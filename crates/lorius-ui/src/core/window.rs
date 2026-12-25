@@ -15,6 +15,7 @@ use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 use crate::core::component::{AnyComponent, EventCx, Held};
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::flyout::{Opens, Resting};
+use crate::core::geometry::RectExt;
 use crate::core::keymap::Keymap;
 use crate::core::popover::{Form, PopoverNode};
 use crate::core::style::Condition;
@@ -22,7 +23,7 @@ use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{
     Button, Frame, Key, KeyEvent, Metrics, Over, Panel, Platform, Pointer, PointerButton,
-    TextState, WindowEvent, WindowId, WindowOptions,
+    TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::render::{Drawer, ground, title_bar_color};
 use crate::text::TextSystem;
@@ -256,6 +257,14 @@ impl Window {
             }
             WindowEvent::KeyDown(key) => self.key_down(&key, shared),
             WindowEvent::Text(text) => {
+                if let TextEvent::Command(command) = &text
+                    && command.needs_lines()
+                    && self.tree.layout_dirty
+                {
+                    self.tree.lay_out(&mut shared.drawing.text);
+                    // The rest of a frame has yet to follow it.
+                    self.tree.layout_dirty = true;
+                }
                 let mut cx = EventCx::default();
                 self.tree.text_event(text, &mut cx);
                 self.tree.follow(&mut cx);
@@ -413,9 +422,9 @@ impl Window {
                 return self.keep(press, started);
             }
         }
-        if self.tree.is_field(press.node) {
+        if self.tree.holds_text(press.node) {
             if press.down.button == Button::Primary && !pointer.is_touch() {
-                self.tree.field_drag(press.node, at);
+                self.tree.drag_selection(press.node, at);
             }
             return self.keep(press, None);
         }
@@ -479,6 +488,18 @@ impl Window {
                 platform.drag_window(surface);
             }
             return true;
+        }
+        if primary && !touch {
+            if let Some(node) = self.tree.text_press(at, down.count, down.modifiers.shift) {
+                self.pressed = Some(Press {
+                    node,
+                    down,
+                    undecided: false,
+                    held: None,
+                });
+                return true;
+            }
+            self.tree.text_leave(at);
         }
         let Some(node) = hit else {
             if touch {
@@ -545,6 +566,9 @@ impl Window {
             };
         }
         let tap = touch && self.finger_taps();
+        if tap {
+            self.tree.text_leave(at);
+        }
         if touch && self.finger_up(up.pointer, platform) {
             return true;
         }
@@ -702,6 +726,26 @@ impl Window {
         !cx.close
     }
 
+    /// Goes on selecting text that scrolls under the pointer.
+    fn select_time(&mut self) {
+        let Some((node, ..)) = self.tree.selecting else {
+            return;
+        };
+        let by_finger = self.finger_selects() == Some(node);
+        let pressed = self.pressed.as_ref().map(|press| press.node);
+        if !self.tree.holds_text(node) || !(by_finger || pressed == Some(node)) {
+            self.tree.selecting = None;
+            return;
+        }
+        if let Some((node, at)) = self.tree.scroll_selecting() {
+            if by_finger {
+                self.tree.select_to(node, at);
+            } else {
+                self.tree.drag_selection(node, at);
+            }
+        }
+    }
+
     /// Brings what shows up to date. With `with_window`, it shows together with the window's
     /// own change.
     pub(crate) fn frame(&mut self, with_window: bool, shared: &mut Shared) -> bool {
@@ -720,6 +764,7 @@ impl Window {
             return false;
         }
         self.carry_time();
+        self.select_time();
         self.rest();
         // Another window or app took the keyboard: popovers go, as menus do.
         if !self.tree.takers().is_empty() && !platform.is_key(self.key_surface()) {
@@ -952,8 +997,16 @@ impl Window {
         let surface = self.key_surface();
         let state = self.tree.text_state().map(|mut state| {
             let origin = self.in_window(surface, Point::default());
-            state.caret.x -= origin.x;
-            state.caret.y -= origin.y;
+            let by = Point {
+                x: -origin.x,
+                y: -origin.y,
+            };
+            state.caret = state.caret.moved(by);
+            if let Some(place) = &mut state.place {
+                place.origin.x += by.x;
+                place.origin.y += by.y;
+                place.shown = place.shown.moved(by);
+            }
             state
         });
         let next = (surface, state);

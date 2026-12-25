@@ -62,7 +62,7 @@ window "Counter" 480x320
 
 Each line is an element: its role, its name, its value after `=`, and which of `focusable`, `focused`, `selected`, `open` and `disabled` it is. Elements that say nothing are left out, and what is in them moves up.
 
-- The role is what `role` sets. Without it, it is `text`, `text-input`, `list`, `popover`, `dialog` or `window`, or `element` for something else that has a label or responds to the user.
+- The role is what `role` sets. Without it, it is `text`, `text-input`, `text-area`, `list`, `popover`, `dialog` or `window`, or `element` for something else that has a label or responds to the user.
 - The name is what `label` sets, else the text in it. A text field is named after its placeholder.
 - The value is what `value` sets, or the text of a field.
 
@@ -80,6 +80,8 @@ dialog 'Rename' > text-input focused
 It must mean exactly one element; otherwise the operation fails and lists what there is. Names must match as a whole.
 
 A click can be made with keys held down: `click_holding("shift")` in a test, `lorius click "list-item 'B'" mod-shift` from outside.
+
+`drag` holds the button from the middle of an element on. In a test, `drag_off` starts at a distance from it, and from outside two more numbers do: `lorius drag "text 'Name'" -40 0 120 18`. `selected_text`, or `lorius selected`, tells what text is selected then, in the field with the focus or else [outside of fields](ui.md#selecting-text).
 
 Before the pointer goes to an element, what it is in scrolls to show it. The operation fails if the element is disabled or if something covers it.
 

@@ -10,8 +10,8 @@ mod painter;
 use lorius_gfx::{Border, Canvas, Color, Corners, Device, Point, Rect, Shape};
 pub use painter::Painter;
 
+use crate::behavior::field::Field;
 use crate::behavior::text_handles::HANDLE_RADIUS;
-use crate::behavior::text_input::Field;
 use crate::core::geometry::RectExt;
 use crate::core::scroll::{SCROLLBAR_FADE, SCROLLBAR_SHOWN};
 use crate::core::style::{Condition, Visual};
@@ -57,17 +57,31 @@ pub(crate) fn title_bar_color(tree: &Tree) -> Color {
     foreground_from(tree, title_bar.or(tree.root))
 }
 
-/// The color of text in node `from`, or without one that of the system.
-fn foreground_from(tree: &Tree, from: Option<usize>) -> Color {
+/// The first `color` that node `from` or one around it has.
+fn color_from(
+    tree: &Tree,
+    from: Option<usize>,
+    color: impl Fn(&Visual) -> Option<Color>,
+) -> Option<Color> {
     let mut at = from;
     while let Some(index) = at {
         let node = tree.node(index);
-        if let Some(color) = node.look.at(node.condition).foreground {
-            return color;
+        if let Some(color) = color(&node.look.at(node.condition)) {
+            return Some(color);
         }
         at = node.parent;
     }
-    text_color(tree.metrics.appearance)
+    None
+}
+
+/// The color of text in node `from`, or without one that of the system.
+fn foreground_from(tree: &Tree, from: Option<usize>) -> Color {
+    color_from(tree, from, |visual| visual.foreground)
+        .unwrap_or_else(|| text_color(tree.metrics.appearance))
+}
+
+fn selection_from(tree: &Tree, from: Option<usize>) -> Color {
+    color_from(tree, from, |visual| visual.selection).unwrap_or(SELECTION)
 }
 
 /// What a node takes from those around it.
@@ -75,6 +89,8 @@ fn foreground_from(tree: &Tree, from: Option<usize>) -> Color {
 struct Inherited {
     opacity: f32,
     foreground: Color,
+    /// Behind selected text.
+    selection: Color,
     /// The conditions of the nearest state source.
     source: Condition,
 }
@@ -125,21 +141,13 @@ impl Drawer<'_> {
         let from = Inherited {
             opacity: 1.0,
             foreground: text_color(self.tree.metrics.appearance),
+            selection: SELECTION,
             source: Condition::NONE,
         };
         visit(self.tree, index, &mut painter, from);
         draw_handles(self.tree, index, &mut painter);
         draw_carried(self.tree, index, &mut painter);
     }
-}
-
-/// The popover node `index` is in, or the root.
-fn root_of(tree: &Tree, index: usize) -> usize {
-    let mut over = index;
-    while let Some(parent) = tree.node(over).parent.filter(|_| !tree.is_popover(over)) {
-        over = parent;
-    }
-    over
 }
 
 /// The line where what the pointer carries would go, and a copy of that at the pointer, over all
@@ -149,7 +157,7 @@ fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
         return;
     };
     let source = carried.source;
-    if !tree.is_live(source) || root_of(tree, source) != root {
+    if !tree.is_live(source) || tree.root_of(source) != root {
         return;
     }
     if let Some((line, color)) = tree.landing_line() {
@@ -168,6 +176,7 @@ fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
     let from = Inherited {
         opacity: CARRIED,
         foreground: foreground_from(tree, tree.node(source).parent),
+        selection: selection_from(tree, tree.node(source).parent),
         source: Condition::NONE,
     };
     visit(tree, source, painter, from);
@@ -177,15 +186,13 @@ fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
 /// The handles of selected text, over all else in the window or popover `root`.
 fn draw_handles(tree: &Tree, root: usize, painter: &mut Painter) {
     const STEM: f32 = 2.0;
-    let Some((field, handles)) = tree.handles() else {
+    let Some((index, handles)) = tree.handles() else {
         return;
     };
-    if root_of(tree, field) != root {
+    if tree.root_of(index) != root {
         return;
     }
-    let node = tree.node(field);
-    let color = node.look.at(node.condition).selection;
-    let fill = color.unwrap_or(SELECTION).alpha(1.0);
+    let fill = selection_from(tree, Some(index)).alpha(1.0);
     for handle in handles {
         let height = handle.bottom - handle.top;
         let stem = Rect::new(handle.x - STEM / 2.0, handle.top, STEM, height);
@@ -210,6 +217,7 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
     let inherited = Inherited {
         opacity: from.opacity * visual.opacity.unwrap_or(1.0),
         foreground: visual.foreground.unwrap_or(from.foreground),
+        selection: visual.selection.unwrap_or(from.selection),
         source: if node.on.state_source {
             condition
         } else {
@@ -223,7 +231,7 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
     draw_box(node, &visual, painter);
 
     let inside = |painter: &mut Painter| {
-        draw_content(tree, node, &visual, inherited.foreground, painter);
+        draw_content(tree, index, &visual, inherited, painter);
         for &child in &node.children {
             if !tree.is_popover(child) {
                 visit(tree, child, painter, inherited);
@@ -288,31 +296,37 @@ fn draw_box(node: &Node, visual: &Visual, painter: &mut Painter) {
     }
 }
 
+fn fill(painter: &mut Painter, rect: Rect, color: Color) {
+    let shape = Shape {
+        fill: color.into(),
+        ..Shape::default()
+    };
+    painter.shape(rect, &shape);
+}
+
 fn draw_content(
     tree: &Tree,
-    node: &Node,
+    index: usize,
     visual: &Visual,
-    foreground: Color,
+    from: Inherited,
     painter: &mut Painter,
 ) {
+    let node = tree.node(index);
+    let foreground = from.foreground;
     let view = node.frame.inset(node.padding);
     match &node.kind {
-        NodeKind::Text(text) => {
-            let Some(paragraph) = &text.shown else {
+        NodeKind::Text(_) => {
+            let Some((lines, origin)) = node.lines() else {
                 return;
             };
-            let line_height = node.text_style.line_height;
-            for (i, line) in paragraph.lines.iter().enumerate() {
-                let first = if text.trim {
-                    line.cap_height
-                } else {
-                    line.baseline(line_height)
-                };
-                let start = Point {
-                    x: view.x,
-                    y: view.y + first + i as f32 * line_height,
-                };
-                painter.line(line, start, foreground);
+            let selection = tree.text_selection.as_ref();
+            if let Some(selected) = selection.and_then(|s| s.range_in(index)) {
+                for rect in lines.selection(selected) {
+                    fill(painter, rect.moved(origin), from.selection);
+                }
+            }
+            for line in lines.all() {
+                painter.line(&line, origin, foreground);
             }
         }
         &NodeKind::Icon(icon) => painter.icon(icon, view, foreground),
@@ -325,9 +339,13 @@ fn draw_content(
             draw(painter, view.size());
             painter.origin = origin;
         }
-        NodeKind::TextInput(field) => {
+        // What scrolls is clipped already.
+        NodeKind::Field(field) if field.is_area() => {
+            draw_field(tree, node, field, visual, from, painter);
+        }
+        NodeKind::Field(field) => {
             painter.clip(view, Corners::SQUARE, |painter| {
-                draw_field(tree, node, field, visual, foreground, painter);
+                draw_field(tree, node, field, visual, from, painter);
             });
         }
         _ => {}
@@ -341,71 +359,62 @@ fn draw_field(
     node: &Node,
     field: &Field,
     visual: &Visual,
-    foreground: Color,
+    from: Inherited,
     painter: &mut Painter,
 ) {
-    let Some(shaped) = &field.shaped else {
+    let Some((lines, origin)) = node.lines() else {
         return;
     };
-    let view = node.frame.inset(node.padding);
+    let foreground = from.foreground;
     let focused = node.condition.contains(Condition::FOCUSED);
     let edit = &field.edit;
-    let left = view.x - field.scroll;
-    let baseline = view.y + shaped.baseline(view.height);
-    let fill = |painter: &mut Painter, rect: Rect, color: Color| {
-        let shape = Shape {
-            fill: color.into(),
-            ..Shape::default()
-        };
-        painter.shape(rect, &shape);
-    };
-    let around = |from: usize, to: usize| {
-        let (start, end) = (shaped.caret_x(from), shaped.caret_x(to));
-        Rect::new(
-            left + start,
-            baseline - shaped.ascent,
-            end - start,
-            shaped.ascent + shaped.descent,
-        )
-    };
+    let (top, bottom) = (
+        node.frame.y - origin.y,
+        node.frame.y + node.frame.height - origin.y,
+    );
+    let shows = |rect: &Rect| rect.y < bottom && top < rect.y + rect.height;
     let selection = edit.selection();
     let selects = (focused || node.condition.contains(Condition::OPEN)) && !selection.is_empty();
     if selects {
-        let color = visual.selection.unwrap_or(SELECTION);
-        fill(painter, around(selection.start, selection.end), color);
+        let boxes = if field.is_area() {
+            lines.selection(selection)
+        } else {
+            lines.letters(selection)
+        };
+        for rect in boxes.into_iter().filter(shows) {
+            fill(painter, rect.moved(origin), from.selection);
+        }
     }
-    if edit.text().is_empty() {
-        if let Some(placeholder) = &field.placeholder_shaped {
+    if edit.shown().is_empty() {
+        if let Some(placeholder) = &field.placeholder_lines {
             let color = visual
                 .placeholder
                 .unwrap_or(foreground.alpha(foreground.a * PLACEHOLDER));
-            let start = Point {
-                x: view.x,
-                y: baseline,
-            };
-            painter.line(placeholder, start, color);
+            for line in placeholder.between(top, bottom) {
+                painter.line(&line, origin, color);
+            }
         }
     } else {
-        let start = Point {
-            x: left,
-            y: baseline,
-        };
-        painter.line(shaped, start, foreground);
+        for line in lines.between(top, bottom) {
+            painter.line(&line, origin, foreground);
+        }
     }
     if let Some(marked) = edit.marked() {
-        let under = Rect {
-            y: baseline + 2.0,
-            height: 1.0,
-            ..around(marked.start, marked.end)
-        };
-        fill(painter, under, foreground);
+        for (rect, baseline) in lines.underlines(marked) {
+            let under = Rect {
+                y: baseline + 2.0,
+                height: 1.0,
+                ..rect
+            };
+            fill(painter, under.moved(origin), foreground);
+        }
     }
     if focused && !selects && tree.caret_on() {
         let caret = Rect {
             width: 1.0,
-            ..around(edit.caret(), edit.caret())
+            ..lines.caret(edit.caret())
         };
-        fill(painter, caret, foreground);
+        fill(painter, caret.moved(origin), foreground);
     }
 }
 

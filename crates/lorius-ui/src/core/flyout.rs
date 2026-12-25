@@ -347,16 +347,24 @@ impl Tree {
         true
     }
 
-    /// Whether the text field a context menu is being made for can do `action`.
+    /// Whether the text field or the text a context menu is being made for can do `action`.
     pub(crate) fn opener_can(&self, action: &dyn AnyAction) -> bool {
-        let Some(field) = self.opening.and_then(|index| self.field(index)) else {
+        let Some(opener) = self.opening else {
             return false;
         };
         let action = action.as_any();
+        let Some(field) = self.field(opener) else {
+            let selection = self.text_selection.as_ref();
+            return if action.is::<Copy>() {
+                selection.is_some_and(|selection| !selection.is_empty())
+            } else {
+                action.is::<SelectAll>() && self.can_select_text(&self.path_to(opener))
+            };
+        };
         if action.is::<Copy>() || action.is::<Cut>() {
             !field.edit.selection().is_empty()
         } else if action.is::<SelectAll>() {
-            !field.edit.text().is_empty()
+            !field.edit.shown().is_empty()
         } else {
             action.is::<Paste>()
         }
@@ -579,6 +587,8 @@ impl Window {
         if !by.pointer.is_touch() && self.tree.is_field(index) {
             self.tree.set_focus(Some(index), false);
             self.tree.place_outside_selection(index, at);
+        } else if !by.pointer.is_touch() {
+            self.tree.text_leave_outside(at);
         }
         self.show_flyout(index, How::Menu(at), true, platform)
     }
@@ -601,8 +611,8 @@ impl Window {
 }
 
 impl ViewCx<'_> {
-    /// While making a context menu: whether the text field it opens on can do `action` now,
-    /// such as copy when something is selected.
+    /// While making a context menu: whether the text field or the text it opens on can do
+    /// `action` now, such as copy when something is selected.
     pub fn can(&self, action: impl Action) -> bool {
         self.tree.opener_can(&action)
     }

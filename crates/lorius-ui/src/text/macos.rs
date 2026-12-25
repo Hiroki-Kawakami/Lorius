@@ -6,12 +6,16 @@
 //! CoreText shapes lines, falling back to other fonts for characters the chosen one lacks, and
 //! Core Graphics rasterizes glyphs.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
+use block2::{DynBlock, RcBlock};
 use lorius_gfx::Point;
 use objc2::rc::Retained;
+use objc2::runtime::Bool;
 use objc2_app_kit::{
     NSFont, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
 };
@@ -24,7 +28,7 @@ use objc2_core_graphics::{
 };
 use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorFromData, CTFontOrientation,
-    CTFontSymbolicTraits, CTLine, CTRun, CTTypesetter, kCTFontAttributeName,
+    CTFontSymbolicTraits, CTLine, CTRun, CTRunStatus, CTTypesetter, kCTFontAttributeName,
     kCTTrackingAttributeName,
 };
 
@@ -222,6 +226,47 @@ const ALL: CFRange = CFRange {
     length: 0,
 };
 
+/// Whether some of `line` goes from right to left.
+fn turns(line: &CTLine) -> bool {
+    let runs = unsafe { line.glyph_runs() };
+    (0..runs.count()).any(|i| {
+        let run = unsafe { &*(runs.value_at_index(i) as *const CTRun) };
+        unsafe { run.status() }.contains(CTRunStatus::RightToLeft)
+    })
+}
+
+/// Where carets go in `text`, which `line` is of. `at_once` takes them all in one pass, which
+/// only works from left to right; asking for each goes through the line every time.
+fn carets(line: &CTLine, text: &str, at_once: bool) -> Vec<(usize, f32)> {
+    let mut edges = HashMap::new();
+    if at_once {
+        let found = Rc::new(RefCell::new(HashMap::new()));
+        let block = RcBlock::new({
+            let found = Rc::clone(&found);
+            move |x: f64, index: isize, leading: Bool, _: NonNull<Bool>| {
+                if leading.as_bool() {
+                    found.borrow_mut().insert(index, x);
+                }
+            }
+        });
+        // SAFETY: a `Bool` is passed as a `bool` is, but closures can only take that.
+        unsafe {
+            let block = RcBlock::as_ptr(&block);
+            line.enumerate_caret_offsets(&*(block as *const DynBlock<_>));
+        }
+        edges = found.take();
+    }
+    let (mut utf16, mut from) = (0, 0);
+    let place = |at: usize| {
+        utf16 += text[from..at].encode_utf16().count() as isize;
+        from = at;
+        let edge = edges.get(&utf16).copied();
+        let ask = || unsafe { line.offset_for_string_index(utf16, std::ptr::null_mut()) };
+        (at, edge.unwrap_or_else(ask) as f32)
+    };
+    cluster::boundaries(text).into_iter().map(place).collect()
+}
+
 impl Fonts for SystemFonts {
     fn register(&mut self, data: &[u8]) -> Result<String, String> {
         let data = CFData::from_bytes(data);
@@ -287,22 +332,13 @@ impl Shaper for SystemFonts {
                 y: -position.y as f32,
             }));
         }
-        let mut utf16 = 0;
-        let mut from = 0;
-        let mut carets = Vec::with_capacity(text.len() + 1);
-        for at in cluster::boundaries(text) {
-            utf16 += text[from..at].encode_utf16().count() as isize;
-            from = at;
-            let x = unsafe { line.offset_for_string_index(utf16, std::ptr::null_mut()) };
-            carets.push((at, x as f32));
-        }
         ShapedText {
             width: width as f32,
             ascent: ascent as f32,
             descent: descent as f32,
             cap_height,
             glyphs,
-            carets,
+            carets: carets(&line, text, !turns(&line)),
         }
     }
 
@@ -329,5 +365,32 @@ impl Shaper for SystemFonts {
             ends.push(start);
         }
         ends
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carets_taken_at_once_are_where_each_is() {
+        let mut fonts = SystemFonts::new();
+        let texts = [
+            "office fi ffl AVATAR ",
+            "日本語、か\u{3099}と👨‍👩‍👧と🍎。",
+            "abc שלום def",
+        ];
+        for text in texts {
+            let attributed = fonts.attributed(text, &TextStyle::default()).unwrap();
+            let line = unsafe { CTLine::with_attributed_string(&attributed) };
+            let each = carets(&line, text, false);
+            let taken = carets(&line, text, !turns(&line));
+            for ((at, x), (_, expected)) in taken.into_iter().zip(each) {
+                assert!(
+                    (x - expected).abs() < 0.01,
+                    "{text} at {at}: {x} {expected}"
+                );
+            }
+        }
     }
 }

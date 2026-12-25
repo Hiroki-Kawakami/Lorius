@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use lorius_gfx::Size;
 
-use crate::behavior::text_input::FieldSpec;
+use crate::behavior::field::FieldSpec;
 use crate::core::arrange::Arrange;
 use crate::core::carry::Receive;
 use crate::core::collection::CollectionSpec;
@@ -148,7 +148,7 @@ pub(crate) enum Kind {
         content: Element,
     },
     Collection(CollectionSpec),
-    TextInput(FieldSpec),
+    Field(FieldSpec),
 }
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&Click, &mut EventCx)>;
@@ -184,6 +184,8 @@ pub struct Interaction {
     pub(crate) actions: Vec<(TypeId, ActionHandler)>,
     pub(crate) focusable: Focusable,
     pub(crate) window_drag: bool,
+    /// Text in the element can be selected.
+    pub(crate) selectable: bool,
     pub(crate) confirms: bool,
     /// Has the scroller around the element show it when it becomes `SELECTED`.
     pub(crate) shows_selected: bool,
@@ -380,6 +382,10 @@ interact_methods! {
     /// Dragging from the element moves the window, and a double click does what one on a title
     /// bar does, where nothing inside takes the press.
     fn window_drag() => |on| on.window_drag = true;
+    /// Lets the user select text in the element and copy it, together with other such text in
+    /// the window. Text in what is pressed, such as a button, stays as it is, and what is
+    /// selected in an item of a collection does not go beyond that.
+    fn selectable() => |on| on.selectable = true;
     /// Makes the element the one whose conditions those inside take with
     /// [`inherit_state`](Self::inherit_state).
     fn state_source() => |on| on.state_source = true;

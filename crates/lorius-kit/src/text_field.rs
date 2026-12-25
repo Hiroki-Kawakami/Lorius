@@ -5,8 +5,8 @@
 
 use lorius_ui::{
     Align, Built, Common, Condition, Copy, Cut, Element, ElementExt, EventCx, Flyout, Interact,
-    Interaction, Look, OpenExt, Paint, PaintExt, Paste, SelectAll, Style, TextInput, ViewCx,
-    Widget, item, row, separator, style, text_input,
+    Interaction, Look, MenuItem, OpenExt, Paint, PaintExt, Paste, SelectAll, Style, TextInput,
+    ViewCx, Widget, item, row, separator, style, text_input,
 };
 
 use crate::menu::menu;
@@ -122,30 +122,45 @@ impl Widget for TextField {
     }
 }
 
-fn edit_menu(cx: &mut ViewCx) -> Flyout {
+pub(crate) fn edit_menu(cx: &mut ViewCx) -> Flyout {
     let items = vec![
         item("Cut")
             .shortcut("mod-x")
             .disabled(!cx.can(Cut))
             .sends(Cut),
-        item("Copy")
-            .shortcut("mod-c")
-            .disabled(!cx.can(Copy))
-            .sends(Copy),
+        copy(cx),
         item("Paste")
             .shortcut("mod-v")
             .disabled(!cx.can(Paste))
             .sends(Paste),
         separator(),
-        item("Select All")
-            .shortcut("mod-a")
-            .disabled(!cx.can(SelectAll))
-            .sends(SelectAll),
+        select_all(cx),
     ];
     theme(cx).menus.make(items, menu)
 }
 
-fn field(theme: &Theme) -> Style {
+/// The menu for text that is [`selectable`](lorius_ui::InteractExt::selectable), to give to its
+/// [`context_menu`](OpenExt::context_menu).
+pub fn copy_menu(cx: &mut ViewCx) -> Flyout {
+    let items = vec![copy(cx), separator(), select_all(cx)];
+    theme(cx).menus.make(items, menu)
+}
+
+fn copy(cx: &ViewCx) -> MenuItem {
+    item("Copy")
+        .shortcut("mod-c")
+        .disabled(!cx.can(Copy))
+        .sends(Copy)
+}
+
+fn select_all(cx: &ViewCx) -> MenuItem {
+    item("Select All")
+        .shortcut("mod-a")
+        .disabled(!cx.can(SelectAll))
+        .sends(SelectAll)
+}
+
+pub(crate) fn field(theme: &Theme) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     control()
         .padding_xy(8.0, 0.0)
@@ -153,7 +168,7 @@ fn field(theme: &Theme) -> Style {
         .text_style(theme.text)
         .foreground(colors.ink)
         .placeholder_color(colors.ink_faint)
-        .selection(colors.accent.alpha(0.35))
+        .selection(colors.selection())
         .background(colors.well)
         .border(gloss.rim, rim(gloss.flat, gloss.flat))
         // Its menu has the focus while it is open.
@@ -170,7 +185,7 @@ fn field(theme: &Theme) -> Style {
         })
 }
 
-fn invalid(theme: &Theme) -> Style {
+pub(crate) fn invalid(theme: &Theme) -> Style {
     let (line, gloss) = (theme.colors.danger, theme.gloss);
     style()
         .border(gloss.rim, rim(line, line))

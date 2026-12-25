@@ -16,6 +16,7 @@ usage: lorius COMMAND
   outline                    list what every window shows
   find TARGET                tell of one element
   count TARGET               tell how many elements there are
+  selected                   tell what text is selected
   wait TARGET [SECONDS]      wait until there is one such element, 5 seconds by default
   click TARGET [HELD]        HELD is modifiers such as mod or mod-shift
   double-click TARGET        also secondary-click
@@ -25,7 +26,7 @@ usage: lorius COMMAND
   cancelled-swipe TARGET X Y have the system take the finger away at the end
   flick TARGET X Y           lift the finger while it moves, for scrolling to go on
   hover TARGET
-  drag TARGET X Y            hold the button from its middle on, moving by X and Y
+  drag TARGET [FX FY] X Y    move as with swipe, with the button held
   scroll TARGET X Y          show what is X further right and Y further down
   key KEY                    such as mod-shift-s or enter
   type TEXT                  into the field with the focus
@@ -60,6 +61,7 @@ fn parse(args: &[String]) -> Option<Command> {
             return Some(Command::Wait(target.into(), timeout));
         }
         ["outline"] => Operation::Outline,
+        ["selected"] => Operation::Selected,
         ["find", target] => Operation::Find {
             target: target.into(),
         },
@@ -114,6 +116,15 @@ fn parse(args: &[String]) -> Option<Command> {
         },
         ["drag", target, x, y] => Operation::Drag {
             target: target.into(),
+            from_x: 0.0,
+            from_y: 0.0,
+            x: x.parse().ok()?,
+            y: y.parse().ok()?,
+        },
+        ["drag", target, from_x, from_y, x, y] => Operation::Drag {
+            target: target.into(),
+            from_x: from_x.parse().ok()?,
+            from_y: from_y.parse().ok()?,
             x: x.parse().ok()?,
             y: y.parse().ok()?,
         },
@@ -156,6 +167,7 @@ fn main() -> ExitCode {
         Ok(Reply::Done) => {}
         Ok(Reply::Outline(outline)) => print!("{outline}"),
         Ok(Reply::Count(count)) => println!("{count}"),
+        Ok(Reply::Selected(text)) => println!("{text}"),
         Ok(Reply::Found(found)) => {
             let value = found.value.map_or(String::new(), |v| format!(" = {v:?}"));
             let states: String = found.states.iter().map(|s| format!(" {s}")).collect();

@@ -316,21 +316,41 @@ impl Pass<'_> {
             && let Some(scroller) = self.tree.node(inner).parent
         {
             inner = scroller;
-            let node = self.tree.node(scroller);
-            if node.scrolls() {
+            if self.tree.node(scroller).scrolls() {
                 let shown = self.tree.node(index);
                 let margin = -shown.layout.scroll_margin.unwrap_or(0.0);
                 let frame = shown.frame.inset(Insets::all(margin));
-                let view = node.frame.inset(node.padding);
-                let by = Point {
-                    x: reveal(frame.x, frame.width, view.x, view.width),
-                    y: reveal(frame.y, frame.height, view.y, view.height),
-                };
-                self.scroll_by(scroller, by);
+                self.scroll_to_show(scroller, frame);
                 if innermost {
                     return;
                 }
             }
         }
+    }
+
+    /// Moves field `index` and each scroller around it as little as shows the line of its caret.
+    pub(crate) fn reveal_caret(&mut self, index: usize) {
+        let mut around = Some(index);
+        while let Some(scroller) = around {
+            if self.tree.node(scroller).scrolls()
+                && let Some(field) = self.tree.field(index)
+            {
+                let caret = self.tree.caret_box(index, field.edit.caret());
+                self.scroll_to_show(scroller, caret);
+            }
+            let node = self.tree.node(scroller);
+            around = node.parent.filter(|_| !self.tree.is_popover(scroller));
+        }
+    }
+
+    /// Moves scroller `index` as little as shows `frame`, which is in the window.
+    fn scroll_to_show(&mut self, index: usize, frame: Rect) {
+        let node = self.tree.node(index);
+        let view = node.frame.inset(node.padding);
+        let by = Point {
+            x: reveal(frame.x, frame.width, view.x, view.width),
+            y: reveal(frame.y, frame.height, view.y, view.height),
+        };
+        self.scroll_by(index, by);
     }
 }

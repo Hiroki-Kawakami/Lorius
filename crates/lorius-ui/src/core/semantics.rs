@@ -107,9 +107,9 @@ impl Tree {
         let mut value = node.value.as_deref().map(str::to_owned);
         let own = match &node.kind {
             NodeKind::Text(text) => Some(text.text.clone()),
-            NodeKind::TextInput(field) => {
-                value = value.or_else(|| Some(field.edit.text().into()));
-                Some(field.placeholder.clone())
+            NodeKind::Field(field) => {
+                value = value.or_else(|| Some(field.edit.shown().to_string()));
+                Some(field.placeholder.to_string())
             }
             _ => None,
         };
