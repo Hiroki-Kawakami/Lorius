@@ -493,6 +493,7 @@ impl Tree {
             self.focus = None;
             self.mark_focus_path();
         }
+        self.reveal.take_if(|shown| *shown == index);
         self.menu_return.take_if(|back| *back == index);
         self.dialog_returns
             .retain(|&dialog, back| dialog != index && *back != index);

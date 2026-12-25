@@ -264,6 +264,10 @@ impl Component for Tall {
             row([]).label("top").height(130.0),
             row([text("Low")]).size(120.0, 20.0).drop_down(list),
             row([]).height(300.0),
+            row([]).label("end").height(50.0).context_menu(|_| {
+                let ask = |cx: &mut EventCx| cx.show_dialog(|_| dialog("Sure?", text("Sure?")));
+                line(item("Ask").on_choose(ask))
+            }),
         ]);
         scroll(Direction::Column, page).track(scroller)
     }
@@ -315,6 +319,47 @@ fn a_drop_down_stays_with_what_a_handle_scrolls() {
     app.advance(Duration::ZERO);
     assert!(app.find("button 'Low'").frame().y < 0.0);
     assert_eq!(below(&mut app), 4.0);
+}
+
+#[test]
+fn a_drop_down_that_closes_scrolls_nothing() {
+    let (mut app, _) = tall();
+    app.key("tab");
+    app.find("'top'").scroll(0.0, 140.0);
+    assert_eq!(app.find("button 'Low'").frame().y, -10.0);
+    app.key("space");
+    assert_eq!(app.count("popover"), 1);
+    app.key("escape");
+    assert_eq!(app.count("popover"), 0);
+    assert!(app.find("button 'Low'").is("focused"));
+    assert_eq!(app.find("button 'Low'").frame().y, -10.0);
+}
+
+/// Opens something at the end of the page while the focus is far above, and closes it.
+fn close_at_the_end(open: impl FnOnce(&mut TestApp), what: &str) {
+    let (mut app, _) = tall();
+    app.key("tab");
+    app.find("'top'").scroll(0.0, 5000.0);
+    open(&mut app);
+    assert_eq!(app.count(what), 1);
+    app.key("escape");
+    assert_eq!(app.count(what), 0);
+    assert!(app.find("button 'Low'").is("focused"));
+    assert_eq!(app.find("'end'").frame().y, 150.0);
+}
+
+#[test]
+fn a_context_menu_that_closes_scrolls_nothing() {
+    close_at_the_end(|app| app.find("'end'").secondary_click(), "popover");
+}
+
+#[test]
+fn a_dialog_that_closes_scrolls_nothing() {
+    let ask = |app: &mut TestApp| {
+        app.find("'end'").secondary_click();
+        app.find("menu-item 'Ask'").click();
+    };
+    close_at_the_end(ask, "dialog");
 }
 
 #[test]

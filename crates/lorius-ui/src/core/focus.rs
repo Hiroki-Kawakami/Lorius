@@ -218,8 +218,15 @@ impl Tree {
             && let Some(anchor) = returning.and_then(|anchor| anchor.index())
             && self.takes_focus(anchor)
         {
-            self.set_focus(Some(anchor), self.keyboard_last);
+            self.return_focus(Some(anchor));
         }
+    }
+
+    /// Moves the focus back to where it was before a popover or dialog, without scrolling there.
+    pub(crate) fn return_focus(&mut self, back: Option<usize>) {
+        let reveal = self.reveal.take();
+        self.set_focus(back, self.keyboard_last);
+        self.reveal = reveal;
     }
 
     /// The nodes Tab reaches in `index`, in tree order, popovers left out; a collection is one

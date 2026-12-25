@@ -122,7 +122,7 @@ impl Tree {
         self.remove(index);
         if self.focus.is_none() {
             let back = back.filter(|&back| self.takes_focus(back));
-            self.set_focus(back.or_else(|| self.modal()), self.keyboard_last);
+            self.return_focus(back.or_else(|| self.modal()));
         }
     }
 

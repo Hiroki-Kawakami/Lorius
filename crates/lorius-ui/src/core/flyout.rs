@@ -249,7 +249,7 @@ impl Tree {
         };
         let back = back.filter(|&back| self.takes_focus(back));
         if let Some(back) = back.or_else(|| self.popover_around(index)) {
-            self.set_focus(Some(back), self.keyboard_last);
+            self.return_focus(Some(back));
         }
     }
 
