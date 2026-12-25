@@ -295,7 +295,9 @@ actions![Save, Rename];
 app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
 ```
 
-`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput` for all text fields, `TextArea` for those of many lines, `Button`, `Slider`, `Toggle`, `Choice`, `Tabs`, `DropDown`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+`mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput` for all text fields, `TextArea` for those of many lines, `Button`, `Slider`, `Toggle`, `Choice`, `Tabs`, `DropDown`, `MenuBar`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
+
+Some actions come with keys but do nothing until an element handles them, such as `Save` with `mod-s`. The library does others by itself unless an element handles them: `CloseWindow`, and `Minimize`, `Zoom` and `ToggleFullScreen`, the last two where the window can be resized. On macOS `Hide`, `HideOthers`, `ShowAll`, `BringAllToFront` and `About` are such too.
 
 Tab goes through what is `focusable`. A collection counts once, and arrows move inside it. From one of its items, Tab goes on to the buttons in that item.
 
@@ -379,9 +381,43 @@ What is `focusable(Focusable::TabAndHover)` in them is an item: the focus follow
 ]
 ```
 
-`shortcut` is only shown; the keymap binds it. `sends` sends an action to where the menu was opened, such as a text field, and `can` tells whether a field there would do it.
+`sends` sends an action to where the menu was opened, such as a text field, and `can` tells whether a field there would do it. The keys bound to the action show beside it. `shortcut` shows others instead, and binds nothing. `ViewCx::shortcut` tells which to show.
+
+`access_key` names a letter that chooses the item in an open menu, on systems that have such keys. `Text::access_key` shows it, underlined once the keyboard is used for menus.
 
 A component library draws them, as [lorius-kit](kit.md#menus) does. `Flyout::outside`, returned from the closure instead of an element, shows a menu by other means: it gets the place, and calls `choose` on the item that was chosen.
+
+### Menu bars
+
+`standard_menus` has the menus that apps have in common. It is changed by naming items after the actions they send:
+
+```rust
+standard_menus()
+    .with(Settings)
+    .with(Save)
+    .after(Save, [item("Export…").on_choose(move |cx| export(cx))])
+    .replace(Undo, item("Take Back").sends(Undo))
+    .without(ToggleFullScreen)
+    .menu(item("Device").access_key('d').submenu([item("Pair").sends(Pair)]))
+```
+
+- The library or the system does what is in it from the start. `with` adds what the app has to handle: `Settings`, `New`, `Open`, `Save`, `SaveAs`, `Print` and `Find`. All of them have the usual keys.
+- Where the items are, what they say and the order of the menus follow the system. The order of the calls changes nothing, but for several `menu`s or several items at the same place. A `menu` of the app's own comes after "View".
+- The words are English.
+- Windows has no "Window" menu, unless something is put `before` or `after` an item of it. Settings and Exit are under "File" there and About under "Help". The app handles `About` itself: without that, it is disabled.
+- An array of `item`s with submenus in place of `standard_menus()` is a menu bar with nothing else.
+
+What an item `sends` goes to what has the focus, and from there outward, as a key does. While nothing on that way handles the action, the item is disabled. While a dialog is open, so is all that belongs to the window behind it.
+
+macOS shows menus outside of windows, and `WindowInfo::menu_bar_outside` tells so. There, `outside_menu_bar` has it show them while the window is in front. It takes no room. A window without one gets the menus of the app, "Edit" and "Window". Icons and `danger` do not show there. The system adds what it adds to every app, such as dictation.
+
+Elsewhere, `menu_strip` is a menu bar in the window without a look. It can be in a `title_bar`. A component library chooses between the two, as the [`menu_bar`](kit.md#menu-bars) of lorius-kit does.
+
+- A press on a title opens its menu. While one is open, the pointer opens the next by coming on its title.
+- F10, or Alt alone, moves the keyboard to the bar and back. Arrows go through the menus, Enter or down opens one, and Escape leads back out.
+- Alt with the `access_key` of a title opens its menu; then the letter of an item is enough. Keys that are bound to something the focus handles come before that.
+
+A window has one menu bar of each kind.
 
 ## Drawing
 

@@ -59,6 +59,7 @@ What can be set on any element works on all of them too, with the same methods: 
 | `dialog` | a [dialog](#dialogs) with a heading, around anything. `closable` shows the system's close button |
 | `actions` | the buttons at the end of a dialog |
 | `menu` | what can be done, in a `context_menu` or a `drop_down` |
+| `menu_bar` | the [menu bar](#menu-bars) of the window, or of the app where the system shows it |
 | `float` | the same surface around anything else |
 | `tooltip` | set on a part or any element: words that show when a mouse rests on it |
 | `badge` | a word that marks what it is beside: plain, `ok`, `warn` or `danger` |
@@ -165,6 +166,21 @@ Where any item can be checked, all leave room for the mark. An icon stands right
 
 `theme.menus` decides what shows the menus that parts have by themselves, such as that of a text field. It is `menu` unless set. `Menus::new` takes a function from the items to a `Flyout`, for menus drawn by something else.
 
+## Menu bars
+
+`menu_bar` is put in the view of each window, at its top or in its `title_bar`:
+
+```rust
+column([
+    title_bar([menu_bar(standard_menus().with(Save).with(Settings)), text("Notes").grow(1.0)]),
+    page,
+])
+.on_action(move |_: &Save, _| save())
+.on_action(move |_: &Settings, cx| show_settings(cx))
+```
+
+On macOS, the system shows the menus at the top of the screen, and the element takes no room. On Windows, they show where the element is. The app writes them once: what `standard_menus` has and how to change it is in [ui.md](ui.md#menu-bars), and so is what keys do.
+
 ## Themes
 
 Parts follow the system between light and dark. To change something, change a `Theme` and provide it in a component above them:
@@ -217,6 +233,7 @@ if cx.read(&reduced) {
 | `meter` | for `track` and `filled` |
 | `float` | for the surface of what is over the window |
 | `menu` | for `whole`, over `float`, whose padding it leaves out, and for each `item` and `separator`. The list of a select takes them too |
+| `menu_bar` | for `whole`, and for the `item` that is the title of each menu, where the bar is in the window |
 | `badge`, `divider`, `tooltip` | a `Style` |
 | `menus` | what shows the [menus](#menus) of parts |
 

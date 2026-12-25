@@ -13,8 +13,8 @@ use std::time::Duration;
 use lorius_gfx::{Device, Rect, Result, Size};
 
 use super::{
-    Appearance, Controls, Event, Frame, Hold, KeyEvent, Metrics, Panel, PanelPose, Platform,
-    TextEvent, TextState, Waker, WindowEvent, WindowId, WindowOptions,
+    Appearance, Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Metrics, Panel, PanelPose,
+    Platform, SystemAction, TextEvent, TextState, Waker, WindowEvent, WindowId, WindowOptions,
 };
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
@@ -40,10 +40,22 @@ pub(crate) struct Headless {
     sends_gestures: Cell<bool>,
     followed: Cell<Option<Hold>>,
     stopped_gliding: Cell<bool>,
+    performed: RefCell<Vec<SystemAction>>,
+    menu_bar: RefCell<Vec<MenuEntry>>,
 }
 
 #[cfg(test)]
 impl Headless {
+    /// What the system was asked to do since the last call.
+    pub(crate) fn performed(&self) -> Vec<SystemAction> {
+        self.performed.take()
+    }
+
+    /// What was last to show outside of windows.
+    pub(crate) fn menu_bar(&self) -> Vec<MenuEntry> {
+        self.menu_bar.borrow().clone()
+    }
+
     /// Leaves it to the test to send what fingers do.
     pub(crate) fn send_gestures(&self) {
         self.sends_gestures.set(true);
@@ -141,6 +153,7 @@ impl Platform for Headless {
                 trailing: 0.0,
             },
             appearance: Appearance::Light,
+            menu_bar_outside: cfg!(target_os = "macos"),
             ..Metrics::default()
         };
         let id = self.add(Rect::new(0.0, 0.0, width, height), Some(metrics));
@@ -228,6 +241,22 @@ impl Platform for Headless {
     fn drag_window(&self, _: WindowId) {}
 
     fn title_bar_double_click(&self, _: WindowId) {}
+
+    fn app_name(&self) -> String {
+        "App".into()
+    }
+
+    fn performs(&self, _: SystemAction) -> bool {
+        true
+    }
+
+    fn perform(&self, _: WindowId, action: SystemAction) {
+        self.performed.borrow_mut().push(action);
+    }
+
+    fn set_menu_bar(&self, _: WindowId, menus: &[MenuEntry]) {
+        *self.menu_bar.borrow_mut() = menus.to_vec();
+    }
 
     fn read_clipboard(&self) -> Option<String> {
         self.clipboard.borrow().clone()

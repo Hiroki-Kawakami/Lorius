@@ -21,7 +21,7 @@ use objc2_quartz_core::{CAAutoresizingMask, CADisplayLink};
 
 use super::stage::Stage;
 use super::view::View;
-use super::{KEY_PANELS, WINDOWS, dispatch};
+use super::{KEY_PANELS, WINDOWS, dispatch, menu};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::core::scrollbar::Scrollbars;
@@ -121,6 +121,7 @@ impl OpenWindow {
             .layer
             .setContentsScale(parent.backingScaleFactor());
         open.title_bar = None;
+        open.window.setExcludedFromWindowsMenu(true);
         open
     }
 
@@ -243,6 +244,7 @@ impl OpenWindow {
             },
             scroll_buttons: None,
             corners: self.corners(),
+            menu_bar_outside: true,
         }
     }
 
@@ -440,6 +442,7 @@ define_class!(
             if let Some(panel) = key_panel_over(*self.ivars()).and_then(native) {
                 panel.makeKeyWindow();
             }
+            menu::show_for(self.mtm(), *self.ivars());
         }
 
         #[unsafe(method(windowDidChangeBackingProperties:))]

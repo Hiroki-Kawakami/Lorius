@@ -14,6 +14,7 @@ use lorius_gfx::LayerStyle;
 use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
+use crate::behavior::menu::MenuItem;
 use crate::core::component::{AnyComponent, EventCx, Held};
 use crate::core::cursor::Cursor;
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
@@ -25,8 +26,8 @@ use crate::core::style::Condition;
 use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{
-    Button, Frame, Key, KeyEvent, Metrics, Over, Panel, PanelPose, Platform, Pointer,
-    PointerButton, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
+    Button, Frame, Key, KeyEvent, MenuEntry, Metrics, Over, Panel, PanelPose, Platform, Pointer,
+    PointerButton, SystemAction, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::render::{Drawer, ground, title_bar_color};
 use crate::text::TextSystem;
@@ -82,7 +83,7 @@ impl Drawing {
 
 pub(crate) struct Shared<'a> {
     pub(crate) drawing: &'a mut Drawing,
-    pub(crate) keymap: &'a Keymap,
+    pub(crate) keymap: &'a Rc<Keymap>,
     pub(crate) platform: &'a dyn Platform,
 }
 
@@ -139,6 +140,12 @@ pub(crate) struct Window {
     /// The shape the system was last told, and for which of the window and its overlays.
     pub(crate) cursor: (WindowId, Cursor),
     caret_shown: bool,
+    /// What the system was last told to show in the menu bar outside of the window, and the
+    /// items its entries stand for.
+    pub(super) outside_menus: Vec<MenuEntry>,
+    pub(super) outside_items: Vec<MenuItem>,
+    /// One of those menus is open.
+    menus_held: bool,
 }
 
 impl Window {
@@ -150,6 +157,23 @@ impl Window {
         let mut tree = Tree::new();
         tree.now = platform.now();
         tree.dialog_title_bar = platform.dialog_title_bar();
+        tree.app_name = platform.app_name().into();
+        let known = [
+            SystemAction::About,
+            SystemAction::Hide,
+            SystemAction::HideOthers,
+            SystemAction::ShowAll,
+            SystemAction::BringAllToFront,
+            SystemAction::Minimize,
+            SystemAction::Zoom,
+            SystemAction::ToggleFullScreen,
+        ];
+        let sizes = [SystemAction::Zoom, SystemAction::ToggleFullScreen];
+        tree.performs = known
+            .into_iter()
+            .filter(|action| platform.performs(*action))
+            .filter(|action| options.resizable || !sizes.contains(action))
+            .collect();
         tree.show(component);
         let id = platform.open_window(options);
         Self {
@@ -172,6 +196,9 @@ impl Window {
             over: None,
             cursor: (id, Cursor::Arrow),
             caret_shown: false,
+            outside_menus: Vec::new(),
+            outside_items: Vec::new(),
+            menus_held: false,
         }
     }
 
@@ -213,9 +240,16 @@ impl Window {
         if points && !matches!(event, WindowEvent::PointerLeft) {
             self.pointed = surface;
         }
+        if !Rc::ptr_eq(&self.tree.keymap, shared.keymap) {
+            self.tree.keymap = Rc::clone(shared.keymap);
+            self.tree.menus_dirty = true;
+        }
         let open = self.take(surface, event, shared);
         if points {
             self.sync_cursor(shared.platform);
+        }
+        for action in self.tree.requests.system.take() {
+            shared.platform.perform(self.id, action);
         }
         open
     }
@@ -244,6 +278,30 @@ impl Window {
                     }
                     _ => true,
                 };
+            }
+            WindowEvent::MenuOpening => {
+                let open = self.dismiss_popovers();
+                self.sync_menus(shared.platform);
+                return open;
+            }
+            WindowEvent::MenusHeld(held) => {
+                self.menus_held = held;
+                self.tree.menus_dirty = true;
+                return true;
+            }
+            WindowEvent::MenuChosen(id) => {
+                let item = self.outside_items.get(id).cloned();
+                return item.is_none_or(|item| self.choose(&item, shared.platform));
+            }
+            #[cfg(feature = "automation")]
+            WindowEvent::MenuPicked { bar, at } => {
+                let item = self.tree.item_in_menus(bar, &at);
+                return item.is_none_or(|item| self.choose(&item, shared.platform));
+            }
+            WindowEvent::AltHeld(held) => {
+                self.tree.alt_held = held;
+                self.tree.paint_dirty = true;
+                return true;
             }
             _ => {}
         }
@@ -294,7 +352,24 @@ impl Window {
                 let up = button(up);
                 self.pointer_up(up, shared.platform)
             }
-            WindowEvent::KeyDown(key) => self.key_down(&key, shared),
+            WindowEvent::KeyDown(key) => {
+                let (handled, open) = self.key_down(&key, shared);
+                if !handled && self.tree.focused_field().is_some() {
+                    shared.platform.interpret_key(self.key_surface(), &key);
+                }
+                open
+            }
+            WindowEvent::KeyOffered(key, taken) => {
+                let (handled, open) = self.key_down(&key, shared);
+                taken.set(handled);
+                open
+            }
+            WindowEvent::AltTapped => {
+                self.hide_hint();
+                self.with_bar(shared.platform, |tree, _| {
+                    tree.toggle_bar();
+                })
+            }
             WindowEvent::Text(text) => {
                 if let TextEvent::Command(command) = &text
                     && command.needs_lines()
@@ -323,7 +398,13 @@ impl Window {
             WindowEvent::Changed(_)
             | WindowEvent::Frame
             | WindowEvent::Redraw
-            | WindowEvent::Moved => true,
+            | WindowEvent::Moved
+            | WindowEvent::MenuOpening
+            | WindowEvent::MenusHeld(_)
+            | WindowEvent::MenuChosen(_)
+            | WindowEvent::AltHeld(_) => true,
+            #[cfg(feature = "automation")]
+            WindowEvent::MenuPicked { .. } => true,
         }
     }
 
@@ -334,6 +415,9 @@ impl Window {
         self.tree.window.appearance.set(metrics.appearance);
         self.tree.window.reduced_motion.set(metrics.reduced_motion);
         self.tree.window.safe_area.set(metrics.safe_area);
+        let outside = metrics.menu_bar_outside;
+        self.tree.window.menu_bar_outside.set(outside);
+        self.tree.menus_dirty |= outside != self.tree.metrics.menu_bar_outside;
         // Such as an on-screen keyboard, which came for the field.
         if metrics.safe_area.hidden.bottom > self.tree.metrics.safe_area.hidden.bottom {
             self.tree.reveal = self.tree.focused_field().or(self.tree.reveal);
@@ -434,14 +518,19 @@ impl Window {
         !told.close
     }
 
-    /// Hovers what is under the pointer, or nothing for a finger.
-    fn point(&mut self, pointer: Pointer) {
+    /// Hovers what is under the pointer, or nothing for a finger. Returns false when that asked
+    /// to close the window.
+    fn point(&mut self, pointer: Pointer) -> bool {
         self.pointer = (!pointer.is_touch()).then_some(pointer.position);
         let path = self.path_under_pointer();
         self.hover_on(&path);
+        let mut cx = EventCx::default();
         if self.pressed.is_none() && !self.tree.is_on_bar() {
             self.tree.focus_follows(&path);
+            self.tree.bar_follows(&path, &mut cx);
+            self.tree.follow(&mut cx);
         }
+        !cx.close
     }
 
     /// Remembers whether a finger gives the input, which selected text shows.
@@ -450,7 +539,9 @@ impl Window {
     }
 
     pub(super) fn pointer_moved(&mut self, pointer: Pointer, platform: &dyn Platform) -> bool {
-        self.point(pointer);
+        if !self.point(pointer) {
+            return false;
+        }
         if self.tree.drag_bar(pointer)
             || pointer.is_touch() && self.finger_moved(pointer, platform)
             || self.carry(pointer)
@@ -494,7 +585,9 @@ impl Window {
         down: PointerButton,
         platform: &dyn Platform,
     ) -> bool {
-        self.point(down.pointer);
+        if !self.point(down.pointer) {
+            return false;
+        }
         let at = down.pointer.position;
         let touch = down.pointer.is_touch();
         if self.pressed.is_some()
@@ -506,6 +599,13 @@ impl Window {
         }
         self.touched(touch);
         self.hide_hint();
+        if down.button == Button::Primary
+            && let Some(title) = self.tree.title_at(at)
+            && (self.tree.bar.is_some() || self.tree.takers().is_empty())
+        {
+            self.glide = None;
+            return self.with_bar(platform, |tree, cx| tree.press_title(title, cx));
+        }
         if let Some(top) = self.tree.popover_away_from(at) {
             let open = self.dismiss_popovers();
             // The secondary button opens the menu of what is there at once, unless a view has
@@ -781,22 +881,21 @@ impl Window {
         !cx.close
     }
 
-    fn key_down(&mut self, key: &KeyEvent, shared: &mut Shared) -> bool {
+    /// Returns whether something took the key, and false as the second when a handler asked to
+    /// close the window.
+    fn key_down(&mut self, key: &KeyEvent, shared: &mut Shared) -> (bool, bool) {
         self.touched(false);
         self.hide_hint();
         self.glide = None;
         if key.key == Key::Escape && self.tree.drop_nowhere() {
             self.hover();
-            return true;
+            return (true, true);
         }
         let mut cx = EventCx::default();
-        let handled = self.tree.key_down(key, shared.keymap, &mut cx);
+        let handled = self.tree.key_down(key, &mut cx);
         self.tree.exchange_clipboard(shared.platform, &mut cx);
         self.sync_text(shared.platform);
-        if !handled && self.tree.focused_field().is_some() {
-            shared.platform.interpret_key(self.key_surface(), key);
-        }
-        !cx.close
+        (handled, !cx.close)
     }
 
     /// Goes on selecting text that scrolls under the pointer.
@@ -841,10 +940,12 @@ impl Window {
         self.select_time();
         self.rest();
         // Another window or app took the keyboard: popovers go, as menus do.
-        if !self.tree.takers().is_empty() && !platform.is_key(self.key_surface()) {
+        let holds_keys = self.tree.bar.is_some() || !self.tree.takers().is_empty();
+        if holds_keys && !platform.is_key(self.key_surface()) {
             if !self.dismiss_popovers() {
                 return false;
             }
+            self.tree.leave_bar();
             self.tree.rebuild_dirty();
         }
         let laid_out = self.tree.layout_dirty || !self.tree.requests.scroll.borrow().is_empty();
@@ -882,6 +983,9 @@ impl Window {
             for overlay in self.overlays.values_mut() {
                 overlay.stale = true;
             }
+        }
+        if self.tree.menus_dirty && !self.menus_held {
+            self.sync_menus(platform);
         }
         if platform.has_screen() {
             self.draw(with_window, shared);

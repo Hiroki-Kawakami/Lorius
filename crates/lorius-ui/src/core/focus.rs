@@ -17,17 +17,18 @@ use crate::core::app::request_quit;
 use crate::core::collection::{Toward, Travel};
 use crate::core::component::EventCx;
 use crate::core::element::hash_of;
+use crate::core::events::CloseRequest;
 use crate::core::flyout::{How, Opens};
 use crate::core::keymap::{
-    Action, Activate, AnyAction, Blur, CloseSubmenu, Confirm, Copy, Dismiss, ExtendDown,
-    ExtendLeft, ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusNext,
-    FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp, Keymap, OpenItem, OpenMenu,
-    OpenSubmenu, Quit, SelectAll,
+    Action, Activate, AnyAction, Blur, CloseSubmenu, CloseWindow, Confirm, Copy, Dismiss,
+    ExtendDown, ExtendLeft, ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft,
+    FocusMenuBar, FocusNext, FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp,
+    NextMenu, OpenItem, OpenMenu, OpenSubmenu, PreviousMenu, Quit, SelectAll,
 };
 use crate::core::state::{State, state};
 use crate::core::style::Condition;
 use crate::core::tree::{NodeKind, Tree};
-use crate::platform::{Key, KeyEvent};
+use crate::platform::{Key, KeyEvent, SystemAction};
 
 /// How an element takes the focus. A disabled one takes it in no way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub(crate) struct Requests {
     pub(crate) copied: RefCell<Option<String>>,
     /// The field with the focus wants what is in the clipboard.
     pub(crate) paste: Cell<bool>,
+    pub(crate) system: RefCell<Vec<SystemAction>>,
 }
 
 /// Where [`NodeHandle::scroll_to`] moves a scroller.
@@ -321,6 +323,7 @@ impl Tree {
                 }
             }
         }
+        self.check_bar();
         let Some(new) = focus else {
             return;
         };
@@ -373,7 +376,8 @@ impl Tree {
     }
 
     /// Puts what the focus is on and is in, up to a popover, in `FOCUS_WITHIN`, and nothing else.
-    /// From a menu or what is dropped down, it goes on with where that was opened.
+    /// From a menu or what is dropped down, it goes on with where that was opened, and from a menu
+    /// bar with where the focus was.
     pub(crate) fn mark_focus_path(&mut self) {
         for index in std::mem::take(&mut self.focus_within) {
             self.set_condition(index, Condition::FOCUS_WITHIN, false);
@@ -388,6 +392,7 @@ impl Tree {
             at = match self.how(index) {
                 Some(How::Menu(_)) => self.menu_return,
                 Some(_) => parent,
+                None if self.node(index).on.menu_strip => self.bar.and_then(|bar| bar.back),
                 None => parent.filter(|_| !self.is_popover(index)),
             };
         }
@@ -418,7 +423,11 @@ impl Tree {
     /// The nodes from the root to the focus, or to the first element in what has it: a popover,
     /// or without a focus the window.
     pub(crate) fn focus_path(&self) -> Vec<usize> {
-        let Some(mut target) = self.focus.or(self.root) else {
+        self.path_from(self.focus)
+    }
+
+    fn path_from(&self, focus: Option<usize>) -> Vec<usize> {
+        let Some(mut target) = focus.or(self.root) else {
             return Vec::new();
         };
         while let NodeKind::Component(_) | NodeKind::Popover(_) = self.node(target).kind
@@ -427,6 +436,24 @@ impl Tree {
             target = child;
         }
         self.path_to(target)
+    }
+
+    /// The nodes that keys go to while `focus` has the focus, from the innermost popover it is
+    /// in: what holds a popover does not take its keys.
+    pub(crate) fn key_path(&self, focus: Option<usize>) -> Vec<usize> {
+        let mut path = self.path_from(focus);
+        if let Some(at) = path.iter().rposition(|&i| self.is_popover(i)) {
+            path.drain(..at);
+        }
+        path
+    }
+
+    /// The contexts of the keymap on `path`, with their depths.
+    pub(crate) fn contexts(&self, path: &[usize]) -> Vec<(usize, Rc<str>)> {
+        path.iter()
+            .enumerate()
+            .filter_map(|(depth, &i)| Some((depth, self.node(i).on.key_context.clone()?)))
+            .collect()
     }
 
     /// Hands the actions handles asked to send to their nodes. With `keep`, a request for a
@@ -448,24 +475,17 @@ impl Tree {
         !cx.close
     }
 
-    /// Runs what `event` is bound to, from the innermost popover the focus is in: what holds a
-    /// popover does not take its keys. Returns whether something took it.
-    pub(crate) fn key_down(&mut self, event: &KeyEvent, keymap: &Keymap, cx: &mut EventCx) -> bool {
+    /// Runs what `event` is bound to. Returns whether something took it.
+    pub(crate) fn key_down(&mut self, event: &KeyEvent, cx: &mut EventCx) -> bool {
         self.keyboard_last = true;
-        let mut path = self.focus_path();
-        if let Some(at) = path.iter().rposition(|&i| self.is_popover(i)) {
-            path.drain(..at);
-        }
-        let contexts: Vec<(usize, Rc<str>)> = path
-            .iter()
-            .enumerate()
-            .filter_map(|(depth, &i)| Some((depth, self.node(i).on.key_context.clone()?)))
-            .collect();
+        let path = self.key_path(self.focus);
+        let keymap = Rc::clone(&self.keymap);
         let handled = event.key == Key::Space && self.find_by_typing(event)
             || keymap
-                .matching(event, &contexts)
+                .matching(event, &self.contexts(&path))
                 .into_iter()
-                .any(|action| self.act(&path, &*action, cx));
+                .any(|action| self.act(&path, &*action, cx))
+            || self.press_access_key(event, cx);
         self.follow(cx);
         let handled = handled || self.find_by_typing(event);
         if let Some(focus) = self.focus {
@@ -479,22 +499,61 @@ impl Tree {
     /// what the library itself does for it. Returns whether anything did.
     pub(crate) fn act(&mut self, path: &[usize], action: &dyn AnyAction, cx: &mut EventCx) -> bool {
         cx.from = path.last().copied();
-        let type_id = action.action_type();
         let activates = action.as_any().is::<Activate>();
-        for &index in path.iter().rev().filter(|&&i| self.is_live(i)) {
-            let on = &self.node(index).on;
-            let handler = on.actions.iter().rfind(|(t, _)| *t == type_id);
-            if let Some(handler) = handler.map(|(_, handler)| Rc::clone(handler)) {
-                cx.from = Some(index);
-                handler(action.as_any(), cx);
-                return true;
-            }
-            if activates && let Some((opens, _)) = on.opens {
-                self.open_flyout(index, opens.into(), true, cx);
-                return true;
-            }
+        let opens = |&&index: &&usize| self.is_live(index) && self.node(index).on.opens.is_some();
+        let opener = path.iter().rfind(opens).filter(|_| activates).copied();
+        let handler = self.handler_on(path, action);
+        if let Some((index, handler)) = handler
+            && opener.is_none_or(|opener| {
+                let depth = |index| path.iter().rposition(|&i| i == index);
+                depth(index) >= depth(opener)
+            })
+        {
+            cx.from = Some(index);
+            handler(action.as_any(), cx);
+            return true;
+        }
+        if let Some(opener) = opener
+            && let Some((opens, _)) = self.node(opener).on.opens
+        {
+            self.open_flyout(opener, opens.into(), true, cx);
+            return true;
         }
         self.act_builtin(path, action, cx)
+    }
+
+    /// Whether [`act`](Self::act) would come to something that does `action`.
+    pub(crate) fn can_act(&self, path: &[usize], action: &dyn AnyAction) -> bool {
+        if self.handler_on(path, action).is_some() {
+            return true;
+        }
+        let any = action.as_any();
+        if let Some(&field) = path.last()
+            && let Some(can) = self.field_can(field, any)
+        {
+            return can;
+        }
+        let known = SystemAction::of(any);
+        let holds = |holds: &dyn Fn(usize) -> bool| path.iter().any(|&i| holds(i));
+        if any.is::<SelectAll>() {
+            holds(&|i| self.takes_items(i)) || self.can_select_text(path)
+        } else if any.is::<Copy>() {
+            let selection = self.text_selection.as_ref();
+            selection.is_some_and(|selection| !selection.is_empty())
+        } else if any.is::<OpenMenu>() {
+            holds(&|i| self.node(i).on.context_menu.is_some() && !self.node(i).is_disabled())
+        } else if known == Some(SystemAction::CloseWindow) {
+            self.modal().is_none()
+        } else if let Some(known) = known {
+            self.performs.contains(&known)
+        } else if travel_of(any).is_some() {
+            holds(&|i| matches!(self.node(i).kind, NodeKind::Collection(_)))
+        } else {
+            any.is::<FocusNext>()
+                || any.is::<FocusPrevious>()
+                || any.is::<Blur>()
+                || any.is::<Quit>()
+        }
     }
 
     fn act_builtin(&mut self, path: &[usize], action: &dyn AnyAction, cx: &mut EventCx) -> bool {
@@ -552,6 +611,23 @@ impl Tree {
                 return false;
             };
             self.dismiss(submenu);
+        } else if any.is::<FocusMenuBar>() {
+            return self.toggle_bar();
+        } else if any.is::<NextMenu>() {
+            return self.step_title(true, cx);
+        } else if any.is::<PreviousMenu>() {
+            return self.step_title(false, cx);
+        } else if any.is::<CloseWindow>() {
+            if !self.can_act(path, action) {
+                return false;
+            }
+            if self.may_close(CloseRequest::Window) {
+                cx.close_window();
+            }
+        } else if let Some(known) = SystemAction::of(any).filter(|a| self.performs.contains(a)) {
+            self.requests.system.borrow_mut().push(known);
+        } else if any.is::<Dismiss>() && self.focus.is_some_and(|focus| self.is_title(focus)) {
+            return self.leave_bar();
         } else if any.is::<Dismiss>() {
             let Some(&popover) = path.iter().rfind(|&&i| self.is_popover(i)) else {
                 return false;

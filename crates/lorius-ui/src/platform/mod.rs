@@ -19,6 +19,8 @@ pub(crate) use macos::run;
 #[cfg(windows)]
 pub(crate) use windows::run;
 
+use std::any::Any;
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -27,8 +29,10 @@ use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Corners, Device, Point, Rect, Result, Size, Texture};
 
 use crate::behavior::edit::EditCommand;
+use crate::behavior::menu::FilledMenu;
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{RectExt, SafeArea};
+use crate::core::keymap;
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::Icon;
 use crate::text::lines::{Lines, Spot};
@@ -125,6 +129,86 @@ pub(crate) struct Metrics {
     pub(crate) scroll_buttons: Option<ScrollButtons>,
     /// How round the system has the corners of the content.
     pub(crate) corners: Corners,
+    /// The system has a place outside of windows for the menu bar of the app in front.
+    pub(crate) menu_bar_outside: bool,
+}
+
+/// What systems do by themselves to a window or an app, or in text fields of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SystemAction {
+    About,
+    Hide,
+    HideOthers,
+    ShowAll,
+    BringAllToFront,
+    CloseWindow,
+    Minimize,
+    Zoom,
+    ToggleFullScreen,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl SystemAction {
+    pub(crate) fn of(action: &dyn Any) -> Option<Self> {
+        Some(if action.is::<keymap::About>() {
+            Self::About
+        } else if action.is::<keymap::Hide>() {
+            Self::Hide
+        } else if action.is::<keymap::HideOthers>() {
+            Self::HideOthers
+        } else if action.is::<keymap::ShowAll>() {
+            Self::ShowAll
+        } else if action.is::<keymap::BringAllToFront>() {
+            Self::BringAllToFront
+        } else if action.is::<keymap::CloseWindow>() {
+            Self::CloseWindow
+        } else if action.is::<keymap::Minimize>() {
+            Self::Minimize
+        } else if action.is::<keymap::Zoom>() {
+            Self::Zoom
+        } else if action.is::<keymap::ToggleFullScreen>() {
+            Self::ToggleFullScreen
+        } else if action.is::<keymap::Undo>() {
+            Self::Undo
+        } else if action.is::<keymap::Redo>() {
+            Self::Redo
+        } else if action.is::<keymap::Cut>() {
+            Self::Cut
+        } else if action.is::<keymap::Copy>() {
+            Self::Copy
+        } else if action.is::<keymap::Paste>() {
+            Self::Paste
+        } else if action.is::<keymap::SelectAll>() {
+            Self::SelectAll
+        } else {
+            return None;
+        })
+    }
+}
+
+/// An item of the menu bar outside of windows.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct MenuEntry {
+    /// For [`WindowEvent::MenuChosen`].
+    pub(crate) id: usize,
+    pub(crate) text: String,
+    pub(crate) separator: bool,
+    pub(crate) shortcut: Option<KeyEvent>,
+    /// The shortcut chooses the entry, rather than only show.
+    pub(crate) bound: bool,
+    pub(crate) checked: Option<bool>,
+    pub(crate) enabled: bool,
+    pub(crate) submenu: Vec<MenuEntry>,
+    pub(crate) filled: Option<FilledMenu>,
+    pub(crate) action: Option<SystemAction>,
+    /// The system is to do `action`, as nothing in the window handles it.
+    pub(crate) by_system: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,6 +385,32 @@ pub(crate) enum WindowEvent {
     Gesture(Gesture),
     PointerLeft,
     KeyDown(KeyEvent),
+    /// A key that the system has a use for if the window has none, which it tells in the cell.
+    /// [`KeyDown`](Self::KeyDown) follows where neither has.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    KeyOffered(KeyEvent, Rc<Cell<bool>>),
+    /// Alt went down, or up again.
+    #[cfg_attr(not(any(windows, feature = "automation")), allow(dead_code))]
+    AltHeld(bool),
+    /// Alt was pressed and released with nothing in between.
+    #[cfg_attr(not(any(windows, feature = "automation")), allow(dead_code))]
+    AltTapped,
+    /// The menu bar outside of windows is about to open a menu. What the window then tells of
+    /// its items shows in it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MenuOpening,
+    /// Whether a menu there is open, whose entries have to stay as they are.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MenusHeld(bool),
+    /// The user chose the entry with this id in the menu bar outside of windows.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MenuChosen(usize),
+    /// The same for the item of `bar` that `at` leads to, for what drives the app.
+    #[cfg(feature = "automation")]
+    MenuPicked {
+        bar: usize,
+        at: Vec<usize>,
+    },
     /// The system's text input interpreted keys, after [`Platform::interpret_key`] or while an
     /// input method composes.
     Text(TextEvent),
@@ -564,6 +674,19 @@ pub(crate) trait Platform {
 
     /// Does what a double click on a title bar does on this system.
     fn title_bar_double_click(&self, window: WindowId);
+
+    /// What the user calls the app.
+    fn app_name(&self) -> String;
+
+    /// What [`perform`](Self::perform) can do.
+    fn performs(&self, action: SystemAction) -> bool;
+
+    /// Does `action` once the handler returns, to `window` or the app.
+    fn perform(&self, window: WindowId, action: SystemAction);
+
+    /// Shows `menus` outside of windows while `window` has the keyboard, where the system has a
+    /// place for them.
+    fn set_menu_bar(&self, window: WindowId, menus: &[MenuEntry]);
 
     fn read_clipboard(&self) -> Option<String>;
 

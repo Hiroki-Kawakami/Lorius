@@ -8,11 +8,13 @@
 
 use std::any::{Any, TypeId};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 
 use lorius_gfx::Size;
 
 use crate::behavior::field::FieldSpec;
+use crate::behavior::menu::MenuItem;
 use crate::core::arrange::Arrange;
 use crate::core::carry::Receive;
 use crate::core::collection::CollectionSpec;
@@ -138,6 +140,7 @@ pub(crate) enum Kind {
         text: String,
         max_lines: Option<usize>,
         trim: bool,
+        access_key: Option<Range<usize>>,
     },
     Icon(Icon),
     Canvas(DrawFn),
@@ -196,6 +199,11 @@ pub struct Interaction {
     pub(crate) shows_selected: bool,
     pub(crate) state_source: bool,
     pub(crate) inherit: Condition,
+    pub(crate) access_key: Option<char>,
+    /// It is a menu bar, with a title in it for each menu.
+    pub(crate) menu_strip: bool,
+    /// The items of the menu a title is for, or the menus of the bar outside the window.
+    pub(crate) menus: Option<Rc<[MenuItem]>>,
 }
 
 impl Interaction {
@@ -403,6 +411,8 @@ interact_methods! {
     /// Looks as in `conditions` while the nearest [`state_source`](Self::state_source) around is
     /// in them, as a thumb that changes while its slider is pressed.
     fn inherit_state(conditions: Condition) => |on| on.inherit = conditions;
+    /// In a menu, has `key` press the element. [`Text::access_key`] shows it.
+    fn access_key(key: Option<char>) => |on| on.access_key = key;
 }
 
 macro_rules! impl_widget {
@@ -535,6 +545,7 @@ pub struct Text {
     text: String,
     max_lines: Option<usize>,
     trim: bool,
+    access_key: Option<char>,
 }
 
 impl_widget!(Text);
@@ -554,6 +565,7 @@ pub fn text(text: impl Into<String>) -> Box<Text> {
         text: text.into(),
         max_lines: None,
         trim: false,
+        access_key: None,
     })
 }
 
@@ -570,6 +582,36 @@ impl Text {
         self.trim = true;
         self
     }
+
+    /// Shows which key is the [access key](MenuItem::access_key) of what the text names, with a
+    /// line under it while the keyboard is used for menus. A key that is not in the text follows
+    /// it in parentheses. Where access keys do nothing, the text stays as it is.
+    pub fn access_key(mut self: Box<Self>, key: Option<char>) -> Box<Self> {
+        self.access_key = key;
+        self
+    }
+}
+
+/// Where `key` is in `text`, preferably at the start of a word, with it added if it is not there.
+fn mark_access_key(text: &mut String, key: char) -> Range<usize> {
+    let is_key = |c: char| c.to_lowercase().eq(key.to_lowercase());
+    let mut found: Option<Range<usize>> = None;
+    let mut in_word = false;
+    for (at, c) in text.char_indices() {
+        if is_key(c) && (!in_word || found.is_none()) {
+            found = Some(at..at + c.len_utf8());
+            if !in_word {
+                break;
+            }
+        }
+        in_word = c.is_alphanumeric();
+    }
+    found.unwrap_or_else(|| {
+        let shown: String = key.to_uppercase().collect();
+        let at = text.trim_end_matches(['…', '.']).len();
+        text.insert_str(at, &format!("({shown})"));
+        at + 1..at + 1 + shown.len()
+    })
 }
 
 impl Widget for Text {
@@ -577,11 +619,14 @@ impl Widget for Text {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+    fn build(mut self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let key = self.access_key.filter(|_| cx.tree.has_access_keys());
+        let access_key = key.map(|key| mark_access_key(&mut self.text, key));
         let kind = Kind::Text {
             text: self.text,
             max_lines: self.max_lines,
             trim: self.trim,
+            access_key,
         };
         Built::spec(kind, self.look, self.interaction)
     }

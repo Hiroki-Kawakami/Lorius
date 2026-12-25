@@ -16,6 +16,10 @@ mod text;
 
 pub use behavior::choose::{Choose, ChooseExt};
 pub use behavior::menu::{MenuItem, Menus, Shortcut, item, separator};
+pub use behavior::menu_bar::{
+    BarMenus, MenuStrip, OutsideMenuBar, StandardMenus, menu_strip, outside_menu_bar,
+    standard_menus,
+};
 pub use behavior::open::OpenExt;
 pub use behavior::press::PressExt;
 pub use behavior::select::Selection;
@@ -48,11 +52,13 @@ pub use core::focus::{Focusable, ItemHash, NodeHandle, ScrollTarget};
 pub use core::geometry::{Insets, SafeArea, Sides};
 pub use core::items::{Items, Keyed, KeyedBy, KeyedItems, Position, keyed};
 pub use core::keymap::{
-    Action, Activate, Blur, Cancel, ChooseFirst, ChooseLast, ChooseNext, ChoosePrevious,
-    CloseSubmenu, Confirm, Copy, Cut, Decrease, Dismiss, ExtendDown, ExtendLeft, ExtendRight,
-    ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusNext, FocusPageDown, FocusPageUp,
-    FocusPrevious, FocusRight, FocusUp, Increase, Keymap, NewLine, NextTab, OpenItem, OpenMenu,
-    OpenSubmenu, Paste, PreviousTab, Quit, Redo, SelectAll, ToMaximum, ToMinimum, Undo, keymap,
+    About, Action, Activate, Blur, BringAllToFront, Cancel, ChooseFirst, ChooseLast, ChooseNext,
+    ChoosePrevious, CloseSubmenu, CloseWindow, Confirm, Copy, Cut, Decrease, Dismiss, ExtendDown,
+    ExtendLeft, ExtendRight, ExtendUp, Find, FocusDown, FocusFirst, FocusLast, FocusLeft,
+    FocusMenuBar, FocusNext, FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp, Hide,
+    HideOthers, Increase, Keymap, Minimize, New, NewLine, NextMenu, NextTab, Open, OpenItem,
+    OpenMenu, OpenSubmenu, Paste, PreviousMenu, PreviousTab, Print, Quit, Redo, Save, SaveAs,
+    SelectAll, Settings, ShowAll, ToMaximum, ToMinimum, ToggleFullScreen, Undo, Zoom, keymap,
 };
 pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};

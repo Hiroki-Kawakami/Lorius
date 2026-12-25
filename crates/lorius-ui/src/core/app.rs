@@ -71,7 +71,7 @@ pub(crate) struct Runtime {
     start: Option<Start>,
     pub(crate) windows: BTreeMap<WindowId, Window>,
     pub(crate) drawing: Drawing,
-    keymap: Keymap,
+    keymap: Rc<Keymap>,
     reopen: Option<Box<dyn FnMut()>>,
     #[cfg(feature = "automation")]
     pub(crate) server: Option<crate::automation::server::Server>,
@@ -90,7 +90,7 @@ impl App<'_> {
     /// Binds keys in every window, after the bindings there are for the focus, buttons and
     /// text fields.
     pub fn set_keymap(&mut self, keymap: Keymap) {
-        self.runtime.keymap = Keymap::defaults().then(keymap);
+        self.runtime.keymap = Rc::new(Keymap::defaults().then(keymap));
     }
 
     /// Makes the font in `data` draw [`Family::Named`](crate::Family::Named) text and the
@@ -131,7 +131,7 @@ impl Runtime {
             start: Some(start),
             windows: BTreeMap::new(),
             drawing: Drawing::new(),
-            keymap: Keymap::defaults(),
+            keymap: Rc::new(Keymap::defaults()),
             reopen: None,
             #[cfg(feature = "automation")]
             server: None,

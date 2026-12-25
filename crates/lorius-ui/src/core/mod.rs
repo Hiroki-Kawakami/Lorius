@@ -20,6 +20,7 @@ mod gesture;
 pub(crate) mod items;
 pub(crate) mod keymap;
 pub(crate) mod layout;
+pub(crate) mod menus;
 pub(crate) mod moving;
 pub(crate) mod popover;
 pub(crate) mod safe_area;

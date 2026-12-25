@@ -11,8 +11,8 @@ use std::time::Duration;
 use lorius_gfx::Rect;
 use lorius_kit::{
     Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
-    divider, float, icons, list_row, load_fonts, menu, meter, radio_group, segmented, select,
-    slider, switch, tab, tabs, text_area, text_field,
+    divider, float, icons, list_row, load_fonts, menu, menu_bar, meter, radio_group, segmented,
+    select, slider, switch, tab, tabs, text_area, text_field,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -1028,6 +1028,83 @@ fn a_meter_that_does_not_know_goes_to_and_fro() {
     app.set_reduced_motion(true);
     app.advance(Duration::from_millis(550));
     assert_eq!(shot(&mut app, "reduced"), there, "it moves the same");
+}
+
+struct Barred(State<Theme>);
+
+impl Component for Barred {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let theme = cx.read(&self.0);
+        cx.provide(theme.clone());
+        let device = item("Device")
+            .access_key('v')
+            .submenu([item("Pair").shortcut("mod-shift-p")]);
+        let menus = standard_menus().with(Save).with(Settings).menu(device);
+        column([menu_bar(menus), text_field("words").label("field")])
+            .align(Align::Start)
+            .text_style(theme.text)
+            .background(theme.colors.surface)
+            .foreground(theme.colors.ink)
+            .on_action(|_: &Save, _| {})
+    }
+}
+
+fn show_barred() -> (TestApp, State<Theme>) {
+    let theme = state(Theme::dark());
+    let shown = theme.clone();
+    let app = TestApp::start(move |app| {
+        load_fonts(app).unwrap();
+        app.open(window("Test").size(420.0, 260.0), Barred(shown));
+    });
+    (app, theme)
+}
+
+#[test]
+fn a_menu_bar_is_in_the_window_only_where_the_system_has_no_place_for_it() {
+    let (mut app, theme) = show_barred();
+    app.set_menu_bar_outside(true);
+    assert_eq!(app.find("'field'").frame().y, 0.0);
+    app.set_menu_bar_outside(false);
+    assert_eq!(app.find("'field'").frame().y, 22.0);
+    theme.update(|theme| theme.menu_bar.item = style().height(30.0));
+    assert_eq!(app.find("menu-item 'File'").frame().height, 30.0);
+    assert_eq!(app.find("'field'").frame().y, 30.0);
+}
+
+#[test]
+fn menus_of_the_bar_show_keys() {
+    let (mut app, _) = show_barred();
+    app.set_menu_bar_outside(false);
+    app.find("menu-item 'File'").click();
+    let keys = if cfg!(target_os = "macos") {
+        "⌘S"
+    } else {
+        "Ctrl+S"
+    };
+    assert_eq!(app.count(&format!("text '{keys}'")), 1);
+    app.find("menu-item 'Device'").hover();
+    let given = if cfg!(target_os = "macos") {
+        "⇧⌘P"
+    } else {
+        "Ctrl+Shift+P"
+    };
+    assert_eq!(app.count(&format!("text '{given}'")), 1);
+}
+
+#[test]
+fn a_menu_of_a_field_shows_the_keys_there_are() {
+    let (mut app, _) = show_barred();
+    app.find("'field'").secondary_click();
+    let keys = if cfg!(target_os = "macos") {
+        "⌘C"
+    } else {
+        "Ctrl+C"
+    };
+    assert_eq!(app.count(&format!("text '{keys}'")), 1);
 }
 
 struct Plain;

@@ -14,7 +14,7 @@ use lorius_gfx::{Point, Rect};
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{Element, IntoElement, Widget};
 use crate::core::focus::Focusable;
-use crate::core::keymap::{Action, AnyAction, Copy, Cut, Paste, SelectAll};
+use crate::core::keymap::{Action, AnyAction, Copy, SelectAll};
 use crate::core::popover::{Anchor, Placement, Popover};
 use crate::core::style::Condition;
 use crate::core::tree::Tree;
@@ -76,6 +76,7 @@ pub(crate) fn make_element<E: IntoElement>(content: impl Fn(&mut ViewCx) -> E + 
 pub(crate) enum Opens {
     DropDown,
     Submenu,
+    BarMenu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,6 +84,7 @@ pub(crate) enum How {
     Menu(Point),
     DropDown,
     Submenu,
+    BarMenu,
     Hint,
 }
 
@@ -91,6 +93,7 @@ impl From<Opens> for How {
         match opens {
             Opens::DropDown => Self::DropDown,
             Opens::Submenu => Self::Submenu,
+            Opens::BarMenu => Self::BarMenu,
         }
     }
 }
@@ -141,7 +144,7 @@ impl Tree {
         let on = &node.on;
         let make = match how {
             How::Menu(_) => on.context_menu.clone(),
-            How::DropDown | How::Submenu => on
+            How::DropDown | How::Submenu | How::BarMenu => on
                 .opens
                 .as_ref()
                 .filter(|(opens, _)| How::from(*opens) == how)
@@ -167,14 +170,17 @@ impl Tree {
         let (style, owner) = (node.text_style, node.owner.expect("made by a component"));
         let (anchor, placement) = match how {
             How::Menu(at) => (Anchor::Point(at), Placement::Below),
-            How::DropDown | How::Hint => (Anchor::Holder, Placement::Below),
+            How::DropDown | How::BarMenu | How::Hint => (Anchor::Holder, Placement::Below),
             How::Submenu => (Anchor::Holder, Placement::Right),
         };
         let mut popover = Popover::new(anchor, placement, content);
         if how == How::DropDown {
             popover = popover.fit_width();
         }
+        // Its widgets ask what they are made for as well.
+        let outer = self.opening.replace(index);
         let popover = self.reconcile(popover, old, style, owner);
+        self.opening = outer;
         let node = self.node_mut(popover);
         node.parent = Some(index);
         node.opened_by = Some(index);
@@ -264,8 +270,12 @@ impl Tree {
     pub(crate) fn dismiss_menus(&mut self) -> bool {
         match self.takers().last() {
             Some(&top) if !self.is_dialog(top) => {
-                let outermost = self.menus_from(top).pop();
-                self.dismiss(outermost.unwrap_or(top))
+                let outermost = self.menus_from(top).pop().unwrap_or(top);
+                if self.how(outermost) == Some(How::BarMenu) {
+                    self.leave_bar();
+                    return true;
+                }
+                self.dismiss(outermost)
             }
             _ => true,
         }
@@ -359,20 +369,14 @@ impl Tree {
             return false;
         };
         let action = action.as_any();
-        let Some(field) = self.field(opener) else {
-            let selection = self.text_selection.as_ref();
-            return if action.is::<Copy>() {
-                selection.is_some_and(|selection| !selection.is_empty())
-            } else {
-                action.is::<SelectAll>() && self.can_select_text(&self.path_to(opener))
-            };
-        };
-        if action.is::<Copy>() || action.is::<Cut>() {
-            !field.edit.selection().is_empty()
-        } else if action.is::<SelectAll>() {
-            !field.edit.shown().is_empty()
+        if self.is_field(opener) {
+            return self.field_can(opener, action).unwrap_or(false);
+        }
+        let selection = self.text_selection.as_ref();
+        if action.is::<Copy>() {
+            selection.is_some_and(|selection| !selection.is_empty())
         } else {
-            action.is::<Paste>()
+            action.is::<SelectAll>() && self.can_select_text(&self.path_to(opener))
         }
     }
 

@@ -101,6 +101,15 @@ pub(super) struct OpenWindow {
     unscaled: Option<(u32, u32)>,
     /// The shape of the pointer over the content.
     pub(super) cursor: Cursor,
+    /// Set while it fills the screen.
+    before_full_screen: Option<BeforeFullScreen>,
+}
+
+#[derive(Clone, Copy)]
+struct BeforeFullScreen {
+    placement: WINDOWPLACEMENT,
+    /// The styles that make its frame.
+    style: isize,
 }
 
 impl OpenWindow {
@@ -174,6 +183,7 @@ fn create(
             active: false,
             unscaled: None,
             cursor: Cursor::Arrow,
+            before_full_screen: None,
         })
     }
 }
@@ -396,6 +406,10 @@ pub(super) fn panel_frame(parent: WindowId, panel: WindowId) -> Option<Rect> {
 }
 
 fn work_area(hwnd: HWND) -> Option<RECT> {
+    monitor_of(hwnd).map(|info| info.rcWork)
+}
+
+fn monitor_of(hwnd: HWND) -> Option<MONITORINFO> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..MONITORINFO::default()
@@ -404,7 +418,7 @@ fn work_area(hwnd: HWND) -> Option<RECT> {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(monitor, &mut info)
     };
-    found.as_bool().then_some(info.rcWork)
+    found.as_bool().then_some(info)
 }
 
 pub(super) fn screen_area(id: WindowId) -> Option<Rect> {
@@ -499,7 +513,7 @@ pub(super) fn window_changed(id: WindowId) {
     }
     let (width, height) = pixels(hwnd);
     let scale = scale_of(id);
-    let (buttons, title_bar) = kind.buttons();
+    let (buttons, title_bar) = buttons_on(id, kind);
     let corner = to_screen(id, Rect::default());
     let on_screen = RECT {
         right: corner.left + width as i32,
@@ -531,15 +545,85 @@ pub(super) fn window_changed(id: WindowId) {
         scroll_buttons: Some(scrollbars::buttons(proc::wheel_notch(id, hwnd, false))),
         // Bars keep far enough from the ends for the corners there are.
         corners: Corners::SQUARE,
+        menu_bar_outside: false,
     };
     let event = WindowEvent::Changed(metrics);
     dispatch(Event::Window { window: id, event });
 }
 
+/// The buttons over the content of `id`, and how high the bar they are in is.
+fn buttons_on(id: WindowId, kind: Kind) -> (&'static [Button], f32) {
+    let (buttons, height) = kind.buttons();
+    (if fills_screen(id) { &[] } else { buttons }, height)
+}
+
+pub(super) fn fills_screen(id: WindowId) -> bool {
+    update(id, |open| open.before_full_screen.is_some()).unwrap_or(false)
+}
+
+/// Has window `id` cover its whole screen without a frame, or be as it was before.
+pub(super) fn toggle_full_screen(id: WindowId) {
+    let Some(hwnd) = native(id) else {
+        return;
+    };
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let framed = (WS_OVERLAPPEDWINDOW | WS_MAXIMIZE).0 as isize;
+    if let Some(before) = update(id, |open| open.before_full_screen.take()).flatten() {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style | before.style);
+            if let Err(e) = SetWindowPlacement(hwnd, &before.placement) {
+                eprintln!("[lorius] SetWindowPlacement: {e}");
+            }
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+        }
+    } else {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..WINDOWPLACEMENT::default()
+        };
+        if let Err(e) = unsafe { GetWindowPlacement(hwnd, &mut placement) } {
+            eprintln!("[lorius] GetWindowPlacement: {e}");
+            return;
+        }
+        let before = BeforeFullScreen {
+            placement,
+            // The placement has it maximized again.
+            style: style & framed & !(WS_MAXIMIZE.0 as isize),
+        };
+        update(id, |open| open.before_full_screen = Some(before));
+        unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, style & !framed) };
+        cover_screen(id);
+    }
+    window_changed(id);
+}
+
+/// Has window `id` cover the screen it is on, if it is to fill one.
+pub(super) fn cover_screen(id: WindowId) {
+    let Some(hwnd) = native(id).filter(|_| fills_screen(id)) else {
+        return;
+    };
+    let Some(info) = monitor_of(hwnd) else {
+        return;
+    };
+    let RECT {
+        left,
+        top,
+        right,
+        bottom,
+    } = info.rcMonitor;
+    let flags = SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
+    let (width, height) = (right - left, bottom - top);
+    let placed = unsafe { SetWindowPos(hwnd, Some(HWND_TOP), left, top, width, height, flags) };
+    if let Err(e) = placed {
+        eprintln!("[lorius] filling the screen: {e}");
+    }
+}
+
 /// How the buttons over the content of `id` look, and where they are.
 pub(super) fn buttons_of(id: WindowId) -> Option<(Vec<(Button, Rect)>, Look)> {
     let open = WINDOWS.with_borrow(|windows| windows.get(&id).cloned())?;
-    let (buttons, height) = open.kind.buttons();
+    let (buttons, height) = buttons_on(id, open.kind);
     let width = open.pixels().0 as f32 / scale_of(id);
     let look = Look {
         active: open.active,
@@ -558,12 +642,18 @@ pub(super) fn buttons_of(id: WindowId) -> Option<(Vec<(Button, Rect)>, Look)> {
 }
 
 /// `WM_NCCALCSIZE`: gives the content the title bar, or all of the window.
-pub(super) fn content_of_frame(hwnd: HWND, kind: Kind, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+pub(super) fn content_of_frame(
+    id: WindowId,
+    hwnd: HWND,
+    kind: Kind,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     let default = || unsafe { DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam) };
     if wparam.0 == 0 || !kind.fills_frame() {
         return default();
     }
-    if kind.parent().is_some() {
+    if kind.parent().is_some() || fills_screen(id) {
         return LRESULT(0);
     }
     // The first rectangle goes in as the window and comes out as the content.
@@ -584,6 +674,9 @@ pub(super) fn content_of_frame(hwnd: HWND, kind: Kind, wparam: WPARAM, lparam: L
 
 /// `WM_NCHITTEST`.
 pub(super) fn part_at(id: WindowId, hwnd: HWND, kind: Kind, lparam: LPARAM) -> u32 {
+    if fills_screen(id) {
+        return HTCLIENT;
+    }
     if !kind.fills_frame() {
         return unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, WPARAM(0), lparam) }.0 as u32;
     }

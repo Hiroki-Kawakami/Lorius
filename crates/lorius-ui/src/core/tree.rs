@@ -8,6 +8,7 @@
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -28,14 +29,16 @@ use crate::core::events::CloseRequest;
 use crate::core::flyout::Shown;
 use crate::core::focus::{Focusable, NodeHandle, Requests, detach};
 use crate::core::geometry::{Insets, RectExt};
+use crate::core::keymap::Keymap;
 use crate::core::layout::Measured;
+use crate::core::menus::BarUse;
 use crate::core::moving::Leaving;
 use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
 use crate::core::state::{ComponentId, Dirty, Subscriber, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
-use crate::platform::{Controls, Metrics};
+use crate::platform::{Controls, Metrics, SystemAction};
 use crate::text::lines::Lines;
 
 pub(crate) enum NodeKind {
@@ -61,6 +64,8 @@ pub(crate) struct TextNode {
     pub(crate) text: String,
     pub(crate) max_lines: Option<usize>,
     pub(crate) trim: bool,
+    /// Has a line under it while access keys show.
+    pub(crate) access_key: Option<Range<usize>>,
     /// Laid out in lines for the widths asked for since the text last changed.
     pub(crate) laid: Vec<(Option<f32>, Rc<Lines>)>,
     /// For the width it is placed in.
@@ -416,6 +421,17 @@ pub(crate) struct Tree {
     pub(crate) settling: bool,
     /// Nothing was animated yet.
     pub(crate) unshown: bool,
+    pub(crate) keymap: Rc<Keymap>,
+    pub(crate) app_name: Rc<str>,
+    /// What the system does when asked.
+    pub(crate) performs: Vec<SystemAction>,
+    /// The menu bar in the window, and what holds the menus of the one outside.
+    pub(crate) strip: Option<usize>,
+    pub(crate) outside_bar: Option<usize>,
+    /// The menus outside the window may say something else.
+    pub(crate) menus_dirty: bool,
+    pub(crate) bar: Option<BarUse>,
+    pub(crate) alt_held: bool,
 }
 
 impl Tree {
@@ -435,6 +451,7 @@ impl Tree {
                 appearance: state(Default::default()),
                 reduced_motion: state(false),
                 safe_area: state(Default::default()),
+                menu_bar_outside: state(false),
             },
             metrics: Metrics::default(),
             dialog_title_bar: Default::default(),
@@ -466,6 +483,14 @@ impl Tree {
             leaving: Vec::new(),
             settling: false,
             unshown: true,
+            keymap: Rc::default(),
+            app_name: "".into(),
+            performs: Vec::new(),
+            strip: None,
+            outside_bar: None,
+            menus_dirty: true,
+            bar: None,
+            alt_held: false,
         }
     }
 
@@ -656,6 +681,11 @@ impl Tree {
         self.newly_selected.retain(|&selected| selected != index);
         self.carried.take_if(|carried| carried.source == index);
         self.menu_return.take_if(|back| *back == index);
+        self.strip.take_if(|strip| *strip == index);
+        self.menus_dirty |= self.outside_bar.take_if(|bar| *bar == index).is_some();
+        if let Some(bar) = &mut self.bar {
+            bar.back.take_if(|back| *back == index);
+        }
         self.dialog_returns
             .retain(|&dialog, back| dialog != index && *back != index);
         for handle in &tracked {
@@ -755,11 +785,13 @@ impl Tree {
                 text,
                 max_lines,
                 trim,
+                access_key,
             } => {
                 let node = TextNode {
                     text,
                     max_lines,
                     trim,
+                    access_key,
                     laid: Vec::new(),
                     lines: None,
                 };
@@ -859,6 +891,12 @@ impl Tree {
         look: Look,
         mut on: Interaction,
     ) -> Vec<Element> {
+        if on.menu_strip {
+            self.strip = Some(index);
+        } else if on.menus.is_some() && matches!(self.node(index).kind, NodeKind::Empty) {
+            self.outside_bar = Some(index);
+            self.menus_dirty = true;
+        }
         let node = self.node_mut(index);
         let context = match &node.kind {
             NodeKind::Popover(PopoverNode {
@@ -1350,6 +1388,7 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             let same = old.text == new.text
                 && old.max_lines == new.max_lines
                 && old.trim == new.trim
+                && old.access_key == new.access_key
                 && !restyled;
             if !same {
                 *old = new;

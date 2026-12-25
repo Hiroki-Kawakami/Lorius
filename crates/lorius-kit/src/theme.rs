@@ -77,6 +77,7 @@ pub struct Theme {
     pub float: Style,
     /// Also of what a `select` opens.
     pub menu: MenuStyles,
+    pub menu_bar: MenuBarStyles,
     pub tooltip: Style,
     /// What shows the menus that parts have by themselves, such as that of a text field.
     pub menus: Menus,
@@ -287,6 +288,14 @@ pub struct MenuStyles {
     pub separator: Style,
 }
 
+/// Of what a menu bar in the window is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MenuBarStyles {
+    pub whole: Style,
+    /// The title of each menu.
+    pub item: Style,
+}
+
 /// Of what a dialog is made of.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DialogStyles {
@@ -438,6 +447,7 @@ impl Theme {
             select: Style::default(),
             float: Style::default(),
             menu: MenuStyles::default(),
+            menu_bar: MenuBarStyles::default(),
             tooltip: Style::default(),
             menus: Menus::default(),
         };

@@ -358,6 +358,14 @@ impl TextEdit {
         self.pick(paragraph.start..end.unwrap_or(paragraph.end));
     }
 
+    pub(crate) fn can_undo(&self) -> bool {
+        self.composition.is_some() || !self.undo.is_empty()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub(crate) fn undo(&mut self) {
         // Composing is what was done last.
         if self.composition.take().is_none()

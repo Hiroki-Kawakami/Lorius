@@ -66,6 +66,8 @@ Each line is an element: its role, its name, its value after `=`, and which of `
 - The name is what `label` sets, else the text in it. A text field is named after its placeholder.
 - The value is what `value` sets, or the text of a field.
 
+A [menu bar](ui.md#menu-bars) is a `menu-bar` with a `menu-item` for each menu, wherever it shows. The items of its menus are listed while those are closed too. A click on one of these chooses it; nothing else can be done with it. `set_menu_bar_outside` tries in a test what is different on the other system.
+
 A collection lists only the items it has built, those near what shows. Scroll to reach others.
 
 ## Targets
@@ -78,6 +80,8 @@ dialog 'Rename' > text-input focused
 ```
 
 It must mean exactly one element; otherwise the operation fails and lists what there is. Names must match as a whole.
+
+`key` takes keys as a [keymap](ui.md#keys) does, and `alt` for Alt pressed alone.
 
 A click can be made with keys held down: `click_holding("shift")` in a test, `lorius click "list-item 'B'" mod-shift` from outside.
 

@@ -20,7 +20,9 @@ use crate::platform::Key;
 pub struct MenuItem {
     pub text: String,
     pub icon: Option<Icon>,
+    /// The one given. [`ViewCx::shortcut`](crate::ViewCx::shortcut) finds what to show.
     pub shortcut: Option<Shortcut>,
+    pub access_key: Option<char>,
     /// `None` for what is never checked.
     pub checked: Option<bool>,
     pub danger: bool,
@@ -29,8 +31,18 @@ pub struct MenuItem {
     pub separator: bool,
     /// Opens beside the item, which then does nothing else.
     pub submenu: Vec<MenuItem>,
-    on_choose: Option<EventHandler>,
-    action: Option<Rc<dyn AnyAction>>,
+    pub(crate) on_choose: Option<EventHandler>,
+    pub(crate) action: Option<Rc<dyn AnyAction>>,
+    pub(crate) filled: Option<FilledMenu>,
+}
+
+/// A menu that the system fills by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilledMenu {
+    /// What other apps do with what is selected.
+    Services,
+    /// The windows of the app, after the items there are.
+    Windows,
 }
 
 /// Something to choose in a menu, saying `text`.
@@ -56,7 +68,8 @@ impl MenuItem {
     }
 
     /// Sends `action` when the item is chosen, as a key bound to it would: to what a context
-    /// menu was opened on, or else to what has the focus once the menu is gone.
+    /// menu was opened on, or else to what has the focus once the menu is gone. The item shows
+    /// such a key, and in a menu bar it is disabled while nothing handles the action.
     pub fn sends(mut self, action: impl Action) -> Self {
         self.action = Some(Rc::new(action));
         self
@@ -67,10 +80,18 @@ impl MenuItem {
         self
     }
 
-    /// Shows `keystroke`, written as for [`Keymap::bind`](crate::Keymap::bind), which is what
-    /// makes it do something. Panics when it does not parse.
+    /// Shows `keystroke` in place of what is bound to the action the item
+    /// [`sends`](Self::sends). It is written as for [`Keymap::bind`](crate::Keymap::bind), which
+    /// is what makes it do something. Panics when it does not parse.
     pub fn shortcut(mut self, keystroke: &str) -> Self {
         self.shortcut = Some(Shortcut::parse(keystroke));
+        self
+    }
+
+    /// Has `key` choose the item while its menu is open, and with Alt open it from a menu bar in
+    /// the window. Where the system shows the menu bar outside the window, it does nothing.
+    pub fn access_key(mut self, key: char) -> Self {
+        self.access_key = Some(key);
         self
     }
 
@@ -109,7 +130,7 @@ impl MenuItem {
 
 /// A keystroke to show, as the system writes it: `⇧⌘E` or `Ctrl+Shift+E`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Shortcut(Keystroke);
+pub struct Shortcut(pub(crate) Keystroke);
 
 impl Shortcut {
     fn parse(keystroke: &str) -> Self {

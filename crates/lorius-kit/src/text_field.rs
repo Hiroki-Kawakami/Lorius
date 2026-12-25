@@ -124,15 +124,9 @@ impl Widget for TextField {
 
 pub(crate) fn edit_menu(cx: &mut ViewCx) -> Flyout {
     let items = vec![
-        item("Cut")
-            .shortcut("mod-x")
-            .disabled(!cx.can(Cut))
-            .sends(Cut),
+        item("Cut").disabled(!cx.can(Cut)).sends(Cut),
         copy(cx),
-        item("Paste")
-            .shortcut("mod-v")
-            .disabled(!cx.can(Paste))
-            .sends(Paste),
+        item("Paste").disabled(!cx.can(Paste)).sends(Paste),
         separator(),
         select_all(cx),
     ];
@@ -147,15 +141,11 @@ pub fn copy_menu(cx: &mut ViewCx) -> Flyout {
 }
 
 fn copy(cx: &ViewCx) -> MenuItem {
-    item("Copy")
-        .shortcut("mod-c")
-        .disabled(!cx.can(Copy))
-        .sends(Copy)
+    item("Copy").disabled(!cx.can(Copy)).sends(Copy)
 }
 
 fn select_all(cx: &ViewCx) -> MenuItem {
     item("Select All")
-        .shortcut("mod-a")
         .disabled(!cx.can(SelectAll))
         .sends(SelectAll)
 }

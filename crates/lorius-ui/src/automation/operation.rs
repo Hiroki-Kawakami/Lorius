@@ -90,7 +90,7 @@ pub enum Operation {
     /// Turns the wheel over the element, to show what is `x` further right and `y` further
     /// down.
     Scroll { target: String, x: f32, y: f32 },
-    /// Presses a key, such as `mod-shift-s` or `enter`.
+    /// Presses a key, such as `mod-shift-s` or `enter`, or `alt` alone.
     Key { key: String },
     /// Types into the field with the focus, in place of what is composed there.
     Type { text: String },
@@ -210,6 +210,9 @@ impl Operator<'_> {
                     .map_err(|e| format!("held keys {e}"))?
                     .0
                     .modifiers;
+                if self.choose_in_menu_bar(target)? {
+                    return Ok(Reply::Done);
+                }
                 let (window, at) = self.point_at(target, true)?;
                 let button = if *secondary {
                     Button::Secondary
@@ -300,8 +303,14 @@ impl Operator<'_> {
                 });
             }
             Operation::Key { key } => {
-                let key = Keystroke::parse(key).map_err(|e| format!("key {e}"))?.0;
-                self.type_event(WindowEvent::KeyDown(key))?;
+                if key == "alt" {
+                    self.type_event(WindowEvent::AltHeld(true))?;
+                    self.type_event(WindowEvent::AltHeld(false))?;
+                    self.type_event(WindowEvent::AltTapped)?;
+                } else {
+                    let key = Keystroke::parse(key).map_err(|e| format!("key {e}"))?.0;
+                    self.type_event(WindowEvent::KeyDown(key))?;
+                }
             }
             Operation::Type { text } => {
                 self.check_field()?;
@@ -381,12 +390,34 @@ impl Operator<'_> {
         }
     }
 
+    /// Chooses `target` if it is an item of a menu bar that no element shows. Returns whether it
+    /// is.
+    fn choose_in_menu_bar(&mut self, target: &str) -> Result<bool, String> {
+        let (id, item) = self.find(target)?;
+        let (false, Some(node)) = (item.in_menus.is_empty(), item.node) else {
+            return Ok(false);
+        };
+        if item.states.contains(&"disabled") {
+            return Err(format!("{} is disabled", item.line()));
+        }
+        self.runtime.front = Some(id);
+        let at = item.in_menus;
+        self.send(id, WindowEvent::MenuPicked { bar: node, at });
+        Ok(true)
+    }
+
     /// The middle of the part of `target` that shows, scrolled into view, where the pointer
     /// reaches it.
     fn point_at(&mut self, target: &str, enabled: bool) -> Result<(WindowId, Point), String> {
         let (id, item) = self.find(target)?;
         if enabled && item.states.contains(&"disabled") {
             return Err(format!("{} is disabled", item.line()));
+        }
+        if !item.in_menus.is_empty() {
+            return Err(format!(
+                "{} can only be clicked, in a closed menu",
+                item.line()
+            ));
         }
         let window = self.window(id)?;
         let Some(node) = item.node else {

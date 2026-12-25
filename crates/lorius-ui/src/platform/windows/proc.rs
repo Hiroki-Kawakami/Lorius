@@ -13,7 +13,7 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetKeyState, ReleaseCapture, SetActiveWindow, SetCapture, TME_LEAVE,
     TME_NONCLIENT, TRACKMOUSEEVENT, TRACKMOUSEEVENT_FLAGS, TrackMouseEvent, VK_F4, VK_LBUTTON,
-    VK_SHIFT, VK_SPACE,
+    VK_MENU, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Input::Pointer::{
     GetPointerInfo, POINTER_FLAG_CANCELED, POINTER_FLAG_SECONDBUTTON, POINTER_INFO,
@@ -23,8 +23,9 @@ use windows::core::PCWSTR;
 
 use super::buttons::Button as WindowButton;
 use super::window::{
-    Kind, appearance, content_of_frame, from_screen, key_panel_over, kind_of, limit_size, native,
-    part_at, pixels, scale_of, set_dark, take_panels_along, update, window_changed,
+    Kind, appearance, content_of_frame, cover_screen, from_screen, key_panel_over, kind_of,
+    limit_size, native, part_at, pixels, scale_of, set_dark, take_panels_along, update,
+    window_changed,
 };
 use super::{KEY_DOWN, WINDOWS, cursor, dispatch, gesture, keys, on_main, text_store};
 use crate::platform::{
@@ -61,6 +62,8 @@ thread_local! {
     static FINGER_DRAG: RefCell<Option<FingerDrag>> = const { RefCell::new(None) };
     /// The first half of a character that comes in two messages.
     static HIGH_SURROGATE: Cell<Option<u16>> = const { Cell::new(None) };
+    /// While Alt is down, whether nothing else was used since.
+    static ALT_ALONE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 pub(super) fn pointer_down() -> Option<POINTER_INFO> {
@@ -82,14 +85,56 @@ fn send(window: WindowId, event: WindowEvent) {
     dispatch(Event::Window { window, event });
 }
 
+/// Of no window for one that is not of the app.
+fn id_of(hwnd: HWND) -> WindowId {
+    let id = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    WindowId(id.wrapping_sub(1) as u64)
+}
+
+/// Tells when Alt is pressed on its own. It looks at messages before input methods do, which
+/// take keys that go with Alt too.
+pub(super) fn watch_alt(message: &MSG) {
+    let id = id_of(message.hwnd);
+    if kind_of(id).is_none() {
+        return;
+    }
+    let is_alt = message.wParam.0 as u16 == VK_MENU.0;
+    match message.message {
+        WM_KEYDOWN | WM_SYSKEYDOWN if is_alt => {
+            // Held down, it repeats.
+            if ALT_ALONE.get().is_some() {
+                return;
+            }
+            // AltGr is Control and Alt.
+            let held = keys::modifiers();
+            ALT_ALONE.set(Some(!held.control && !held.shift && !held.meta));
+            if !held.control {
+                send(id, WindowEvent::AltHeld(true));
+            }
+        }
+        WM_KEYUP | WM_SYSKEYUP if is_alt => {
+            let alone = ALT_ALONE.take();
+            send(id, WindowEvent::AltHeld(false));
+            if alone == Some(true) {
+                send(id, WindowEvent::AltTapped);
+            }
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
+        | WM_XBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_NCMBUTTONDOWN
+        | WM_NCXBUTTONDOWN | WM_POINTERDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            ALT_ALONE.set(ALT_ALONE.get().map(|_| false));
+        }
+        _ => {}
+    }
+}
+
 pub(super) unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let id = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-    let id = WindowId(id.wrapping_sub(1) as u64);
+    let id = id_of(hwnd);
     let handled = kind_of(id).and_then(|kind| handle(id, hwnd, kind, message, wparam, lparam));
     handled.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) })
 }
@@ -104,7 +149,7 @@ fn handle(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match message {
-        WM_NCCALCSIZE => return Some(content_of_frame(hwnd, kind, wparam, lparam)),
+        WM_NCCALCSIZE => return Some(content_of_frame(id, hwnd, kind, wparam, lparam)),
         WM_NCHITTEST => return Some(LRESULT(part_at(id, hwnd, kind, lparam) as isize)),
         WM_GETMINMAXINFO => {
             limit_size(hwnd, kind, unsafe { &mut *(lparam.0 as *mut MINMAXINFO) });
@@ -132,6 +177,7 @@ fn handle(
                 unsafe {
                     let _ = SetWindowPos(hwnd, None, rect.left, rect.top, width, height, flags);
                 }
+                cover_screen(id);
                 window_changed(id);
             }
         }
@@ -155,6 +201,9 @@ fn handle(
             let active = wparam.0 as u16 != WA_INACTIVE as u16;
             update(id, |open| open.active = active);
             send(id, WindowEvent::Redraw);
+            if !active && ALT_ALONE.take().is_some() {
+                send(id, WindowEvent::AltHeld(false));
+            }
             if active && key_panel_over(id).is_some() {
                 on_main(move || {
                     // Only while the app still has the keyboard.
@@ -177,7 +226,7 @@ fn handle(
             let agreed = WINDOWS.with_borrow(|windows| windows.is_empty());
             return Some(LRESULT(agreed as isize));
         }
-        // Alt on its own would move the keyboard to a menu that is not there.
+        // Alt on its own would move the keyboard to a menu of the system's that is not there.
         WM_SYSCOMMAND if wparam.0 as u32 & 0xfff0 == SC_KEYMENU && lparam.0 == 0 => {}
         WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK | WM_NCMOUSELEAVE => {
             return outside_content(id, hwnd, message, wparam);

@@ -440,6 +440,32 @@ impl Tree {
         }
     }
 
+    /// Whether [`field_action`](Self::field_action) would change or tell anything, or `None`
+    /// where node `index` is no field or `action` means nothing for it.
+    pub(crate) fn field_can(&self, index: usize, action: &dyn Any) -> Option<bool> {
+        let field = self.field(index)?;
+        let edit = &field.edit;
+        if action.is::<Copy>() || action.is::<Cut>() {
+            Some(!edit.selection().is_empty())
+        } else if action.is::<Paste>() {
+            Some(true)
+        } else if action.is::<SelectAll>() {
+            Some(!edit.shown().is_empty())
+        } else if action.is::<Undo>() {
+            Some(edit.can_undo())
+        } else if action.is::<Redo>() {
+            Some(edit.can_redo())
+        } else if action.is::<NewLine>() {
+            field.is_area().then_some(true)
+        } else if action.is::<Confirm>() {
+            field.on_submit.as_ref().map(|_| true)
+        } else if action.is::<Cancel>() {
+            field.on_cancel.as_ref().map(|_| true)
+        } else {
+            None
+        }
+    }
+
     /// Does what `action` means for a field. Returns whether it means anything.
     pub(crate) fn field_action(
         &mut self,

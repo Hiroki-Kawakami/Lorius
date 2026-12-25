@@ -1,0 +1,79 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use lorius_gfx::Color;
+use lorius_ui::{
+    Align, BarMenus, Built, Common, Condition, ElementExt, Flex, Look, MenuItem, Paint, PaintExt,
+    ViewCx, Widget, menu_strip, outside_menu_bar, row, text,
+};
+
+use crate::menu::menu;
+use crate::theme::{Theme, face, soft, theme};
+
+pub struct MenuBar {
+    common: Common,
+    look: Look,
+    menus: BarMenus,
+}
+
+/// The menu bar of the window: [`standard_menus`](lorius_ui::standard_menus), or an array of
+/// [`item`](lorius_ui::item())s with a submenu each.
+///
+/// Where the system has a place outside of windows for menu bars, it shows the menus there, and
+/// the element takes no room.
+pub fn menu_bar(menus: impl Into<BarMenus>) -> Box<MenuBar> {
+    Box::new(MenuBar {
+        common: Common::default(),
+        look: Look::default(),
+        menus: menus.into(),
+    })
+}
+
+impl Paint for MenuBar {
+    fn look_mut(&mut self) -> &mut Look {
+        &mut self.look
+    }
+}
+
+impl Widget for MenuBar {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let outside = cx.window().menu_bar_outside;
+        if cx.read(&outside) {
+            return outside_menu_bar(self.menus).into();
+        }
+        let theme = theme(cx);
+        let whole = theme.menu_bar.whole.clone();
+        menu_strip(self.menus, move |item| title(item, &theme), menu)
+            .align(Align::Center)
+            .style(whole)
+            .look(self.look)
+            .into()
+    }
+}
+
+fn title(item: &MenuItem, theme: &Theme) -> Box<Flex> {
+    let highlight = face(theme.gloss.highlight, [0.0; 3]);
+    let look = soft(theme)
+        .height(22.0)
+        .padding_xy(8.0, 0.0)
+        .align(Align::Center)
+        .radius(4.0)
+        .background(face(Color::TRANSPARENT, [0.0; 3]))
+        .when(Condition::HOVERED, |v| v.background(highlight))
+        .when(Condition::OPEN, |v| v.background(highlight))
+        .when(Condition::FOCUSED, |v| v.background(highlight))
+        .when(Condition::DISABLED, |v| {
+            v.foreground(theme.colors.ink_faint)
+        });
+    row([text(item.text.clone())
+        .max_lines(1)
+        .access_key(item.access_key)])
+    .style(look)
+    .style(theme.menu_bar.item.clone())
+}

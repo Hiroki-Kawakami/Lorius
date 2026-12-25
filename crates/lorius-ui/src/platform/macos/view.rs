@@ -6,7 +6,9 @@
 //! The view that fills a window: takes the pointer and the keyboard, and is what input methods
 //! talk to.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
@@ -24,8 +26,10 @@ use super::keys::{edit_command, key_of, modifiers_of};
 use super::{
     KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, cursor, dispatch, window_changed,
 };
+use crate::platform::queue::is_busy;
 use crate::platform::{
-    Button, Event, KeyEvent, Pointer, PointerButton, TextEvent, TextState, WindowEvent, WindowId,
+    Button, Event, Key, KeyEvent, Pointer, PointerButton, TextEvent, TextState, WindowEvent,
+    WindowId,
 };
 use lorius_gfx::Point;
 
@@ -70,6 +74,13 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             true
+        }
+
+        // Comes before the menu bar looks for the key.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            self.takes_shortcut(event)
+                || unsafe { msg_send![super(self), performKeyEquivalent: event] }
         }
 
         #[unsafe(method(keyDown:))]
@@ -375,6 +386,26 @@ impl View {
     fn send(&self, event: WindowEvent) {
         let window = *self.ivars();
         dispatch(self.mtm(), Event::Window { window, event });
+    }
+
+    /// Handles a key that a menu could have, if the app or an input method has a use for it.
+    fn takes_shortcut(&self, event: &NSEvent) -> bool {
+        let modifiers = modifiers_of(event.modifierFlags());
+        let Some(key) = key_of(event) else {
+            return false;
+        };
+        if !(modifiers.meta || modifiers.control || matches!(key, Key::F(_))) {
+            return false;
+        }
+        if self.text_state(|s| s.marked.is_some()).unwrap_or(false) {
+            self.interpret(event);
+            return true;
+        }
+        // What waits for the handler to return cannot tell in time.
+        let taken = Rc::new(Cell::new(is_busy()));
+        let key = KeyEvent { key, modifiers };
+        self.send(WindowEvent::KeyOffered(key, Rc::clone(&taken)));
+        taken.get()
     }
 
     /// Has the system's text input, and through it input methods, take the key.

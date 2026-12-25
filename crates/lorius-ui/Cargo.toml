@@ -84,6 +84,10 @@ name = "flyouts"
 required-features = ["automation"]
 
 [[test]]
+name = "menus"
+required-features = ["automation"]
+
+[[test]]
 name = "selection"
 required-features = ["automation"]
 

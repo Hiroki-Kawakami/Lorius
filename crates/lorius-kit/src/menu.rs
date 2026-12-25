@@ -57,8 +57,9 @@ impl Widget for Menu {
                     .style(theme.menu.separator.clone());
             }
             shown.extend(item.icon.map(|shown| -> Element { icon(shown) }));
-            shown.push(text(item.text.clone()).max_lines(1).grow(1.0));
-            if let Some(shortcut) = &item.shortcut {
+            let name = text(item.text.clone()).access_key(item.access_key);
+            shown.push(name.max_lines(1).grow(1.0));
+            if let Some(shortcut) = cx.shortcut(&item) {
                 let room = Insets {
                     left: 16.0,
                     ..Insets::ZERO
@@ -71,6 +72,7 @@ impl Widget for Menu {
             let mut line = line(shown, &theme)
                 .role("menu-item")
                 .label(&item.text)
+                .access_key(item.access_key)
                 .disabled(item.disabled);
             if item.danger {
                 line = line.foreground(theme.colors.danger);

@@ -12,7 +12,7 @@ use crate::platform::{Key, KeyEvent, Modifiers};
 
 /// Something the user can ask for with a key. Elements handle it with
 /// [`on_action`](crate::InteractExt::on_action).
-pub trait Action: Clone + 'static {}
+pub trait Action: Clone + PartialEq + 'static {}
 
 /// Declares actions without arguments: `actions![Save, Open];`.
 #[macro_export]
@@ -99,11 +99,49 @@ actions![
     Undo,
     Redo,
     Quit,
+    /// Moves the keyboard to the menu bar in the window, or back from there.
+    FocusMenuBar,
+    /// Goes to the menu after the one of a menu bar that is open or has the focus.
+    NextMenu,
+    /// Goes to the menu before the one of a menu bar that is open or has the focus.
+    PreviousMenu,
+    /// Asks for the app's settings. The app handles it.
+    Settings,
+    /// Asks for something new, such as a document. The app handles it.
+    New,
+    /// Asks to open something. The app handles it.
+    Open,
+    /// The app handles it.
+    Save,
+    /// Asks to save under another name. The app handles it.
+    SaveAs,
+    /// The app handles it.
+    Print,
+    /// Asks for what searches. The app handles it.
+    Find,
+    /// Closes the window, which may refuse as when the user closes it.
+    CloseWindow,
+    Minimize,
+    /// Makes the window as large as is of use, or as it was before.
+    Zoom,
+    /// Has the window fill the screen, or be as it was before.
+    ToggleFullScreen,
+    /// Tells of the app. Where the system does not do that by itself, the app handles it.
+    About,
+    /// Hides the app, where the system can.
+    Hide,
+    /// Hides the other apps, where the system can.
+    HideOthers,
+    /// Shows all apps that are hidden, where the system can.
+    ShowAll,
+    /// Brings all windows of the app to the front, where the system can.
+    BringAllToFront,
 ];
 
 pub(crate) trait AnyAction {
     fn as_any(&self) -> &dyn Any;
     fn action_type(&self) -> TypeId;
+    fn is_same(&self, other: &dyn AnyAction) -> bool;
 }
 
 impl<A: Action> AnyAction for A {
@@ -113,6 +151,10 @@ impl<A: Action> AnyAction for A {
 
     fn action_type(&self) -> TypeId {
         TypeId::of::<A>()
+    }
+
+    fn is_same(&self, other: &dyn AnyAction) -> bool {
+        other.as_any().downcast_ref() == Some(self)
     }
 }
 
@@ -377,7 +419,30 @@ impl Keymap {
             menu.bind("ctrl-pagedown", NextTab, "")
                 .bind("ctrl-pageup", PreviousTab, "")
         };
-        tabs.bind("ctrl-tab", NextTab, "")
+        let window = if cfg!(target_os = "macos") {
+            tabs.bind("mod-w", CloseWindow, "")
+                .bind("mod-m", Minimize, "")
+                .bind("ctrl-mod-f", ToggleFullScreen, "")
+                .bind("mod-h", Hide, "")
+                .bind("alt-mod-h", HideOthers, "")
+        } else {
+            tabs.bind("alt-f4", CloseWindow, "")
+                .bind("f11", ToggleFullScreen, "")
+        };
+        window
+            .bind("mod-,", Settings, "")
+            .bind("mod-n", New, "")
+            .bind("mod-o", Open, "")
+            .bind("mod-s", Save, "")
+            .bind("mod-shift-s", SaveAs, "")
+            .bind("mod-p", Print, "")
+            .bind("mod-f", Find, "")
+            .bind("mod-x", Cut, "")
+            .bind("mod-v", Paste, "")
+            .bind("mod-z", Undo, "")
+            .bind(redo, Redo, "")
+            .bind("f10", FocusMenuBar, "")
+            .bind("ctrl-tab", NextTab, "")
             .bind("ctrl-shift-tab", PreviousTab, "")
             .bind("tab", FocusNext, "")
             .bind("shift-tab", FocusPrevious, "")
@@ -386,6 +451,15 @@ impl Keymap {
             .bind("mod-a", SelectAll, "")
             .bind("down", FocusNext, "Popover && !TextInput")
             .bind("up", FocusPrevious, "Popover && !TextInput")
+            .bind("right", NextMenu, "Popover && !TextInput")
+            .bind("left", PreviousMenu, "Popover && !TextInput")
+            .bind("right", NextMenu, "MenuBar")
+            .bind("left", PreviousMenu, "MenuBar")
+            .bind("down", Activate, "MenuBar")
+            .bind("up", Activate, "MenuBar")
+            .bind("space", Activate, "MenuBar")
+            .bind("enter", Activate, "MenuBar")
+            .bind("escape", Dismiss, "MenuBar")
             .bind("right", OpenSubmenu, "Popover && !TextInput")
             .bind("left", CloseSubmenu, "Popover && !TextInput")
             .bind("left", FocusLeft, "Collection && !TextInput")
@@ -454,12 +528,7 @@ impl Keymap {
         event: &KeyEvent,
         contexts: &[(usize, Rc<str>)],
     ) -> Vec<Rc<dyn AnyAction>> {
-        let depth_of = |name: &str| {
-            let named = contexts
-                .iter()
-                .rfind(|(_, context)| context.split(' ').any(|context| context == name));
-            named.map(|(depth, _)| *depth)
-        };
+        let depth_of = |name: &str| depth_in(contexts, name);
         let mut matched: Vec<_> = self
             .bindings
             .iter()
@@ -473,6 +542,43 @@ impl Keymap {
             .map(|(_, _, action)| Rc::clone(action))
             .collect()
     }
+
+    /// The keystroke that brings `action` about, those whose context holds first, but none that
+    /// does something else now. `acts` tells whether anything would handle an action.
+    pub(crate) fn keystroke_of(
+        &self,
+        action: &dyn AnyAction,
+        contexts: &[(usize, Rc<str>)],
+        acts: &dyn Fn(&dyn AnyAction) -> bool,
+    ) -> Option<Keystroke> {
+        let depth_of = |name: &str| depth_in(contexts, name);
+        let mut bound: Vec<_> = self
+            .bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.action.is_same(action))
+            .map(|(order, b)| {
+                let holds = b.context.holds(&depth_of);
+                let depth = b.context.depth(&depth_of).filter(|_| holds);
+                (holds, depth, order, &b.keystroke)
+            })
+            .collect();
+        bound.sort_by_key(|&(holds, depth, order, _)| std::cmp::Reverse((holds, depth, order)));
+        let own = bound.into_iter().map(|(.., keystroke)| keystroke);
+        let mut own = own.filter(|keystroke| {
+            let matching = self.matching(&keystroke.0, contexts);
+            let first = matching.into_iter().find(|bound| acts(&**bound));
+            first.is_none_or(|first| first.is_same(action))
+        });
+        own.next().cloned()
+    }
+}
+
+fn depth_in(contexts: &[(usize, Rc<str>)], name: &str) -> Option<usize> {
+    let named = contexts
+        .iter()
+        .rfind(|(_, context)| context.split(' ').any(|context| context == name));
+    named.map(|(depth, _)| *depth)
 }
 
 #[cfg(test)]
@@ -550,5 +656,30 @@ mod tests {
             ]
         );
         assert!(keymap.matching(&key("enter"), &contexts).is_empty());
+    }
+
+    #[test]
+    fn the_keystroke_of_an_action_is_one_that_does_it() {
+        #[derive(Clone, PartialEq)]
+        struct Level(u8);
+        impl Action for Level {}
+
+        let keymap = keymap()
+            .bind("ctrl-1", Level(1), "")
+            .bind("ctrl-2", Level(2), "")
+            .bind("ctrl-a", First, "")
+            .bind("ctrl-b", First, "List")
+            .bind("ctrl-c", Second, "")
+            .bind("ctrl-c", Third, "");
+        let shown = |action: &dyn AnyAction, contexts: &[(usize, Rc<str>)], third: bool| {
+            let acts = |action: &dyn AnyAction| third || !action.as_any().is::<Third>();
+            keymap.keystroke_of(action, contexts, &acts)
+        };
+        let is = |text: &str| Some(Keystroke(key(text)));
+        assert_eq!(shown(&Level(2), &[], true), is("ctrl-2"));
+        assert_eq!(shown(&First, &[], true), is("ctrl-a"));
+        assert_eq!(shown(&First, &[(1, "List".into())], true), is("ctrl-b"));
+        assert_eq!(shown(&Second, &[], true), None);
+        assert_eq!(shown(&Second, &[], false), is("ctrl-c"));
     }
 }

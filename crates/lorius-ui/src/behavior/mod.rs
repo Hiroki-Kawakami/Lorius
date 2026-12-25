@@ -9,6 +9,7 @@ pub(crate) mod choose;
 pub(crate) mod edit;
 pub(crate) mod field;
 pub(crate) mod menu;
+pub(crate) mod menu_bar;
 pub(crate) mod open;
 pub(crate) mod press;
 pub(crate) mod select;

@@ -182,7 +182,7 @@ impl TestApp {
         }
     }
 
-    /// Presses a key, such as `mod-shift-s` or `enter`.
+    /// Presses a key, such as `mod-shift-s` or `enter`, or `alt` alone.
     #[track_caller]
     pub fn key(&mut self, key: &str) {
         self.run(Operation::Key { key: key.into() });
@@ -226,6 +226,12 @@ impl TestApp {
     /// scrolls.
     pub fn set_scrollbars(&mut self, scrollbars: Scrollbars) {
         self.change(|metrics| metrics.scrollbars = scrollbars);
+    }
+
+    /// Whether the system has a place outside of windows for menu bars, to try both on any.
+    /// Without it, that is as on the system the test runs on.
+    pub fn set_menu_bar_outside(&mut self, outside: bool) {
+        self.change(|metrics| metrics.menu_bar_outside = outside);
     }
 
     /// Has the system lie over the edges of the window.

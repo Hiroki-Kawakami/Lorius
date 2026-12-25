@@ -17,6 +17,7 @@ mod float;
 pub mod icons;
 mod list_row;
 mod menu;
+mod menu_bar;
 mod meter;
 mod radio;
 mod segmented;
@@ -41,6 +42,7 @@ pub use divider::{Divider, divider};
 pub use float::{Float, float};
 pub use list_row::{ListRow, list_row};
 pub use menu::{Menu, menu};
+pub use menu_bar::{MenuBar, menu_bar};
 pub use meter::{Meter, meter};
 pub use radio::{RadioGroup, radio_group};
 pub use segmented::{Segmented, segmented};
@@ -51,9 +53,9 @@ pub use tabs::{Tab, Tabs, tab, tabs};
 pub use text_area::{TextArea, text_area};
 pub use text_field::{TextField, copy_menu, text_field};
 pub use theme::{
-    ButtonGroupStyles, CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuStyles, MeterStyles,
-    Motions, RadioStyles, SegmentedStyles, SliderStyles, SwitchStyles, TabStyles, TabsStyles,
-    Theme, theme,
+    ButtonGroupStyles, CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuBarStyles,
+    MenuStyles, MeterStyles, Motions, RadioStyles, SegmentedStyles, SliderStyles, SwitchStyles,
+    TabStyles, TabsStyles, Theme, theme,
 };
 pub use tooltip::TooltipExt;
 

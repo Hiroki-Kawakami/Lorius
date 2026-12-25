@@ -7,8 +7,8 @@
 
 use lorius::kit::{
     Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
-    divider, float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch,
-    tab, tabs, text_area, text_field,
+    divider, float, icons, list_row, menu, menu_bar, meter, radio_group, segmented, select, slider,
+    switch, tab, tabs, text_area, text_field,
 };
 use lorius::*;
 
@@ -183,6 +183,33 @@ impl KitState {
             pressed: self.pressed.clone(),
         }
     }
+
+    fn menu_bar(&self, cx: &mut ViewCx) -> StandardMenus {
+        let choose = |name: &'static str| {
+            let pressed = self.pressed.clone();
+            item(name).on_choose(move |_| pressed.set(format!("{name} was chosen")))
+        };
+        let roomy = self.roomy.clone();
+        let device = item("Device").access_key('d').submenu([
+            choose("Connect").access_key('c'),
+            item("Baud Rate")
+                .access_key('b')
+                .submenu([choose("9600"), choose("115200")]),
+        ]);
+        standard_menus()
+            .with(New)
+            .with(Save)
+            .with(Print)
+            .after(Save, [choose("Export…").access_key('e')])
+            .before(
+                ToggleFullScreen,
+                [item("Roomy")
+                    .access_key('r')
+                    .checked(cx.read(&self.roomy))
+                    .on_choose(move |_| roomy.update(|on| *on = !*on))],
+            )
+            .menu(device)
+    }
 }
 
 struct Menus {
@@ -250,8 +277,11 @@ impl Component for Kit {
         }
         cx.provide(theme.clone());
         let (next, previous) = (s.files.clone(), s.files.clone());
+        let (new, saved, about) = (s.files.clone(), s.pressed.clone(), s.pressed.clone());
         column([
-            title_bar([text("Kit").grow(1.0)]).padding_xy(12.0, 0.0),
+            title_bar([menu_bar(s.menu_bar(cx)), text("Kit").grow(1.0)])
+                .gap(8.0)
+                .padding_xy(12.0, 0.0),
             divider(),
             scroll(Direction::Column, self.parts(s, &theme, cx))
                 .padding(16.0)
@@ -264,6 +294,9 @@ impl Component for Kit {
         .selection(theme.colors.selection())
         .on_action(move |_: &NextTab, _| next.step(1))
         .on_action(move |_: &PreviousTab, _| previous.step(-1))
+        .on_action(move |_: &New, _| new.add())
+        .on_action(move |_: &Save, _| saved.set("Save was chosen".into()))
+        .on_action(move |_: &About, _| about.set("About was chosen".into()))
     }
 }
 

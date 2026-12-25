@@ -1,0 +1,633 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! What menu bars hold, with the menus that apps have in common, and a bar without a look.
+
+use std::any::{TypeId, type_name};
+use std::rc::Rc;
+
+use crate::behavior::menu::{FilledMenu, MenuItem, item, separator};
+use crate::core::component::ViewCx;
+use crate::core::element::{
+    Built, Common, ElementExt, Interact, InteractExt, Interaction, Kind, Widget, impl_widget, row,
+};
+use crate::core::flyout::{Flyout, Make, Opens, make};
+use crate::core::keymap::{
+    About, Action, BringAllToFront, CloseWindow, Copy, Cut, Find, Hide, HideOthers, Minimize, New,
+    Open, Paste, Print, Quit, Redo, Save, SaveAs, SelectAll, Settings, ShowAll, ToggleFullScreen,
+    Undo, Zoom,
+};
+use crate::core::style::{Look, PaintExt};
+
+/// The menus of a menu bar: [`standard_menus`], or an array of [`item`]s, each with a
+/// [`submenu`](MenuItem::submenu). One with nothing in it is left out.
+pub struct BarMenus(Menus);
+
+enum Menus {
+    Standard(StandardMenus),
+    /// Only those that the system expects of every app.
+    Least,
+    Given(Vec<MenuItem>),
+}
+
+impl BarMenus {
+    pub(crate) fn least() -> Self {
+        Self(Menus::Least)
+    }
+
+    /// In the order and words usual for a bar outside the windows, which is of the app, or for
+    /// one in a window.
+    pub(crate) fn make(self, outside: bool, app: &str) -> Vec<MenuItem> {
+        let mut menus = match self.0 {
+            Menus::Given(menus) => menus,
+            Menus::Standard(standard) => standard.make(Bar::new(outside, app)),
+            Menus::Least => {
+                let mut bar = Bar::new(outside, app);
+                bar.before.retain(|menu| menu.expected);
+                bar.after.retain(|menu| menu.expected);
+                StandardMenus::default().make(bar)
+            }
+        };
+        menus.retain(|menu| !menu.submenu.is_empty());
+        menus
+    }
+}
+
+impl From<StandardMenus> for BarMenus {
+    fn from(menus: StandardMenus) -> Self {
+        Self(Menus::Standard(menus))
+    }
+}
+
+impl From<Vec<MenuItem>> for BarMenus {
+    fn from(menus: Vec<MenuItem>) -> Self {
+        Self(Menus::Given(menus))
+    }
+}
+
+impl<const N: usize> From<[MenuItem; N]> for BarMenus {
+    fn from(menus: [MenuItem; N]) -> Self {
+        Self(Menus::Given(menus.into()))
+    }
+}
+
+/// The menus that apps on the system have in common, made by [`standard_menus`].
+#[derive(Default)]
+pub struct StandardMenus {
+    changes: Vec<(TypeId, Change)>,
+    own: Vec<MenuItem>,
+}
+
+enum Change {
+    Show,
+    Leave,
+    Replace(MenuItem),
+    Before(Vec<MenuItem>),
+    After(Vec<MenuItem>),
+}
+
+/// The menus that apps on the system have in common, with what the library and the system do by
+/// themselves. What the app has to handle is added with [`with`](StandardMenus::with):
+/// [`Settings`], [`New`], [`Open`], [`Save`], [`SaveAs`], [`Print`] and [`Find`].
+///
+/// Items are named by the actions they send. Where they are, what they say and their keys follow
+/// the system, whatever the order of the calls. The methods panic for an action that no standard
+/// item sends.
+pub fn standard_menus() -> StandardMenus {
+    StandardMenus::default()
+}
+
+impl StandardMenus {
+    /// Adds the standard item that sends `action`.
+    pub fn with<A: Action>(self, action: A) -> Self {
+        self.change(action, Change::Show)
+    }
+
+    /// Leaves out the item that sends `action`.
+    pub fn without<A: Action>(self, action: A) -> Self {
+        self.change(action, Change::Leave)
+    }
+
+    /// Puts `item` in place of the one that sends `action`.
+    pub fn replace<A: Action>(self, action: A, item: MenuItem) -> Self {
+        self.change(action, Change::Replace(item))
+    }
+
+    /// Puts `items` before the one that sends `action`, or where that would be.
+    pub fn before<A: Action>(self, action: A, items: impl IntoIterator<Item = MenuItem>) -> Self {
+        self.change(action, Change::Before(items.into_iter().collect()))
+    }
+
+    /// Puts `items` after the one that sends `action`, or where that would be.
+    pub fn after<A: Action>(self, action: A, items: impl IntoIterator<Item = MenuItem>) -> Self {
+        self.change(action, Change::After(items.into_iter().collect()))
+    }
+
+    /// Adds a menu of the app's own, after those before it and where the system has such menus.
+    pub fn menu(mut self, menu: MenuItem) -> Self {
+        self.own.push(menu);
+        self
+    }
+
+    fn change<A: Action>(mut self, _: A, change: Change) -> Self {
+        let action = TypeId::of::<A>();
+        let known = Bar::new(false, "").slots().any(|slot| slot.is(action));
+        assert!(known, "{} is not in the standard menus", type_name::<A>());
+        self.changes.push((action, change));
+        self
+    }
+
+    fn make(self, bar: Bar) -> Vec<MenuItem> {
+        let changes = &self.changes;
+        let before = bar.before.into_iter().map(|menu| menu.make(changes));
+        let mut menus: Vec<MenuItem> = before.collect();
+        menus.extend(self.own);
+        menus.extend(bar.after.into_iter().map(|menu| menu.make(changes)));
+        menus
+    }
+}
+
+/// The standard menus before and after those of the app.
+struct Bar {
+    before: Vec<Menu>,
+    after: Vec<Menu>,
+}
+
+struct Menu {
+    title: MenuItem,
+    /// With lines between them.
+    groups: Vec<Vec<Slot>>,
+    /// The system expects it of every app.
+    expected: bool,
+}
+
+struct Slot {
+    item: MenuItem,
+    shows: Shows,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shows {
+    Always,
+    Asked,
+    /// It is only a place to put others at.
+    Never,
+}
+
+fn slot(text: impl Into<String>, action: impl Action) -> Slot {
+    Slot {
+        item: item(text).sends(action),
+        shows: Shows::Always,
+    }
+}
+
+impl Slot {
+    fn key(mut self, key: char) -> Self {
+        self.item = self.item.access_key(key);
+        self
+    }
+
+    fn asked(mut self) -> Self {
+        self.shows = Shows::Asked;
+        self
+    }
+
+    fn never(mut self) -> Self {
+        self.shows = Shows::Never;
+        self
+    }
+
+    fn is(&self, action: TypeId) -> bool {
+        let own = self.item.action.as_ref();
+        own.is_some_and(|own| own.action_type() == action)
+    }
+
+    fn make(self, changes: &[(TypeId, Change)], out: &mut Vec<MenuItem>) {
+        let own: Vec<&Change> = changes
+            .iter()
+            .filter(|(action, _)| self.is(*action))
+            .map(|(_, change)| change)
+            .collect();
+        for change in &own {
+            if let Change::Before(items) = change {
+                out.extend(items.iter().cloned());
+            }
+        }
+        let replaced = own.iter().rev().find_map(|change| match change {
+            Change::Replace(item) => Some(item.clone()),
+            _ => None,
+        });
+        let asked = replaced.is_some() || own.iter().any(|c| matches!(c, Change::Show));
+        let left = own.iter().any(|c| matches!(c, Change::Leave));
+        if !left && (self.shows == Shows::Always || self.shows == Shows::Asked && asked) {
+            out.push(replaced.unwrap_or(self.item));
+        }
+        for change in &own {
+            if let Change::After(items) = change {
+                out.extend(items.iter().cloned());
+            }
+        }
+    }
+}
+
+impl Menu {
+    fn new<const N: usize>(title: MenuItem, groups: [Vec<Slot>; N]) -> Self {
+        Self {
+            title,
+            groups: groups.into(),
+            expected: false,
+        }
+    }
+
+    fn expected(mut self) -> Self {
+        self.expected = true;
+        self
+    }
+
+    fn make(self, changes: &[(TypeId, Change)]) -> MenuItem {
+        let mut items = Vec::new();
+        for group in self.groups {
+            let mut shown = Vec::new();
+            for slot in group {
+                slot.make(changes, &mut shown);
+            }
+            if !items.is_empty() && !shown.is_empty() {
+                items.push(separator());
+            }
+            items.append(&mut shown);
+        }
+        self.title.submenu(items)
+    }
+}
+
+impl Bar {
+    fn new(outside: bool, app: &str) -> Self {
+        if outside {
+            Self::outside(app)
+        } else {
+            Self::in_window(app)
+        }
+    }
+
+    fn slots(&self) -> impl Iterator<Item = &Slot> {
+        let menus = self.before.iter().chain(&self.after);
+        menus.flat_map(|menu| &menu.groups).flatten()
+    }
+
+    fn outside(app: &str) -> Self {
+        let mut services = item("Services");
+        services.filled = Some(FilledMenu::Services);
+        let services = Slot {
+            item: services,
+            shows: Shows::Always,
+        };
+        let mut window = item("Window");
+        window.filled = Some(FilledMenu::Windows);
+        Self {
+            before: vec![
+                Menu::new(
+                    item(app),
+                    [
+                        vec![slot(format!("About {app}"), About)],
+                        vec![slot("Settings…", Settings).asked()],
+                        vec![services],
+                        vec![
+                            slot(format!("Hide {app}"), Hide),
+                            slot("Hide Others", HideOthers),
+                            slot("Show All", ShowAll),
+                        ],
+                        vec![slot(format!("Quit {app}"), Quit)],
+                    ],
+                )
+                .expected(),
+                Menu::new(
+                    item("File"),
+                    [
+                        vec![slot("New", New).asked(), slot("Open…", Open).asked()],
+                        vec![
+                            slot("Close", CloseWindow),
+                            slot("Save", Save).asked(),
+                            slot("Save As…", SaveAs).asked(),
+                        ],
+                        vec![slot("Print…", Print).asked()],
+                    ],
+                ),
+                Menu::new(
+                    item("Edit"),
+                    [
+                        vec![slot("Undo", Undo), slot("Redo", Redo)],
+                        vec![
+                            slot("Cut", Cut),
+                            slot("Copy", Copy),
+                            slot("Paste", Paste),
+                            slot("Select All", SelectAll),
+                        ],
+                        vec![slot("Find…", Find).asked()],
+                    ],
+                )
+                .expected(),
+                Menu::new(
+                    item("View"),
+                    [vec![slot("Enter Full Screen", ToggleFullScreen)]],
+                ),
+            ],
+            after: vec![
+                Menu::new(
+                    window,
+                    [
+                        vec![slot("Minimize", Minimize), slot("Zoom", Zoom)],
+                        vec![slot("Bring All to Front", BringAllToFront)],
+                    ],
+                )
+                .expected(),
+            ],
+        }
+    }
+
+    fn in_window(app: &str) -> Self {
+        let menu = |title: &str, key: char| item(title).access_key(key);
+        Self {
+            before: vec![
+                Menu::new(
+                    menu("File", 'f'),
+                    [
+                        vec![
+                            slot("New", New).key('n').asked(),
+                            slot("Open…", Open).key('o').asked(),
+                        ],
+                        vec![
+                            slot("Save", Save).key('s').asked(),
+                            slot("Save As…", SaveAs).key('a').asked(),
+                        ],
+                        vec![slot("Print…", Print).key('p').asked()],
+                        vec![slot("Settings…", Settings).key('t').asked()],
+                        vec![
+                            slot("Hide", Hide).never(),
+                            slot("Hide Others", HideOthers).never(),
+                            slot("Show All", ShowAll).never(),
+                        ],
+                        vec![
+                            slot("Close Window", CloseWindow).key('c'),
+                            slot("Exit", Quit).key('x'),
+                        ],
+                    ],
+                ),
+                Menu::new(
+                    menu("Edit", 'e'),
+                    [
+                        vec![slot("Undo", Undo).key('u'), slot("Redo", Redo).key('r')],
+                        vec![
+                            slot("Cut", Cut).key('t'),
+                            slot("Copy", Copy).key('c'),
+                            slot("Paste", Paste).key('p'),
+                        ],
+                        vec![slot("Select All", SelectAll).key('a')],
+                        vec![slot("Find…", Find).key('f').asked()],
+                    ],
+                ),
+                Menu::new(
+                    menu("View", 'v'),
+                    [vec![slot("Full Screen", ToggleFullScreen).key('f')]],
+                ),
+            ],
+            after: vec![
+                Menu::new(
+                    menu("Window", 'w'),
+                    [
+                        vec![
+                            slot("Minimize", Minimize).never(),
+                            slot("Zoom", Zoom).never(),
+                        ],
+                        vec![slot("Bring All to Front", BringAllToFront).never()],
+                    ],
+                ),
+                Menu::new(
+                    menu("Help", 'h'),
+                    [vec![slot(format!("About {app}"), About).key('a')]],
+                ),
+            ],
+        }
+    }
+}
+
+pub struct OutsideMenuBar {
+    common: Common,
+    menus: BarMenus,
+}
+
+/// Shows nothing and takes no room, but has the system show `menus` outside the window while
+/// that is in front. It is for where
+/// [`WindowInfo::menu_bar_outside`](crate::WindowInfo::menu_bar_outside) says that the system
+/// has a place for them; elsewhere it does nothing. There is one in a window.
+pub fn outside_menu_bar(menus: impl Into<BarMenus>) -> Box<OutsideMenuBar> {
+    Box::new(OutsideMenuBar {
+        common: Common::default(),
+        menus: menus.into(),
+    })
+}
+
+impl Widget for OutsideMenuBar {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let menus = self.menus.make(true, &cx.tree.app_name);
+        let interaction = Interaction {
+            menus: Some(menus.into()),
+            ..Interaction::default()
+        };
+        Built::spec(Kind::Empty, Look::default(), interaction)
+    }
+}
+
+type MakeTitle = Box<dyn Fn(&MenuItem) -> Box<dyn Interact>>;
+type MakeMenu = Rc<dyn Fn(Vec<MenuItem>) -> Flyout>;
+
+pub struct MenuStrip {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    menus: BarMenus,
+    title: MakeTitle,
+    menu: MakeMenu,
+}
+
+impl_widget!(MenuStrip);
+
+/// A menu bar in the window. `title` makes the element for each menu, and `menu` shows its items
+/// when it opens. There is one in a window.
+///
+/// A press on a title opens its menu, and while one is open, the pointer opens another by coming
+/// on its title. F10 moves the keyboard to the bar and back, as does Alt alone where the system
+/// uses it for that. There the arrow keys go through the menus, and Escape leads back out. Titles
+/// do not take the focus from Tab. The context in the keymap is `MenuBar`.
+///
+/// What an item [`sends`](MenuItem::sends) goes to what had the focus before. While nothing
+/// there handles it, the item is disabled.
+pub fn menu_strip<T: Interact, F: Into<Flyout>>(
+    menus: impl Into<BarMenus>,
+    title: impl Fn(&MenuItem) -> Box<T> + 'static,
+    menu: impl Fn(Vec<MenuItem>) -> F + 'static,
+) -> Box<MenuStrip> {
+    Box::new(MenuStrip {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        menus: menus.into(),
+        title: Box::new(move |menu| title(menu)),
+        menu: Rc::new(move |items| menu(items).into()),
+    })
+}
+
+impl Widget for MenuStrip {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+        let Self {
+            look,
+            interaction,
+            menus,
+            title,
+            menu,
+            ..
+        } = *self;
+        let titles = menus
+            .make(false, &cx.tree.app_name)
+            .into_iter()
+            .map(|item| {
+                let mut element = title(&item);
+                let items: Rc<[MenuItem]> = item.submenu.into();
+                let common = element.common_mut();
+                common.role.get_or_insert_with(|| "menu-item".into());
+                common
+                    .label
+                    .get_or_insert_with(|| item.text.as_str().into());
+                let on = element.interaction_mut();
+                on.menus = Some(Rc::clone(&items));
+                on.opens = Some((Opens::BarMenu, opens(items, &menu)));
+                element
+                    .disabled(item.disabled)
+                    .access_key(item.access_key)
+                    .key(&item.text)
+            });
+        let mut bar = row([])
+            .children(titles.map(|title| -> Box<dyn Widget> { title }))
+            .role("menu-bar")
+            .look(look);
+        *bar.interaction_mut() = Interaction {
+            menu_strip: true,
+            ..interaction
+        };
+        bar.key_context("MenuBar").into()
+    }
+}
+
+fn opens(items: Rc<[MenuItem]>, menu: &MakeMenu) -> Make {
+    let menu = Rc::clone(menu);
+    make(move |cx| menu(cx.tree.enabled_items(&items)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::keymap::Activate;
+
+    /// The items of each menu, `-` for lines.
+    fn shown(menus: StandardMenus, outside: bool) -> Vec<(String, String)> {
+        let menus = BarMenus::from(menus).make(outside, "App");
+        let words = |item: &MenuItem| match item.separator {
+            true => "-".to_owned(),
+            false => item.text.clone(),
+        };
+        menus
+            .iter()
+            .map(|menu| {
+                let items: Vec<String> = menu.submenu.iter().map(words).collect();
+                (menu.text.clone(), items.join(", "))
+            })
+            .collect()
+    }
+
+    fn is(menus: &[(&str, &str)]) -> Vec<(String, String)> {
+        let menus = menus.iter();
+        menus.map(|&(a, b)| (a.to_owned(), b.to_owned())).collect()
+    }
+
+    #[test]
+    fn standard_menus_follow_what_is_usual_for_the_bar() {
+        let menus = || standard_menus().with(Settings).with(Save).with(Open);
+        assert_eq!(
+            shown(menus(), true),
+            is(&[
+                (
+                    "App",
+                    "About App, -, Settings…, -, Services, -, Hide App, Hide Others, Show All, \
+                     -, Quit App"
+                ),
+                ("File", "Open…, -, Close, Save"),
+                ("Edit", "Undo, Redo, -, Cut, Copy, Paste, Select All"),
+                ("View", "Enter Full Screen"),
+                ("Window", "Minimize, Zoom, -, Bring All to Front"),
+            ])
+        );
+        assert_eq!(
+            shown(menus(), false),
+            is(&[
+                (
+                    "File",
+                    "Open…, -, Save, -, Settings…, -, Close Window, Exit"
+                ),
+                ("Edit", "Undo, Redo, -, Cut, Copy, Paste, -, Select All"),
+                ("View", "Full Screen"),
+                ("Help", "About App"),
+            ])
+        );
+    }
+
+    #[test]
+    fn changes_go_by_action_and_not_by_their_order() {
+        let menus = standard_menus()
+            .after(Save, [item("Export")])
+            .menu(item("Device").submenu([item("Connect")]))
+            .replace(Undo, item("Back").sends(Undo))
+            .without(Redo)
+            .before(Print, [item("Preview")])
+            .menu(item("Empty"))
+            .after(Zoom, [item("Center")])
+            .with(Save);
+        assert_eq!(
+            shown(menus, false),
+            is(&[
+                ("File", "Save, Export, -, Preview, -, Close Window, Exit"),
+                ("Edit", "Back, -, Cut, Copy, Paste, -, Select All"),
+                ("View", "Full Screen"),
+                ("Device", "Connect"),
+                ("Window", "Center"),
+                ("Help", "About App"),
+            ])
+        );
+    }
+
+    #[test]
+    fn both_bars_know_the_same_actions() {
+        let types = |outside| {
+            let bar = Bar::new(outside, "App");
+            let types = bar.slots().filter_map(|slot| slot.item.action.as_ref());
+            let mut types: Vec<TypeId> = types.map(|action| action.action_type()).collect();
+            types.sort();
+            types
+        };
+        assert_eq!(types(true), types(false));
+    }
+
+    #[test]
+    #[should_panic(expected = "not in the standard menus")]
+    fn other_actions_are_told_of() {
+        let _ = standard_menus().with(Activate);
+    }
+}

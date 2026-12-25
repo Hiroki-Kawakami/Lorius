@@ -7,6 +7,7 @@
 
 mod cursor;
 mod keys;
+mod menu;
 mod signals;
 mod stage;
 mod view;
@@ -36,8 +37,8 @@ use window::{OpenWindow, native, rect_of, window_changed};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, Panel, PanelPose, Platform, TextState, WindowId,
-    WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, Platform, SystemAction,
+    TextState, WindowId, WindowOptions,
 };
 use crate::core::cursor::Cursor;
 
@@ -277,6 +278,7 @@ impl Platform for System {
             return;
         };
         TEXT_STATES.with_borrow_mut(|states| states.remove(&window));
+        menu::forget(window);
         pass_key_on(window, &open.window);
         open.close();
         CLOSED.with_borrow_mut(|closed| closed.push(open));
@@ -320,6 +322,32 @@ impl Platform for System {
         });
     }
 
+    fn app_name(&self) -> String {
+        menu::app_name()
+    }
+
+    fn performs(&self, action: SystemAction) -> bool {
+        matches!(
+            action,
+            SystemAction::About
+                | SystemAction::Hide
+                | SystemAction::HideOthers
+                | SystemAction::ShowAll
+                | SystemAction::BringAllToFront
+                | SystemAction::Minimize
+                | SystemAction::Zoom
+                | SystemAction::ToggleFullScreen
+        )
+    }
+
+    fn perform(&self, window: WindowId, action: SystemAction) {
+        menu::perform(self.mtm, window, action);
+    }
+
+    fn set_menu_bar(&self, window: WindowId, menus: &[MenuEntry]) {
+        menu::set(self.mtm, window, menus);
+    }
+
     fn read_clipboard(&self) -> Option<String> {
         let board = NSPasteboard::generalPasteboard();
         let text = board.stringForType(unsafe { NSPasteboardTypeString });
@@ -352,6 +380,7 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
     } else {
         NSApplicationActivationPolicy::Regular
     });
+    menu::leave_out_full_screen();
     let delegate = AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();
@@ -370,7 +399,14 @@ define_class!(
             if is_press(event) && !on_content(self.mtm(), event) {
                 dispatch(self.mtm(), Event::PressOutsideContent);
             }
-            let _: () = unsafe { msg_send![super(self), sendEvent: event] };
+            let send = || {
+                let _: () = unsafe { msg_send![super(self), sendEvent: event] };
+            };
+            if event.r#type() == NSEventType::KeyDown {
+                menu::sending_key(send);
+            } else {
+                send();
+            }
         }
     }
 );

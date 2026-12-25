@@ -9,6 +9,7 @@ use std::fmt::{self, Write};
 
 use lorius_gfx::Rect;
 
+use crate::behavior::menu::MenuItem;
 use crate::core::focus::Focusable;
 use crate::core::popover::{Form, PopoverNode};
 use crate::core::style::Condition;
@@ -23,6 +24,8 @@ pub(crate) struct Item {
     pub(crate) frame: Rect,
     /// `None` for the window itself.
     pub(crate) node: Option<usize>,
+    /// Of an item that no element shows now: its place in each of the menus of the node.
+    pub(crate) in_menus: Vec<usize>,
     pub(crate) children: Vec<Item>,
 }
 
@@ -63,6 +66,7 @@ impl Tree {
             self.describe_node(child, &mut children);
         }
         Item {
+            in_menus: Vec::new(),
             role: node.role.as_deref().unwrap_or(role).into(),
             name: node.label.as_deref().unwrap_or(title).into(),
             value: None,
@@ -76,6 +80,20 @@ impl Tree {
     /// Adds the node to `out`, or what is in it when there is nothing to say of the node.
     fn describe_node(&self, index: usize, out: &mut Vec<Item>) {
         let node = self.node(index);
+        if let NodeKind::Empty = node.kind
+            && node.on.menus.is_some()
+        {
+            // Of several, the last is shown.
+            if self.outside_bar == Some(index) && self.metrics.menu_bar_outside {
+                out.push(Item {
+                    role: "menu-bar".into(),
+                    node: Some(index),
+                    children: self.describe_menus(index),
+                    ..Item::default()
+                });
+            }
+            return;
+        }
         if let NodeKind::Empty | NodeKind::Popover(_) = node.kind {
             return;
         }
@@ -126,7 +144,12 @@ impl Tree {
             }
             (None, None) => String::new(),
         };
+        // Its popover tells of them while it is open.
+        if node.on.menus.is_some() && node.shown.is_none() {
+            children = self.describe_menus(index);
+        }
         out.push(Item {
+            in_menus: Vec::new(),
             role: role.into(),
             name,
             value,
@@ -135,6 +158,37 @@ impl Tree {
             node: Some(index),
             children,
         });
+    }
+
+    /// The items of the menus on node `index`, which no element shows.
+    fn describe_menus(&self, index: usize) -> Vec<Item> {
+        fn describe(items: &[MenuItem], node: usize, at: &[usize]) -> Vec<Item> {
+            let items = items.iter().enumerate().filter(|(_, item)| !item.separator);
+            items
+                .map(|(place, item)| {
+                    let in_menus = [at, &[place]].concat();
+                    let value = item
+                        .checked
+                        .map(|on| if on { "checked" } else { "unchecked" });
+                    Item {
+                        role: "menu-item".into(),
+                        name: item.text.clone(),
+                        value: value.map(str::to_owned),
+                        states: if item.disabled {
+                            vec!["disabled"]
+                        } else {
+                            Vec::new()
+                        },
+                        node: Some(node),
+                        children: describe(&item.submenu, node, &in_menus),
+                        in_menus,
+                        ..Item::default()
+                    }
+                })
+                .collect()
+        }
+        let menus = self.node(index).on.menus.as_deref().unwrap_or_default();
+        describe(&self.enabled_items(menus), index, &[])
     }
 }
 

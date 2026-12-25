@@ -49,8 +49,8 @@ use windows::core::{BOOL, w};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, Panel, PanelPose, Platform, TextEvent, TextState,
-    WindowEvent, WindowId, WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, Platform, SystemAction,
+    TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::behavior::edit::EditCommand;
 use crate::core::cursor::Cursor;
@@ -288,7 +288,7 @@ impl Platform for System {
     }
 
     fn drag_window(&self, window: WindowId) {
-        if let Some(hwnd) = native(window) {
+        if let Some(hwnd) = native(window).filter(|_| !window::fills_screen(window)) {
             proc::drag(hwnd);
         }
     }
@@ -310,6 +310,36 @@ impl Platform for System {
             let _ = ShowWindow(hwnd, to);
         });
     }
+
+    fn app_name(&self) -> String {
+        let path = std::env::current_exe().unwrap_or_default();
+        let name = path.file_stem().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+
+    fn performs(&self, action: SystemAction) -> bool {
+        matches!(
+            action,
+            SystemAction::Minimize | SystemAction::Zoom | SystemAction::ToggleFullScreen
+        )
+    }
+
+    fn perform(&self, window: WindowId, action: SystemAction) {
+        match action {
+            SystemAction::Minimize => after_handler(move || {
+                if let Some(hwnd) = native(window) {
+                    let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+                }
+            }),
+            SystemAction::Zoom => self.title_bar_double_click(window),
+            SystemAction::ToggleFullScreen => {
+                after_handler(move || window::toggle_full_screen(window));
+            }
+            _ => {}
+        }
+    }
+
+    fn set_menu_bar(&self, _: WindowId, _: &[MenuEntry]) {}
 
     fn read_clipboard(&self) -> Option<String> {
         let _open = Clipboard::open()?;
@@ -515,6 +545,7 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
     let mut message = MSG::default();
     // Negative when it fails, which it does only for windows that are not there.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+        proc::watch_alt(&message);
         if !text_store::takes_key(&message) {
             unsafe { DispatchMessageW(&message) };
         }

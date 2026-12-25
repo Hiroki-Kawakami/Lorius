@@ -7,6 +7,8 @@
 
 mod painter;
 
+use std::ops::Range;
+
 use lorius_gfx::{Border, Canvas, Color, Corners, Device, LayerStyle, Point, Rect, Shape};
 pub use painter::Painter;
 
@@ -15,9 +17,10 @@ use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::core::animation::Drawn;
 use crate::core::geometry::RectExt;
 use crate::core::style::{Condition, Direction, Visual};
-use crate::core::tree::{Node, NodeKind, Tree};
+use crate::core::tree::{NodeKind, Tree};
 use crate::platform::Appearance;
 use crate::text::TextSystem;
+use crate::text::lines::Lines;
 
 const SELECTION: Color = Color::rgb(0x3d7eff).alpha(0.35);
 /// Of a placeholder, against the text.
@@ -375,7 +378,7 @@ fn draw_content(
     let foreground = from.foreground;
     let view = node.frame.inset(node.padding);
     match &node.kind {
-        NodeKind::Text(_) => {
+        NodeKind::Text(text) => {
             let Some((lines, origin)) = node.lines() else {
                 return;
             };
@@ -387,6 +390,11 @@ fn draw_content(
             }
             for line in lines.all() {
                 painter.line(&line, origin, foreground);
+            }
+            if let Some(key) = text.access_key.clone()
+                && tree.shows_access_keys()
+            {
+                underline(lines, key, origin, foreground, painter);
             }
         }
         &NodeKind::Icon(icon) => painter.icon(icon, view, foreground),
@@ -401,14 +409,31 @@ fn draw_content(
         }
         // What scrolls is clipped already.
         NodeKind::Field(field) if field.is_area() => {
-            draw_field(tree, node, field, visual, from, painter);
+            draw_field(tree, index, field, visual, from, painter);
         }
         NodeKind::Field(field) => {
             painter.clip(view, Corners::SQUARE, |painter| {
-                draw_field(tree, node, field, visual, from, painter);
+                draw_field(tree, index, field, visual, from, painter);
             });
         }
         _ => {}
+    }
+}
+
+fn underline(
+    lines: &Lines,
+    range: Range<usize>,
+    origin: Point,
+    color: Color,
+    painter: &mut Painter,
+) {
+    for (rect, baseline) in lines.underlines(range) {
+        let under = Rect {
+            y: baseline + 2.0,
+            height: 1.0,
+            ..rect
+        };
+        fill(painter, under.moved(origin), color);
     }
 }
 
@@ -416,17 +441,20 @@ fn draw_content(
 /// the line under composed text, and the caret.
 fn draw_field(
     tree: &Tree,
-    node: &Node,
+    index: usize,
     field: &Field,
     visual: &Visual,
     from: Inherited,
     painter: &mut Painter,
 ) {
+    let node = tree.node(index);
     let Some((lines, origin)) = node.lines() else {
         return;
     };
     let foreground = from.foreground;
     let focused = node.condition.contains(Condition::FOCUSED);
+    // A menu bar has the focus meanwhile.
+    let waits = tree.bar.and_then(|bar| bar.back) == Some(index);
     let edit = &field.edit;
     let (top, bottom) = (
         node.frame.y - origin.y,
@@ -434,7 +462,8 @@ fn draw_field(
     );
     let shows = |rect: &Rect| rect.y < bottom && top < rect.y + rect.height;
     let selection = edit.selection();
-    let selects = (focused || node.condition.contains(Condition::OPEN)) && !selection.is_empty();
+    let shows_selection = focused || waits || node.condition.contains(Condition::OPEN);
+    let selects = shows_selection && !selection.is_empty();
     if selects {
         let boxes = if field.is_area() {
             lines.selection(selection)
@@ -460,14 +489,7 @@ fn draw_field(
         }
     }
     if let Some(marked) = edit.marked() {
-        for (rect, baseline) in lines.underlines(marked) {
-            let under = Rect {
-                y: baseline + 2.0,
-                height: 1.0,
-                ..rect
-            };
-            fill(painter, under.moved(origin), foreground);
-        }
+        underline(lines, marked, origin, foreground, painter);
     }
     if focused && !selects && tree.caret_on() {
         let caret = Rect {

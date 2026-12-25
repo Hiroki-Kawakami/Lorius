@@ -29,7 +29,7 @@ usage: lorius COMMAND
   hover TARGET
   drag TARGET [FX FY] X Y    move as with swipe, with the button held
   scroll TARGET X Y          show what is X further right and Y further down
-  key KEY                    such as mod-shift-s or enter
+  key KEY                    such as mod-shift-s or enter, or alt alone
   type TEXT                  into the field with the focus
   compose TEXT               as an input method does before it is typed
   snapshot PATH [WINDOW]     write a picture as PNG
