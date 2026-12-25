@@ -9,6 +9,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+#[cfg(feature = "automation")]
+use lorius_gfx::LayerStyle;
 use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
@@ -23,8 +25,8 @@ use crate::core::style::Condition;
 use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{
-    Button, Frame, Key, KeyEvent, Metrics, Over, Panel, Platform, Pointer, PointerButton,
-    TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
+    Button, Frame, Key, KeyEvent, Metrics, Over, Panel, PanelPose, Platform, Pointer,
+    PointerButton, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::render::{Drawer, ground, title_bar_color};
 use crate::text::TextSystem;
@@ -89,9 +91,12 @@ pub(super) struct Overlay {
     pub(super) id: WindowId,
     /// In the window's coordinates, with the margin.
     frame: Rect,
+    pose: PanelPose,
     /// Of its popover.
     serial: u64,
     dialog: bool,
+    /// Its popover is only a picture any more.
+    retired: bool,
     stale: bool,
 }
 
@@ -234,7 +239,9 @@ impl Window {
             WindowEvent::CloseRequested if !own => {
                 let popover = self.overlays.iter().find(|(_, o)| o.id == surface);
                 return match popover {
-                    Some((&popover, _)) if self.takes_input(surface) => self.tree.dismiss(popover),
+                    Some((&popover, overlay)) if !overlay.retired && self.takes_input(surface) => {
+                        self.tree.dismiss(popover)
+                    }
                     _ => true,
                 };
             }
@@ -322,12 +329,14 @@ impl Window {
             return true;
         }
         self.tree.window.appearance.set(metrics.appearance);
+        self.tree.window.reduced_motion.set(metrics.reduced_motion);
         self.tree.window.safe_area.set(metrics.safe_area);
         // Such as an on-screen keyboard, which came for the field.
         if metrics.safe_area.hidden.bottom > self.tree.metrics.safe_area.hidden.bottom {
             self.tree.reveal = self.tree.focused_field().or(self.tree.reveal);
         }
         self.tree.metrics = metrics;
+        self.tree.settle_looks();
         self.tree.layout_dirty = true;
         self.frame(true, shared)
     }
@@ -805,18 +814,30 @@ impl Window {
             }
             self.tree.rebuild_dirty();
         }
-        if self.tree.layout_dirty || !self.tree.requests.scroll.borrow().is_empty() {
+        let laid_out = self.tree.layout_dirty || !self.tree.requests.scroll.borrow().is_empty();
+        if laid_out {
             self.tree.screen = platform.screen_area(self.id);
             self.tree.lay_out(&mut shared.drawing.text);
             self.tree.aim();
             self.hover();
+        }
+        if self.tree.is_animated() {
+            self.tree.animate();
             self.sync_overlays(platform);
+        }
+        if laid_out {
             self.sync_text(platform);
         }
+        let paint_dirty = std::mem::take(&mut self.tree.paint_dirty);
         self.tree.apply_focus_request(false);
         if !self.tree.apply_action_requests(false) {
             return false;
         }
+        if self.tree.paint_dirty && !self.tree.layout_dirty {
+            // Else the new looks would show for a frame before they are moved to.
+            self.tree.animate();
+        }
+        self.tree.paint_dirty |= paint_dirty;
         let caret = self.tree.focused_field().is_some() && self.tree.caret_on();
         self.tree.paint_dirty |= std::mem::replace(&mut self.caret_shown, caret) != caret;
         self.tree.paint_dirty |= self.tree.fade_scrollbars();
@@ -897,6 +918,11 @@ impl Window {
         }
     }
 
+    #[cfg(all(test, feature = "automation"))]
+    pub(crate) fn panels(&self) -> Vec<WindowId> {
+        self.overlays.values().map(|overlay| overlay.id).collect()
+    }
+
     /// The window as it shows with what is over it, off screen: the width and height in pixels
     /// and the pixels as BGRA, premultiplied.
     #[cfg(feature = "automation")]
@@ -906,7 +932,8 @@ impl Window {
         let finished = text.begin_frame();
         let scale = self.tree.metrics.scale;
         let lorius_gfx::Size { width, height } = self.tree.metrics.size;
-        let popovers = self.tree.popovers();
+        let shown = self.tree.popovers().into_iter();
+        let popovers: Vec<usize> = shown.chain(self.tree.leaving.iter().copied()).collect();
         let (mut left, mut top, mut right, mut bottom) = (0.0f32, 0.0f32, width, height);
         for &popover in &popovers {
             let frame = self.tree.node(popover).frame;
@@ -945,16 +972,37 @@ impl Window {
         if let Some(root) = self.tree.root {
             drawer.draw(&mut canvas, root, origin);
         }
-        for popover in popovers {
-            if self.tree.modal() == Some(popover)
+        let topmost = popovers.iter().rposition(|&p| self.tree.is_dialog(p));
+        for (at, popover) in popovers.into_iter().enumerate() {
+            if topmost == Some(at)
                 && let Some(scrim) = self.tree.scrim()
             {
                 fill(&mut canvas, content, scrim);
             }
-            if self.tree.is_dialog(popover) {
-                fill(&mut canvas, self.tree.node(popover).frame, ground);
+            let Some(pose) = self.tree.panel_pose(popover) else {
+                drawer.draw(&mut canvas, popover, origin);
+                continue;
+            };
+            let frame = self.tree.node(popover).frame;
+            let origin = Point {
+                x: origin.x + pose.offset.x,
+                y: origin.y + pose.offset.y,
+            };
+            let mut draw = |canvas: &mut Canvas| {
+                fill(canvas, frame.moved(pose.offset), ground);
+                drawer.draw(canvas, popover, origin);
+            };
+            if pose == PanelPose::REST {
+                draw(&mut canvas);
+            } else {
+                let style = LayerStyle {
+                    opacity: pose.opacity,
+                    scale: pose.scale,
+                    pivot: frame.moved(origin).center(),
+                    ..LayerStyle::default()
+                };
+                canvas.layer(&style, draw);
             }
-            drawer.draw(&mut canvas, popover, origin);
         }
         let mut commands = gpu.device.commands()?;
         let clear = Some(Color::TRANSPARENT);
@@ -968,7 +1016,8 @@ impl Window {
     /// closes those whose popover is gone.
     fn sync_overlays(&mut self, platform: &dyn Platform) {
         let mut before = std::mem::take(&mut self.overlays);
-        for popover in self.tree.popovers() {
+        let popovers = self.tree.popovers().into_iter();
+        for popover in popovers.chain(self.tree.leaving.iter().copied()) {
             let node = self.tree.node(popover);
             let NodeKind::Popover(PopoverNode { form, .. }) = &node.kind else {
                 continue;
@@ -991,7 +1040,9 @@ impl Window {
                 node.frame.width + 2.0 * margin,
                 node.frame.height + 2.0 * margin,
             );
-            let dialog = self.tree.is_dialog(popover);
+            let pose = self.tree.panel_pose(popover);
+            let (dialog, pose) = (pose.is_some(), pose.unwrap_or(PanelPose::REST));
+            let gone = node.gone;
             let serial = self.tree.serial(popover);
             // A node made anew may have the index of one that is gone.
             let kept = before.remove(&popover).filter(|overlay| {
@@ -1003,17 +1054,26 @@ impl Window {
             });
             let overlay = match kept {
                 Some(mut overlay) => {
-                    if overlay.frame != frame {
-                        platform.set_panel_frame(self.id, overlay.id, frame);
-                        overlay.frame = frame;
+                    if (overlay.frame, overlay.pose) != (frame, pose) {
+                        // Before the system tells that it moved.
+                        (overlay.frame, overlay.pose) = (frame, pose);
+                        platform.place_panel(self.id, overlay.id, frame, pose);
                     }
+                    if gone && dialog && !overlay.retired {
+                        platform.retire_panel(overlay.id);
+                    }
+                    overlay.retired = gone;
                     overlay
                 }
+                // It went before it ever showed.
+                None if gone => continue,
                 None => Overlay {
-                    id: platform.open_panel(self.id, frame, panel),
+                    id: platform.open_panel(self.id, frame, pose, panel),
                     frame,
+                    pose,
                     serial,
                     dialog,
+                    retired: false,
                     stale: true,
                 },
             };
@@ -1087,8 +1147,8 @@ impl Window {
     fn in_window(&self, surface: WindowId, point: Point) -> Point {
         let overlay = self.overlays.values().find(|overlay| overlay.id == surface);
         overlay.map_or(point, |overlay| Point {
-            x: point.x + overlay.frame.x,
-            y: point.y + overlay.frame.y,
+            x: point.x / overlay.pose.scale + overlay.frame.x,
+            y: point.y / overlay.pose.scale + overlay.frame.y,
         })
     }
 
@@ -1100,8 +1160,8 @@ impl Window {
         match taker.and_then(|index| self.overlays.get(&index)) {
             Some(overlay) => {
                 let at = Point {
-                    x: at.x - overlay.frame.x,
-                    y: at.y - overlay.frame.y,
+                    x: (at.x - overlay.frame.x) * overlay.pose.scale,
+                    y: (at.y - overlay.frame.y) * overlay.pose.scale,
                 };
                 (overlay.id, at)
             }
@@ -1117,14 +1177,15 @@ impl Window {
     }
 
     /// Whether events from `surface` reach the tree: not those from under the topmost dialog.
-    /// Those from a hint are for what is behind it.
+    /// Those from a hint, or from what is only a picture any more, are for what is behind it.
     fn takes_input(&self, surface: WindowId) -> bool {
         if self.tree.modal().is_none() {
             return true;
         }
         let from = self.overlays.iter().find(|(_, o)| o.id == surface);
-        from.is_some_and(|(&popover, _)| {
-            self.tree.active_popovers().contains(&popover)
+        from.is_some_and(|(&popover, overlay)| {
+            overlay.retired
+                || self.tree.active_popovers().contains(&popover)
                 || (self.tree.is_live(popover) && self.tree.is_hint(popover))
         })
     }
@@ -1134,7 +1195,9 @@ impl Window {
         let moved = self
             .overlays
             .iter_mut()
-            .find(|(_, overlay)| overlay.id == surface && overlay.dialog);
+            .find(|(_, overlay)| overlay.id == surface && overlay.dialog)
+            // It moves by itself for now.
+            .filter(|(_, overlay)| overlay.pose == PanelPose::REST && !overlay.retired);
         let Some((&popover, overlay)) = moved else {
             return;
         };

@@ -514,6 +514,7 @@ impl Kit {
                 [
                     meter(level / 100.0).label("level shown").width(190.0),
                     meter(1.0).width(80.0),
+                    meter(None).label("busy").width(120.0),
                 ],
             ),
             divider(),

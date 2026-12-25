@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-use lorius_ui::{ElementExt, Interact, OpenExt, PaintExt, ViewCx, column, text};
+use lorius_ui::{ElementExt, Interact, OpenExt, PaintExt, ViewCx, appear, column, text};
 
 use crate::float::surface;
 use crate::theme::theme;
@@ -26,6 +26,7 @@ impl<T: Interact + ?Sized> TooltipExt for Box<T> {
                 .radius(5.0)
                 .padding_xy(7.0, 3.0)
                 .max_width(280.0)
+                .animate(appear(theme.motion.float, |f| f.opacity(0.0)))
                 .style(theme.tooltip.clone())
         })
     }

@@ -12,7 +12,7 @@ use lorius_ui::{
     Look, Paint, PaintExt, Slide, SlideExt, Style, ViewCx, Widget, arranged, row, style,
 };
 
-use crate::theme::{Theme, control, face, fainter, off, rim, theme};
+use crate::theme::{Theme, control, face, fainter, off, rim, soft, theme};
 
 const TRACK: f32 = 3.0;
 const THUMB: Size = Size {
@@ -162,7 +162,7 @@ pub(crate) fn thumb(theme: &Theme, off: Color) -> Style {
     let (accent, gloss) = (theme.colors.accent, theme.gloss);
     let hovered = |color| fainter(color, 1.6);
     let faint = fainter(gloss.line, 0.5);
-    style()
+    soft(theme)
         .radius(4.0)
         .background(face(gloss.thumb, gloss.sheen))
         .border(gloss.rim, rim(gloss.glint, gloss.line))

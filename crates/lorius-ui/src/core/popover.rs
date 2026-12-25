@@ -261,17 +261,6 @@ impl Tree {
         self.popovers().into_iter().rfind(|&p| self.is_dialog(p))
     }
 
-    /// The color the topmost dialog covers the window with.
-    pub(crate) fn scrim(&self) -> Option<Color> {
-        match &self.node(self.modal()?).kind {
-            NodeKind::Popover(PopoverNode {
-                form: Form::Dialog { scrim, .. },
-                ..
-            }) => *scrim,
-            _ => None,
-        }
-    }
-
     /// The popovers that take input: from the topmost dialog up, or all without one.
     pub(crate) fn active_popovers(&self) -> Vec<usize> {
         let mut popovers = self.takers();

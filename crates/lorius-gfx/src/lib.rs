@@ -14,7 +14,8 @@ pub mod gpu;
 pub mod os;
 
 pub use canvas::{
-    Alpha, Border, Canvas, Fill, Filter, ImageStyle, LinearGradient, Renderer, Shadow, Shape,
+    Alpha, Border, Canvas, Fill, Filter, ImageStyle, LayerStyle, LinearGradient, Renderer, Shadow,
+    Shape,
 };
 pub use color::Color;
 pub use error::{Error, Result};

@@ -55,7 +55,7 @@ struct Sprite_natural_0
     uint clip_1;
     uint kind_1;
     uint nearest_0;
-    uint padding_3;
+    float turn_0;
 };
 
 struct KernelContext_0
@@ -426,20 +426,27 @@ struct SpriteVertex_0
     uint index_9 = target_4->first_0 + (instance_1 - base_instance_1);
     Sprite_natural_0 s_3 = sprites_4[index_9];
     float2 corner_0 = float2(float(vertex_1 & 1U), float(vertex_1 >> 1U));
-    thread SpriteVertex_0 result_1;
     float4 _S34 = float4(s_3.rect_2) ;
-    float2 _S35 = corner_0 * _S34.zw;
-    float4 _S36 = on_target_0(_S34.xy + _S35, &kernelContext_6);
-    (&result_1)->position_5 = _S36;
-    (&result_1)->local_7 = _S35;
-    float4 _S37 = float4(s_3.uv_0) ;
-    (&result_1)->uv_3 = _S37.xy + corner_0 * _S37.zw;
+    float2 _S35 = _S34.zw;
+    float2 half_size_6 = _S35 * float2(0.5f) ;
+    float2 _S36 = corner_0 * _S35;
+    float2 from_middle_0 = _S36 - half_size_6;
+    float cosine_0 = cos(s_3.turn_0);
+    float sine_0 = sin(s_3.turn_0);
+    float _S37 = from_middle_0.x;
+    float _S38 = from_middle_0.y;
+    thread SpriteVertex_0 result_1;
+    float4 _S39 = on_target_0(_S34.xy + half_size_6 + float2(_S37 * cosine_0 - _S38 * sine_0, _S37 * sine_0 + _S38 * cosine_0), &kernelContext_6);
+    (&result_1)->position_5 = _S39;
+    (&result_1)->local_7 = _S36;
+    float4 _S40 = float4(s_3.uv_0) ;
+    (&result_1)->uv_3 = _S40.xy + corner_0 * _S40.zw;
     (&result_1)->index_8 = index_9;
-    thread sprite_vertex_Result_0 _S38;
-    (&_S38)->position_4 = result_1.position_5;
-    (&_S38)->local_6 = result_1.local_7;
-    (&_S38)->uv_2 = result_1.uv_3;
-    (&_S38)->index_7 = result_1.index_8;
-    return _S38;
+    thread sprite_vertex_Result_0 _S41;
+    (&_S41)->position_4 = result_1.position_5;
+    (&_S41)->local_6 = result_1.local_7;
+    (&_S41)->uv_2 = result_1.uv_3;
+    (&_S41)->index_7 = result_1.index_8;
+    return _S41;
 }
 

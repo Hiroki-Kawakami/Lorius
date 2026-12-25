@@ -5,7 +5,7 @@
 
 use super::instance::{Plain, TargetConstants, bytes};
 use super::{BatchKind, Canvas};
-use crate::gpu::{Buffer, Commands, Device, Pipeline, ShaderSource, Texture};
+use crate::gpu::{Buffer, Commands, Device, Pipeline, ShaderSource, Texture, TextureFormat};
 use crate::{Color, Result};
 
 const CLIPS: usize = 1;
@@ -60,6 +60,18 @@ impl Renderer {
         clear: Option<Color>,
         canvas: &Canvas,
     ) -> Result<()> {
+        let mut layers = Vec::new();
+        for batch in &canvas.batches {
+            if let BatchKind::Layer(inner, (width, height)) = &batch.kind {
+                let layer = self
+                    .device
+                    .texture(*width, *height, TextureFormat::Target)?;
+                self.draw(commands, &layer, Some(Color::TRANSPARENT), inner)?;
+                layers.push(layer);
+            }
+        }
+        let mut layers = layers.iter();
+
         let clips = self.buffer(&canvas.clips)?;
         let shapes = self.buffer(&canvas.shapes)?;
         let gradients = self.buffer(&canvas.gradients)?;
@@ -76,6 +88,10 @@ impl Renderer {
                 BatchKind::Sprites(texture) => {
                     pass.set_pipeline(&self.sprites);
                     pass.set_texture(IMAGE, texture);
+                }
+                BatchKind::Layer(..) => {
+                    pass.set_pipeline(&self.sprites);
+                    pass.set_texture(IMAGE, layers.next().expect("drawn above"));
                 }
             }
             pass.set_constants(bytes(&[TargetConstants {

@@ -7,12 +7,12 @@ use lorius_gfx::Color;
 use lorius_ui::{
     Align, Built, Common, Condition, Direction, Element, ElementExt, Flex, Focusable, Insets,
     InteractExt, Look, MenuItem, OpenExt, Paint, PaintExt, PressExt, Scroll, ViewCx, Widget,
-    column, icon, row, scroll, style, text,
+    column, icon, row, scroll, text,
 };
 
 use crate::divider::divider;
 use crate::float::surface;
-use crate::theme::{Theme, face, theme};
+use crate::theme::{Theme, closing, face, soft, theme};
 
 pub struct Menu {
     common: Common,
@@ -98,13 +98,14 @@ pub(crate) fn list(lines: impl IntoIterator<Item = Element>, theme: &Theme) -> B
         .padding(4.0)
         .min_width(140.0)
         .scrollbar(theme.colors.ink_faint)
+        .animate(closing(theme))
         .style(theme.menu.whole.clone());
     scroll(Direction::Column, column([]).children(lines)).style(look)
 }
 
 pub(crate) fn line(shown: Vec<Element>, theme: &Theme) -> Box<Flex> {
     let highlight = face(theme.gloss.highlight, [0.0; 3]);
-    let look = style()
+    let look = soft(theme)
         .height(22.0)
         .padding_xy(7.0, 0.0)
         .gap(6.0)

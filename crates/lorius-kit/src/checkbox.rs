@@ -7,13 +7,13 @@ use std::rc::Rc;
 
 use lorius_gfx::Color;
 use lorius_ui::{
-    Align, Built, Common, Condition, Element, ElementExt, EventCx, Flex, Icon, Interact,
+    Align, Appear, Built, Common, Condition, Element, ElementExt, EventCx, Flex, Icon, Interact,
     InteractExt, Interaction, Justify, Look, Paint, PaintExt, Style, Toggle, ToggleExt, ViewCx,
-    Widget, icon, row, style, text,
+    Widget, appear, icon, row, style, text,
 };
 
 use crate::slider::part;
-use crate::theme::{BLACK, Theme, WHITE, fainter, off, rim, theme};
+use crate::theme::{BLACK, Theme, WHITE, fainter, off, rim, soft, theme};
 
 pub(crate) const SIDE: f32 = 15.0;
 
@@ -92,7 +92,10 @@ impl Widget for Checkbox {
             .size(SIDE, SIDE)
             .style(tick(&theme, theme.colors.well).radius(4.0))
             .style(styles.square.clone());
-        let mark = icon(mark).size(13.0, 13.0).style(styles.mark.clone());
+        let mark = icon(mark)
+            .size(13.0, 13.0)
+            .animate(ticking(&theme))
+            .style(styles.mark.clone());
         let square = square_with(square, self.checked.then_some(mark));
         let mut element = beside(&theme, square, None, self.text)
             .style(styles.whole.clone())
@@ -126,6 +129,10 @@ pub(crate) fn square_with<W: Widget>(square: Style, mark: Option<Box<W>>) -> Box
         .justify(Justify::Center)
 }
 
+pub(crate) fn ticking(theme: &Theme) -> Appear {
+    appear(theme.motion.color, |f| f.opacity(0.0))
+}
+
 /// `square` with an icon and text after it, if there are any.
 pub(crate) fn beside(
     theme: &Theme,
@@ -153,7 +160,7 @@ pub(crate) fn beside(
 pub(crate) fn tick(theme: &Theme, under: Color) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     let faint = fainter(gloss.flat, 0.5);
-    style()
+    soft(theme)
         .foreground(WHITE)
         .background(under)
         .border(gloss.rim, rim(gloss.flat, gloss.flat))

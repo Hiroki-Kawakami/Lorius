@@ -20,20 +20,22 @@ use block2::RcBlock;
 use lorius_gfx::{Device, Rect, Result};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
-use objc2::{ClassType, MainThreadOnly, define_class, msg_send};
+use objc2::{ClassType, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventType, NSPasteboard, NSPasteboardTypeString,
+    NSWindow, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_foundation::{
     MainThreadMarker, NSNotification, NSObjectProtocol, NSString, NSUserDefaults,
 };
-use window::{OpenWindow, native, rect_of, to_screen, window_changed};
+use window::{OpenWindow, native, rect_of, window_changed};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, Panel, Platform, TextState, WindowId, WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, Panel, PanelPose, Platform, TextState, WindowId,
+    WindowOptions,
 };
 use crate::core::cursor::Cursor;
 
@@ -81,6 +83,24 @@ fn dispatch(mtm: MainThreadMarker, event: Event) {
     queue::dispatch(&System { mtm }, event);
 }
 
+/// Gives the keyboard of `panel` to what is under it.
+fn pass_key_on(panel: WindowId, window: &NSWindow) {
+    let next = KEY_PANELS.with_borrow_mut(|panels| {
+        let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&panel))?;
+        stack.retain(|&other| other != panel);
+        let next = stack.last().copied().unwrap_or(parent);
+        if stack.is_empty() {
+            panels.remove(&parent);
+        }
+        Some(next)
+    });
+    if window.isKeyWindow()
+        && let Some(next) = next.and_then(native)
+    {
+        next.makeKeyWindow();
+    }
+}
+
 struct System {
     mtm: MainThreadMarker,
 }
@@ -119,15 +139,19 @@ impl Platform for System {
         id
     }
 
-    fn open_panel(&self, parent: WindowId, frame: Rect, panel: Panel) -> WindowId {
+    fn open_panel(&self, parent: WindowId, frame: Rect, pose: PanelPose, panel: Panel) -> WindowId {
         let id = next_window();
         let Some(over) = native(parent) else {
             return id;
         };
         let takes_keys = matches!(panel, Panel::Dialog { .. });
-        let open = OpenWindow::new_panel(self.mtm, id, &over, frame, panel);
+        let mut open = OpenWindow::new_panel(self.mtm, id, &over, frame.size(), panel);
+        open.set_scale(frame.size(), pose.scale);
+        window::place_panel(&over, &open.window, frame, pose);
+        open.show_over(&over);
         let window = open.window.clone();
         WINDOWS.with_borrow_mut(|windows| windows.insert(id, open));
+        window_changed(self.mtm, id);
         if takes_keys {
             KEY_PANELS.with_borrow_mut(|panels| panels.entry(parent).or_default().push(id));
             if !automated() {
@@ -144,11 +168,21 @@ impl Platform for System {
         Some(rect_of(view.convertRect_fromView(in_window, None)))
     }
 
-    fn set_panel_frame(&self, parent: WindowId, panel: WindowId, frame: Rect) {
-        if let (Some(parent), Some(panel)) = (native(parent), native(panel))
-            && let Some(frame) = to_screen(&parent, frame)
-        {
-            panel.setFrame_display(frame, false);
+    fn place_panel(&self, parent: WindowId, panel: WindowId, frame: Rect, pose: PanelPose) {
+        let window = WINDOWS.with_borrow_mut(|windows| {
+            let open = windows.get_mut(&panel)?;
+            open.set_scale(frame.size(), pose.scale);
+            Some(open.window.clone())
+        });
+        if let (Some(over), Some(window)) = (native(parent), window) {
+            window::place_panel(&over, &window, frame, pose);
+        }
+    }
+
+    fn retire_panel(&self, panel: WindowId) {
+        if let Some(window) = native(panel) {
+            window.setIgnoresMouseEvents(true);
+            pass_key_on(panel, &window);
         }
     }
 
@@ -241,20 +275,8 @@ impl Platform for System {
             return;
         };
         TEXT_STATES.with_borrow_mut(|states| states.remove(&window));
-        let next_key = KEY_PANELS.with_borrow_mut(|panels| {
-            let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&window))?;
-            let had_key = open.window.isKeyWindow();
-            stack.retain(|&panel| panel != window);
-            let next = stack.last().copied().unwrap_or(parent);
-            if stack.is_empty() {
-                panels.remove(&parent);
-            }
-            had_key.then_some(next)
-        });
+        pass_key_on(window, &open.window);
         open.close();
-        if let Some(next) = next_key.and_then(native) {
-            next.makeKeyWindow();
-        }
         CLOSED.with_borrow_mut(|closed| closed.push(open));
     }
 
@@ -384,6 +406,15 @@ define_class!(
         fn did_finish_launching(&self, _notification: &NSNotification) {
             let system = System { mtm: self.mtm() };
             system.activate();
+            let center = NSWorkspace::sharedWorkspace().notificationCenter();
+            unsafe {
+                center.addObserver_selector_name_object(
+                    self,
+                    sel!(displayOptionsChanged:),
+                    Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                    None,
+                );
+            }
             dispatch(self.mtm(), Event::Started);
         }
 
@@ -402,6 +433,17 @@ define_class!(
         fn should_handle_reopen(&self, _sender: &NSApplication, _visible: bool) -> bool {
             dispatch(self.mtm(), Event::Reopen);
             false
+        }
+    }
+
+    impl AppDelegate {
+        #[unsafe(method(displayOptionsChanged:))]
+        fn display_options_changed(&self, _notification: &NSNotification) {
+            let open: Vec<WindowId> =
+                WINDOWS.with_borrow(|windows| windows.keys().copied().collect());
+            for window in open {
+                window_changed(self.mtm(), window);
+            }
         }
     }
 );

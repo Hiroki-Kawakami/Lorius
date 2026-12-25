@@ -5,8 +5,13 @@
 
 //! What all parts take their looks from. See `docs/kit.md`.
 
+use std::time::Duration;
+
 use lorius_gfx::{Color, Fill, LinearGradient};
-use lorius_ui::{Appearance, Family, Icon, Menus, Style, TextStyle, ViewCx};
+use lorius_ui::{
+    Animated, Appearance, Condition, Disappear, Easing, Family, Icon, Menus, Motion, Style,
+    TextStyle, ViewCx, Visual, disappear, style, transition,
+};
 
 use crate::icons;
 
@@ -41,6 +46,7 @@ pub struct Theme {
     /// The height of a `list_row`, for the layout of the list it is in too.
     pub row: f32,
     pub icons: Icons,
+    pub motion: Motions,
     /// Of buttons, fields and segmented choices. Sliders take only its height.
     pub control: Style,
     /// Of all buttons, over `control`.
@@ -177,6 +183,20 @@ pub struct Icons {
     pub submenu: Icon,
     /// In a tab that can be closed.
     pub close: Icon,
+}
+
+/// How parts go from one look to another. With [`Motion::NONE`], they do at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motions {
+    /// Of colors, but into what shows the pointer, a press or the focus, which is at once.
+    pub color: Motion,
+    /// Of the thumb of a switch, and of the line under what is chosen.
+    pub slide: Motion,
+    /// Of menus and the like as they close, and of tooltips.
+    pub float: Motion,
+    pub dialog: Motion,
+    /// How long a meter takes from one end to the other while it does not know how far it is.
+    pub meter: Motion,
 }
 
 /// Of what a checkbox is made of.
@@ -389,6 +409,13 @@ impl Theme {
                 submenu: icons::CHEVRON_RIGHT,
                 close: icons::X,
             },
+            motion: Motions {
+                color: lasting(100),
+                slide: lasting(150),
+                float: lasting(120),
+                dialog: lasting(160),
+                meter: lasting(1100).easing(Easing::InOut),
+            },
             control: Style::default(),
             button: Style::default(),
             primary: Style::default(),
@@ -438,6 +465,27 @@ impl Theme {
         self.mono.size = size * 0.94;
         self.mono.line_height = line_height;
     }
+}
+
+const fn lasting(ms: u64) -> Motion {
+    Motion::new(Duration::from_millis(ms))
+}
+
+/// Has colors change slowly, but at once into what the user does.
+pub(crate) fn soft(theme: &Theme) -> Style {
+    let at_once = |v: Visual| v.animate(transition(Animated::COLOR, Motion::NONE));
+    style()
+        .animate(transition(Animated::COLOR, theme.motion.color))
+        .when(Condition::HOVER_WITHIN, at_once)
+        .when(Condition::HOVERED, at_once)
+        .when(Condition::OPEN, at_once)
+        .when(Condition::PRESSED, at_once)
+        .when(Condition::FOCUSED, at_once)
+        .when(Condition::FOCUS_VISIBLE, at_once)
+}
+
+pub(crate) fn closing(theme: &Theme) -> Disappear {
+    disappear(theme.motion.float, |f| f.opacity(0.0))
 }
 
 /// What buttons and fields have in common.

@@ -9,8 +9,8 @@ use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType,
-    NSColor, NSWindow, NSWindowButton, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWindowTitleVisibility,
+    NSColor, NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowDelegate,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
@@ -24,7 +24,7 @@ use super::{KEY_PANELS, WINDOWS, dispatch};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::platform::{
-    Appearance, Controls, Event, Metrics, Panel, WindowEvent, WindowId, WindowOptions,
+    Appearance, Controls, Event, Metrics, Panel, PanelPose, WindowEvent, WindowId, WindowOptions,
 };
 
 pub(super) struct OpenWindow {
@@ -37,6 +37,8 @@ pub(super) struct OpenWindow {
     /// The height of the title bar where the content reaches under it.
     title_bar: Option<f32>,
     closable_panel: bool,
+    /// The size of a panel while it shows at another.
+    unscaled: Option<Size>,
     /// The shape of the pointer over the content.
     pub(super) cursor: Cursor,
 }
@@ -78,13 +80,13 @@ impl OpenWindow {
         mtm: MainThreadMarker,
         id: WindowId,
         parent: &NSWindow,
-        frame: Rect,
+        size: Size,
         panel: Panel,
     ) -> Self {
         let mut open = match panel {
             Panel::Popover => {
                 let style = NSWindowStyleMask::Borderless;
-                let open = Self::with_style(mtm, id, frame.size(), style, false);
+                let open = Self::with_style(mtm, id, size, style, false);
                 open.window.setOpaque(false);
                 open.window.setBackgroundColor(Some(&NSColor::clearColor()));
                 open.window.setHasShadow(false);
@@ -94,8 +96,9 @@ impl OpenWindow {
                 let style = NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
                     | NSWindowStyleMask::FullSizeContentView;
-                let mut open = Self::with_style(mtm, id, frame.size(), style, true);
+                let mut open = Self::with_style(mtm, id, size, style, true);
                 let window = &open.window;
+                window.setAnimationBehavior(NSWindowAnimationBehavior::None);
                 window.setTitle(&NSString::from_str(&title));
                 window.setTitlebarAppearsTransparent(true);
                 window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
@@ -115,12 +118,21 @@ impl OpenWindow {
         open.stage
             .layer
             .setContentsScale(parent.backingScaleFactor());
-        if let Some(frame) = to_screen(parent, frame) {
-            open.window.setFrame_display(frame, false);
-        }
-        unsafe { parent.addChildWindow_ordered(&open.window, NSWindowOrderingMode::Above) };
         open.title_bar = None;
         open
+    }
+
+    pub(super) fn show_over(&self, parent: &NSWindow) {
+        unsafe { parent.addChildWindow_ordered(&self.window, NSWindowOrderingMode::Above) };
+    }
+
+    /// Has a panel of `size` ready for [`place_panel`] with a scale of `scale`.
+    pub(super) fn set_scale(&mut self, size: Size, scale: f32) {
+        let scaled = scale != 1.0;
+        if scaled != self.unscaled.is_some() {
+            self.stage.stretch(scaled);
+        }
+        self.unscaled = scaled.then_some(size);
     }
 
     fn with_style(
@@ -165,12 +177,17 @@ impl OpenWindow {
             display_link: None,
             title_bar: None,
             closable_panel: false,
+            unscaled: None,
             cursor: Cursor::Arrow,
         }
     }
 
+    /// The size of its picture.
     pub(super) fn pixels(&self) -> (u32, u32) {
-        let size = self.view.bounds().size;
+        let unscaled = self.unscaled;
+        let size = unscaled.map_or(self.view.bounds().size, |size| {
+            NSSize::new(f64::from(size.width), f64::from(size.height))
+        });
         let scale = self.window.backingScaleFactor();
         let pixels = |length: f64| (length * scale).round().max(1.0) as u32;
         (pixels(size.width), pixels(size.height))
@@ -217,6 +234,7 @@ impl OpenWindow {
             } else {
                 Appearance::Light
             },
+            reduced_motion: NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
         }
     }
 }
@@ -242,6 +260,16 @@ pub(super) fn to_screen(window: &NSWindow, frame: Rect) -> Option<NSRect> {
     );
     let in_window = window.contentView()?.convertRect_toView(rect, None);
     Some(window.convertRectToScreen(in_window))
+}
+
+pub(super) fn place_panel(parent: &NSWindow, panel: &NSWindow, frame: Rect, pose: PanelPose) {
+    let opacity = f64::from(pose.opacity);
+    if panel.alphaValue() != opacity {
+        panel.setAlphaValue(opacity);
+    }
+    if let Some(frame) = to_screen(parent, pose.of(frame)) {
+        panel.setFrame_display(frame, false);
+    }
 }
 
 pub(super) fn window_changed(mtm: MainThreadMarker, id: WindowId) {

@@ -13,8 +13,8 @@ use std::time::Duration;
 use lorius_gfx::{Device, Rect, Result, Size};
 
 use super::{
-    Appearance, Controls, Event, Frame, Hold, KeyEvent, Metrics, Panel, Platform, TextEvent,
-    TextState, Waker, WindowEvent, WindowId, WindowOptions,
+    Appearance, Controls, Event, Frame, Hold, KeyEvent, Metrics, Panel, PanelPose, Platform,
+    TextEvent, TextState, Waker, WindowEvent, WindowId, WindowOptions,
 };
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
@@ -141,25 +141,28 @@ impl Platform for Headless {
                 trailing: 0.0,
             },
             appearance: Appearance::Light,
+            reduced_motion: false,
         };
         let id = self.add(Rect::new(0.0, 0.0, width, height), Some(metrics));
         self.change(id, |_| {});
         id
     }
 
-    fn open_panel(&self, _: WindowId, frame: Rect, _: Panel) -> WindowId {
-        self.add(frame, None)
+    fn open_panel(&self, _: WindowId, frame: Rect, pose: PanelPose, _: Panel) -> WindowId {
+        self.add(pose.of(frame), None)
     }
 
     fn panel_frame(&self, _: WindowId, panel: WindowId) -> Option<Rect> {
         self.windows.borrow().get(&panel).map(|panel| panel.frame)
     }
 
-    fn set_panel_frame(&self, _: WindowId, panel: WindowId, frame: Rect) {
+    fn place_panel(&self, _: WindowId, panel: WindowId, frame: Rect, pose: PanelPose) {
         if let Some(panel) = self.windows.borrow_mut().get_mut(&panel) {
-            panel.frame = frame;
+            panel.frame = pose.of(frame);
         }
     }
+
+    fn retire_panel(&self, _: WindowId) {}
 
     fn dialog_title_bar(&self) -> (f32, Controls) {
         let controls = Controls {

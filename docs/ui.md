@@ -87,6 +87,54 @@ With `state_source` and `inherit_state`, a part follows the condition of what it
 
 `clip` keeps what an element holds inside its border and rounded corners.
 
+`Flex::mark` lays an element over one of the children of a row or column, such as the line under the one chosen.
+
+### Motion
+
+`animate` has an element move. What it is given says when:
+
+```rust
+let motion = Motion::new(Duration::from_millis(150));
+row([...])
+    .animate(transition(Animated::COLOR, motion))
+    .animate(appear(motion, |f| f.opacity(0.0).scale(0.96)))
+    .animate(disappear(motion, |f| f.opacity(0.0)))
+row([]).animate(
+    keyframes(Duration::from_secs(1))
+        .at(0.0, |f| f.travel(0.0, 0.0))
+        .at(1.0, |f| f.travel(1.0, 0.0))
+        .alternate(),
+)
+```
+
+- `transition` is for a new look, be it from a view or a condition. It is of `COLOR`, `POSITION` or `SIZE`, or several joined with `|`. It starts from what shows, also amid another one.
+- `appear` is for what a view newly places: it comes out of the look the closure sets. It goes back into it, unless `disappear` sets another. Among siblings of a kind, `key` tells which one is new. Nothing appears with its window, nor an item of a collection that scrolls into view.
+- `keyframes` repeat for as long as the element shows. `travel` is a share of the room there is, `offset` is in points.
+
+Different ones go together. Of two of a kind, the later wins, for transitions by what they are of. A `Style` holds them too.
+
+In `when`, a transition is for the way into that condition. This has the pointer show at once, and fade as it leaves:
+
+```rust
+.animate(transition(Animated::COLOR, motion))
+.when(Condition::HOVERED, |v| {
+    v.background(hover).animate(transition(Animated::COLOR, Motion::NONE))
+})
+```
+
+All of it changes only the picture. Layout, the focus and the pointer are at the end from the start. What disappears is gone at once for all but the eye: it takes neither room nor input.
+
+A value given to `provide` that differs from the last one, such as another theme, shows at once. So does a switch between light and dark.
+
+`cx.window().reduced_motion` tells whether the user asks the system for less motion. Nothing heeds it by itself: a view reads it, as it does `appearance`, and decides what to leave out.
+
+```rust
+let reduced = cx.window().reduced_motion;
+let motion = if cx.read(&reduced) { Motion::NONE } else { motion };
+```
+
+What draws something else each time, such as a graph that runs, is for `canvas`.
+
 ## Collections
 
 A collection takes the data, a layout and a function that makes the element of one item:
@@ -153,6 +201,7 @@ Each tab stands for an ID, and the IDs of all are of one type. What a tab stands
 - All tabs take the focus once, and the arrow keys, Home and End choose among them.
 - Where they lack room, tabs with a `min_width` shrink to that, and then all scroll, also with a wheel that turns up and down. The one chosen comes into view when that changes.
 - `leading`, `after` and `trailing` place elements before the tabs, right after them and at the end. Those do not scroll.
+- `mark` lays an element over the active tab, as `Flex::mark` does.
 - With `on_reorder`, a tab can be dragged. A copy of it follows the pointer, a line shows where it would go, and it goes there when it is let go. Near an end of the tabs, they scroll. Escape gives up. A finger scrolls the tabs, unless it holds one first.
 
 The actions `NextTab` and `PreviousTab` are for going through tabs while the focus is elsewhere. An element around both the tabs and what they stand for handles them. They are bound to `ctrl-tab` and `ctrl-shift-tab`, and to `mod-}` and `mod-{` on macOS and `ctrl-pagedown` and `ctrl-pageup` elsewhere.
@@ -319,7 +368,7 @@ A component library draws them, as [lorius-kit](kit.md#menus) does. `Flyout::out
 
 `canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text, and `Painter::icon` icons.
 
-Windows draw only when something changed.
+Windows draw only when something changed or moves.
 
 ## Structure
 

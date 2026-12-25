@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use lorius_ui::{
     Align, Built, Common, Element, ElementExt, EventCx, Insets, PaintExt, TextStyle, ViewCx,
-    Widget, column, row, spacer, style, text,
+    Widget, appear, column, disappear, row, spacer, style, text,
 };
 
 use crate::theme::{face, theme};
@@ -72,7 +72,9 @@ impl Widget for Dialog {
             .text_style(theme.text)
             .foreground(theme.colors.ink)
             .selection(theme.colors.selection())
-            .background(face(theme.colors.float, [0.012, 0.0, 0.0]));
+            .background(face(theme.colors.float, [0.012, 0.0, 0.0]))
+            .animate(appear(theme.motion.dialog, |f| f.opacity(0.0).scale(0.96)))
+            .animate(disappear(theme.motion.dialog, |f| f.opacity(0.0)));
         let inside = column([
             text(self.title.clone())
                 .style(heading)

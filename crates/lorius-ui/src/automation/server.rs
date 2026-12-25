@@ -21,10 +21,13 @@ const PATH_VAR: &str = "LORIUS_AUTOMATION";
 const LONGEST_LINE: u64 = 1 << 20;
 /// Before listening again when that failed, which it may do each time.
 const AFTER_FAILURE: Duration = Duration::from_millis(100);
+/// Before asking again for a picture of what still moves.
+const WHILE_MOVING: Duration = Duration::from_millis(10);
 
 struct Asked {
     operation: Operation,
-    reply: Sender<Reply>,
+    /// Gets `None` when it has to be asked again later.
+    reply: Sender<Option<Reply>>,
 }
 
 pub(crate) struct Server {
@@ -75,18 +78,26 @@ fn serve(connection: Connection, asked: &Sender<Asked>, waker: &Waker) -> io::Re
             return Ok(());
         }
         let answer = match serde_json::from_str(&line) {
-            Ok(operation) => {
-                let (reply, answered) = channel();
-                let gone = || io::Error::other("the app has ended");
-                asked.send(Asked { operation, reply }).map_err(|_| gone())?;
-                waker();
-                answered.recv().map_err(|_| gone())?
-            }
+            Ok(operation) => ask(&operation, asked, waker)?,
             Err(e) => Reply::Failed(format!("not an operation: {e}")),
         };
         let mut answer = serde_json::to_vec(&answer)?;
         answer.push(b'\n');
         reader.get_mut().write_all(&answer)?;
+    }
+}
+
+fn ask(operation: &Operation, asked: &Sender<Asked>, waker: &Waker) -> io::Result<Reply> {
+    let gone = || io::Error::other("the app has ended");
+    loop {
+        let (reply, answered) = channel();
+        let operation = operation.clone();
+        asked.send(Asked { operation, reply }).map_err(|_| gone())?;
+        waker();
+        if let Some(reply) = answered.recv().map_err(|_| gone())? {
+            return Ok(reply);
+        }
+        thread::sleep(WHILE_MOVING);
     }
 }
 
@@ -97,7 +108,9 @@ pub(crate) fn answer(runtime: &mut Runtime, platform: &dyn Platform) {
         .as_ref()
         .and_then(|s| s.asked.try_recv().ok())
     {
-        let reply = Operator { runtime, platform }.run(&asked.operation);
+        let mut operator = Operator { runtime, platform };
+        let waits = matches!(asked.operation, Operation::Snapshot { .. }) && operator.is_moving();
+        let reply = (!waits).then(|| operator.run(&asked.operation));
         // The one who asked may have gone.
         let _ = asked.reply.send(reply);
     }

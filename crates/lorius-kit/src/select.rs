@@ -13,7 +13,7 @@ use lorius_ui::{
 use crate::button::plain;
 use crate::choice::{Choice, Choices};
 use crate::menu::{check, line, list};
-use crate::theme::{control, theme};
+use crate::theme::{control, soft, theme};
 
 pub struct Select<T> {
     common: Common,
@@ -93,6 +93,7 @@ impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
             .gap(5.0)
             .align(Align::Center)
             .text_style(theme.text)
+            .style(soft(&theme))
             .style(plain(&theme))
             .style(theme.control.clone())
             .style(theme.select.clone());

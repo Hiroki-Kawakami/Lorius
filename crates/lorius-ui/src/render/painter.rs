@@ -4,7 +4,8 @@
  */
 
 use lorius_gfx::{
-    Border, Canvas, Color, Corners, Device, ImageStyle, Point, Rect, Shadow, Shape, Size, Texture,
+    Border, Canvas, Color, Corners, Device, ImageStyle, LayerStyle, Point, Rect, Shadow, Shape,
+    Size, Texture,
 };
 
 use crate::core::style::{Icon, TextStyle};
@@ -110,6 +111,27 @@ impl Painter<'_> {
                 opacity,
             })
         })
+    }
+
+    pub(super) fn layer(&mut self, style: &LayerStyle, draw: impl FnOnce(&mut Painter)) {
+        let style = LayerStyle {
+            pivot: Point {
+                x: style.pivot.x + self.origin.x,
+                y: style.pivot.y + self.origin.y,
+            },
+            ..*style
+        };
+        let (text, device) = (&mut *self.text, self.device);
+        let (origin, opacity) = (self.origin, self.opacity);
+        self.canvas.layer(&style, |canvas| {
+            draw(&mut Painter {
+                canvas,
+                text,
+                device,
+                origin,
+                opacity,
+            });
+        });
     }
 
     /// Text in one line for each of its own, the first with its top left at `at`.

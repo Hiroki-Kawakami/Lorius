@@ -7,11 +7,12 @@
 
 mod painter;
 
-use lorius_gfx::{Border, Canvas, Color, Corners, Device, Point, Rect, Shape};
+use lorius_gfx::{Border, Canvas, Color, Corners, Device, LayerStyle, Point, Rect, Shape};
 pub use painter::Painter;
 
 use crate::behavior::field::Field;
 use crate::behavior::text_handles::HANDLE_RADIUS;
+use crate::core::animation::Drawn;
 use crate::core::geometry::RectExt;
 use crate::core::scroll::SCROLLBAR_WIDTH;
 use crate::core::style::{Condition, Visual};
@@ -45,7 +46,8 @@ fn text_color(appearance: Appearance) -> Color {
 /// Of text right in the title bar.
 pub(crate) fn title_bar_color(tree: &Tree) -> Color {
     let title_bar = tree.nodes.iter().position(|node| {
-        let kind = node.as_ref().map(|node| &node.kind);
+        let node = node.as_ref().filter(|node| !node.gone);
+        let kind = node.map(|node| &node.kind);
         matches!(
             kind,
             Some(NodeKind::Flex {
@@ -75,7 +77,7 @@ fn color_from(
 }
 
 /// The color of text in node `from`, or without one that of the system.
-fn foreground_from(tree: &Tree, from: Option<usize>) -> Color {
+pub(crate) fn foreground_from(tree: &Tree, from: Option<usize>) -> Color {
     color_from(tree, from, |visual| visual.foreground)
         .unwrap_or_else(|| text_color(tree.metrics.appearance))
 }
@@ -180,6 +182,11 @@ fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
         source: Condition::NONE,
     };
     visit(tree, source, painter, from);
+    let beside = tree.node(source).parent.map(|parent| tree.node(parent));
+    let mark = beside.and_then(|parent| parent.children.last());
+    if let Some(&mark) = mark.filter(|&&mark| tree.node(mark).marks == Some(source)) {
+        visit(tree, mark, painter, from);
+    }
     painter.origin = origin;
 }
 
@@ -212,8 +219,16 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
     if let NodeKind::Empty = node.kind {
         return;
     }
-    let condition = node.look_condition(from.source);
+    let source = tree.source_of(index, from.source);
+    let condition = node.look_condition(source);
     let visual = node.look.at(condition);
+    // The window of a dialog moves instead.
+    let moving = node.moving.as_ref().filter(|_| !tree.is_dialog(index));
+    let drawn = match moving {
+        Some(moving) => moving.drawn(tree.now, visual, from.foreground),
+        None => Drawn::still(visual),
+    };
+    let visual = &drawn.visual;
     let inherited = Inherited {
         opacity: from.opacity * visual.opacity.unwrap_or(1.0),
         foreground: visual.foreground.unwrap_or(from.foreground),
@@ -221,24 +236,66 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
         source: if node.on.state_source {
             condition
         } else {
-            from.source
+            source
         },
     };
-    if inherited.opacity <= 0.0 {
+    if inherited.opacity <= 0.0 || drawn.opacity <= 0.0 {
         return;
     }
+    let origin = painter.origin;
+    painter.origin = Point {
+        x: origin.x + drawn.offset.x,
+        y: origin.y + drawn.offset.y,
+    };
+    if drawn.is_layer() {
+        let style = LayerStyle {
+            opacity: drawn.opacity,
+            scale: drawn.scale,
+            rotation: drawn.rotation,
+            pivot: node.frame.center(),
+        };
+        painter.layer(&style, |painter| {
+            draw_node(tree, index, &drawn, inherited, painter);
+        });
+    } else {
+        draw_node(tree, index, &drawn, inherited, painter);
+    }
+    painter.origin = origin;
+}
+
+fn draw_node(
+    tree: &Tree,
+    index: usize,
+    drawn: &Drawn,
+    inherited: Inherited,
+    painter: &mut Painter,
+) {
+    let node = tree.node(index);
+    let visual = &drawn.visual;
+    let frame = drawn.size.map_or(node.frame, |size| {
+        Rect::new(node.frame.x, node.frame.y, size.width, size.height)
+    });
     painter.opacity = inherited.opacity;
-    draw_box(node, &visual, painter);
+    draw_box(frame, visual, painter);
 
     let inside = |painter: &mut Painter| {
-        draw_content(tree, index, &visual, inherited, painter);
+        draw_content(tree, index, visual, inherited, painter);
+        for (gone, by) in tree.leaving_in(index) {
+            let origin = painter.origin;
+            painter.origin = Point {
+                x: origin.x + by.x,
+                y: origin.y + by.y,
+            };
+            visit(tree, gone, painter, inherited);
+            painter.origin = origin;
+        }
         for &child in &node.children {
             if !tree.is_popover(child) {
                 visit(tree, child, painter, inherited);
             }
         }
     };
-    match node.clip_shape(&visual) {
+    match node.clip_shape(visual, frame) {
         Some((rect, radius)) => painter.clip(rect, radius, inside),
         None => inside(painter),
     }
@@ -267,7 +324,6 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
             }),
             ..Shape::default()
         };
-        let frame = node.frame;
         let ring = Rect::new(
             frame.x - grow,
             frame.y - grow,
@@ -278,10 +334,10 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
     }
 }
 
-fn draw_box(node: &Node, visual: &Visual, painter: &mut Painter) {
+fn draw_box(frame: Rect, visual: &Visual, painter: &mut Painter) {
     let radius = visual.radius.unwrap_or_default();
     if let Some(shadow) = &visual.shadow {
-        painter.shadow(node.frame, radius, shadow);
+        painter.shadow(frame, radius, shadow);
     }
     if visual.background.is_some() || visual.border.is_some() {
         let shape = Shape {
@@ -289,10 +345,10 @@ fn draw_box(node: &Node, visual: &Visual, painter: &mut Painter) {
             fill: visual.background.unwrap_or_default(),
             border: visual.border,
         };
-        painter.shape(node.frame, &shape);
+        painter.shape(frame, &shape);
     }
     if let Some(shadow) = &visual.inner_shadow {
-        painter.inner_shadow(node.frame, radius, shadow);
+        painter.inner_shadow(frame, radius, shadow);
     }
 }
 

@@ -7,9 +7,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lorius_gfx::{Point, Rect, Size};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -29,7 +30,7 @@ use super::{KEY_PANELS, WINDOWS, dispatch, proc, screen_keyboard};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::platform::{
-    Appearance, Controls, Event, Metrics, Panel, WindowEvent, WindowId, WindowOptions,
+    Appearance, Controls, Event, Metrics, Panel, PanelPose, WindowEvent, WindowId, WindowOptions,
 };
 
 const CLASS: PCWSTR = w!("LoriusWindow");
@@ -96,8 +97,17 @@ pub(super) struct OpenWindow {
     pub(super) hovered: Option<Button>,
     pub(super) pressed: Option<Button>,
     pub(super) active: bool,
+    /// The size of a panel, in pixels, while it shows at another.
+    unscaled: Option<(u32, u32)>,
     /// The shape of the pointer over the content.
     pub(super) cursor: Cursor,
+}
+
+impl OpenWindow {
+    /// The size in pixels of its picture.
+    pub(super) fn pixels(&self) -> (u32, u32) {
+        self.unscaled.unwrap_or_else(|| pixels(self.hwnd))
+    }
 }
 
 pub(super) fn register_class() {
@@ -162,6 +172,7 @@ fn create(
             hovered: None,
             pressed: None,
             active: false,
+            unscaled: None,
             cursor: Cursor::Arrow,
         })
     }
@@ -206,7 +217,7 @@ pub(super) fn open_panel(
     id: WindowId,
     parent: WindowId,
     over: HWND,
-    frame: Rect,
+    (frame, pose): (Rect, PanelPose),
     panel: Panel,
 ) -> Result<()> {
     let popup = WS_POPUP | WS_CLIPSIBLINGS;
@@ -219,15 +230,30 @@ pub(super) fn open_panel(
         Panel::Dialog { title, closable } => (
             Kind::Dialog { parent, closable },
             title,
-            (WINDOW_EX_STYLE(0), popup | WS_CAPTION | WS_SYSMENU),
+            (WS_EX_LAYERED, popup | WS_CAPTION | WS_SYSMENU),
         ),
     };
     let top = KEY_PANELS.with_borrow(|panels| panels.get(&parent)?.last().copied());
     // Owned windows stay above their owner, whichever is active.
     let owner = top.and_then(native).unwrap_or(over);
     let open = create(id, kind, &title, styles, Some(owner))?;
+    if let Kind::Dialog { .. } = kind {
+        // The app has it appear and disappear.
+        let on = BOOL::from(true);
+        let set = unsafe {
+            DwmSetWindowAttribute(
+                open.hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&raw const on).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        };
+        if let Err(e) = set {
+            eprintln!("[lorius] DWMWA_TRANSITIONS_FORCEDISABLED: {e}");
+        }
+    }
     WINDOWS.with_borrow_mut(|windows| windows.insert(id, open));
-    place_panel(parent, id, frame, SWP_FRAMECHANGED);
+    place_panel(parent, id, frame, pose, SWP_FRAMECHANGED);
     set_origin(id);
     Ok(())
 }
@@ -313,12 +339,32 @@ pub(super) fn place_panel(
     parent: WindowId,
     panel: WindowId,
     frame: Rect,
+    pose: PanelPose,
     flags: SET_WINDOW_POS_FLAGS,
 ) {
-    let Some(hwnd) = native(panel) else {
+    let Some((hwnd, kind)) = native(panel).zip(kind_of(panel)) else {
         return;
     };
-    let rect = to_screen(parent, frame);
+    let whole = to_screen(parent, frame);
+    let size = (whole.right - whole.left, whole.bottom - whole.top);
+    let unscaled = (pose.scale != 1.0).then(|| (size.0.max(1) as u32, size.1.max(1) as u32));
+    let changed = update(panel, |open| {
+        let before = std::mem::replace(&mut open.unscaled, unscaled);
+        (before.is_some() || unscaled.is_some()).then(|| open.stage.clone())
+    });
+    if let Some(stage) = changed.flatten().flatten()
+        && let Err(e) = stage.borrow_mut().set_scale(pose.scale)
+    {
+        eprintln!("[lorius] {e}");
+    }
+    if let Kind::Dialog { .. } = kind {
+        let alpha = (pose.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let set = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA) };
+        if let Err(e) = set {
+            eprintln!("[lorius] SetLayeredWindowAttributes: {e}");
+        }
+    }
+    let rect = to_screen(parent, pose.of(frame));
     let placed = unsafe {
         SetWindowPos(
             hwnd,
@@ -332,6 +378,14 @@ pub(super) fn place_panel(
     };
     if let Err(e) = placed {
         eprintln!("[lorius] placing a panel: {e}");
+    }
+}
+
+/// Has the pointer reach what is under the panel `hwnd`, which is a layered window.
+pub(super) fn let_through(hwnd: HWND) {
+    unsafe {
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT.0 as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
     }
 }
 
@@ -404,6 +458,22 @@ pub(super) fn appearance() -> Appearance {
     }
 }
 
+fn reduced_motion() -> bool {
+    let mut animates = BOOL::from(true);
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut animates).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if let Err(e) = read {
+        eprintln!("[lorius] SPI_GETCLIENTAREAANIMATION: {e}");
+    }
+    !animates.as_bool()
+}
+
 /// Has the system draw its part of the window in `appearance`.
 pub(super) fn set_dark(hwnd: HWND, appearance: Appearance) {
     let dark = BOOL::from(appearance == Appearance::Dark);
@@ -456,6 +526,7 @@ pub(super) fn window_changed(id: WindowId) {
             trailing: buttons::WIDTH * buttons.len() as f32,
         },
         appearance: appearance(),
+        reduced_motion: reduced_motion(),
     };
     let event = WindowEvent::Changed(metrics);
     dispatch(Event::Window { window: id, event });
@@ -465,7 +536,7 @@ pub(super) fn window_changed(id: WindowId) {
 pub(super) fn buttons_of(id: WindowId) -> Option<(Vec<(Button, Rect)>, Look)> {
     let open = WINDOWS.with_borrow(|windows| windows.get(&id).cloned())?;
     let (buttons, height) = open.kind.buttons();
-    let width = pixels(open.hwnd).0 as f32 / scale_of(id);
+    let width = open.pixels().0 as f32 / scale_of(id);
     let look = Look {
         active: open.active,
         maximized: unsafe { IsZoomed(open.hwnd) }.as_bool(),

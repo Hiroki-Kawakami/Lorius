@@ -130,6 +130,8 @@ pub(crate) enum Kind {
         direction: Direction,
         title_bar: bool,
         children: Vec<Element>,
+        /// With the index of the child it lies over.
+        mark: Option<(usize, Element)>,
     },
     Text {
         text: String,
@@ -424,6 +426,7 @@ pub struct Flex {
     direction: Direction,
     title_bar: bool,
     children: Vec<Element>,
+    mark: Option<(usize, Element)>,
 }
 
 impl_widget!(Flex);
@@ -436,6 +439,7 @@ fn flex<const N: usize>(direction: Direction, children: [Element; N]) -> Box<Fle
         direction,
         title_bar: false,
         children: children.into(),
+        mark: None,
     })
 }
 
@@ -492,6 +496,16 @@ impl Flex {
             .extend(children.into_iter().map(IntoElement::into_element));
         self
     }
+
+    /// Lays `mark` over child `at` and in front of all children, taking no room, such as for the
+    /// line under the one chosen. [`absolute`](ElementExt::absolute) on it is in from the edges
+    /// of that child, whose conditions it can [`inherit`](InteractExt::inherit_state). A
+    /// [`transition`](crate::transition()) of its position and size moves it to another child,
+    /// but does not hold it back where the child itself moves.
+    pub fn mark(mut self: Box<Self>, at: usize, mark: Element) -> Box<Self> {
+        self.mark = Some((at, mark.key("mark")));
+        self
+    }
 }
 
 impl Widget for Flex {
@@ -504,6 +518,7 @@ impl Widget for Flex {
             direction: self.direction,
             title_bar: self.title_bar,
             children: self.children,
+            mark: self.mark,
         };
         Built::spec(kind, self.look, self.interaction)
     }

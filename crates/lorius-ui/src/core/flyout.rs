@@ -175,7 +175,9 @@ impl Tree {
             popover = popover.fit_width();
         }
         let popover = self.reconcile(popover, old, style, owner);
-        self.node_mut(popover).parent = Some(index);
+        let node = self.node_mut(popover);
+        node.parent = Some(index);
+        node.opened_by = Some(index);
         self.node_mut(index).shown = Some(Shown { how, popover });
     }
 
@@ -204,7 +206,11 @@ impl Tree {
         if let How::Menu(_) = how {
             self.menu_return = self.focus;
         }
+        let before = self.end_popover_of(index);
         self.place_flyout(index, how, content, None);
+        if let (Some(from), Some(shown)) = (before, self.node(index).shown) {
+            self.node_mut(shown.popover).new_from = Some(from);
+        }
         if how != How::Hint {
             self.typed.0.clear();
             self.set_condition(index, Condition::OPEN, true);
@@ -239,7 +245,7 @@ impl Tree {
         let held = self
             .focus
             .is_some_and(|focus| self.path_to(focus).contains(&popover));
-        self.remove(popover);
+        self.take_away(popover);
         if !held {
             return;
         }

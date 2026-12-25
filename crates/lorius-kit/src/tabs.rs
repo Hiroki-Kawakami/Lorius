@@ -8,13 +8,14 @@ use std::rc::Rc;
 
 use lorius_gfx::Color;
 use lorius_ui::{
-    Align, Built, Button, Common, Condition, Edges, Element, ElementExt, EventCx, Icon, Insets,
-    Interact, InteractExt, Interaction, Justify, Look, Paint, PaintExt, PointerKind, Style,
+    Align, Animated, Built, Button, Common, Condition, Edges, Element, ElementExt, EventCx, Icon,
+    Insets, Interact, InteractExt, Interaction, Justify, Look, Paint, PaintExt, PointerKind, Style,
     TextStyle, ViewCx, Visual, Widget, column, icon, row, strip_tab, style, tab_strip, text,
+    transition,
 };
 
 use crate::slider::part;
-use crate::theme::{TabStyles, Theme, off, rim, theme};
+use crate::theme::{TabStyles, Theme, off, rim, soft, theme};
 
 type Handler = Rc<dyn Fn(&mut EventCx)>;
 type ChangeHandler<K> = Rc<dyn Fn(K, &mut EventCx)>;
@@ -58,7 +59,7 @@ impl Dress {
         // The dot has the color of the name.
         let inked = |ink: fn(Visual, Color) -> Visual| {
             let chosen = move |v| ink(v, chosen);
-            style()
+            soft(theme)
                 .when(Condition::NONE, |v| ink(v, colors.ink_secondary))
                 .when(Condition::HOVER_WITHIN, |v| ink(v, colors.ink))
                 .when(Condition::SELECTED, chosen)
@@ -66,7 +67,7 @@ impl Dress {
                 .when(Condition::SELECTED | Condition::PRESSED, chosen)
                 .when(Condition::DISABLED, |v| ink(v, colors.ink_faint))
         };
-        let fill = style()
+        let fill = soft(theme)
             .when(Condition::HOVER_WITHIN, |v| v.background(hovered))
             .when(Condition::PRESSED, |v| v.background(gloss.face_pressed))
             .when(Condition::FOCUS_VISIBLE, |v| {
@@ -109,10 +110,15 @@ impl Dress {
                 });
             }
             Kind::Underlined => {
-                dress.mark = dress.mark.radius(1.0).absolute(Edges {
-                    top: None,
-                    ..edges(2.0, 0.0)
-                });
+                let moves = Animated::POSITION | Animated::SIZE;
+                dress.mark = dress
+                    .mark
+                    .radius(1.0)
+                    .absolute(Edges {
+                        top: None,
+                        ..edges(2.0, 0.0)
+                    })
+                    .animate(transition(moves, theme.motion.slide));
             }
             Kind::Filled => {
                 let tint = |strength| move |v: Visual| v.background(colors.accent.alpha(strength));
@@ -292,9 +298,6 @@ impl<K: 'static> Widget for Tab<K> {
                 ..edges(0.0, 0.0)
             }));
         }
-        if is_selected {
-            layers.push(dress.mark());
-        }
 
         let mut element = row([]).children(layers).max_width(176.0);
         if dress.tab.layout.min_width.is_some() {
@@ -321,7 +324,7 @@ fn centered(shown: Element, at: Edges) -> Element {
 fn close_button(theme: &Theme, close: Handler, choose: Option<Handler>) -> Element {
     let colors = &theme.colors;
     let shown = |v: Visual| v.opacity(1.0);
-    let look = style()
+    let look = soft(theme)
         .size(CLOSE, CLOSE)
         .align(Align::Center)
         .justify(Justify::Center)
@@ -471,7 +474,10 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
                 None => tab,
             }
         });
-        let mut strip = tab_strip(self.active, tabs).drop_line(2.0, theme.colors.accent);
+        let dress = Dress::of_tabs(&theme, kind);
+        let mut strip = tab_strip(self.active, tabs)
+            .drop_line(2.0, theme.colors.accent)
+            .mark(dress.mark());
         if let Some(handler) = on_change.clone() {
             strip = strip.on_change(move |id, cx| handler(id, cx));
         }
@@ -500,9 +506,7 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
             top: None,
             ..edges(0.0, 0.0)
         });
-        let mut element = column([line, strip])
-            .style(Dress::of_tabs(&theme, kind).whole)
-            .look(self.look);
+        let mut element = column([line, strip]).style(dress.whole).look(self.look);
         *element.interaction_mut() = self.interaction;
         element.into()
     }

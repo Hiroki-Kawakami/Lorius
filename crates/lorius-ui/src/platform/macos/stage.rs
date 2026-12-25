@@ -16,7 +16,7 @@ use objc2_io_surface::{
     IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace, kIOSurfaceHeight,
     kIOSurfacePixelFormat, kIOSurfaceWidth,
 };
-use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
+use objc2_quartz_core::{CALayer, CATransaction, kCAGravityResize, kCAGravityTopLeft};
 
 use super::{WINDOWS, on_main};
 use crate::platform::{Frame, WindowId};
@@ -52,6 +52,18 @@ impl Stage {
             last: 0,
             shown: 0,
         }
+    }
+
+    /// Whether pictures fill the layer whatever its size.
+    pub(super) fn stretch(&self, on: bool) {
+        let gravity = unsafe {
+            if on {
+                kCAGravityResize
+            } else {
+                kCAGravityTopLeft
+            }
+        };
+        self.layer.setContentsGravity(gravity);
     }
 
     /// Returns false when every buffer is in use.

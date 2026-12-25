@@ -17,7 +17,7 @@ struct Sprite_0
     uint clip_0;
     uint kind_0;
     uint nearest_0;
-    uint padding_0;
+    float turn_0;
 };
 
 StructuredBuffer<Sprite_0 > sprites_0 : register(t4);
@@ -27,7 +27,7 @@ struct Clip_0
     float4 rect_1;
     float4 radii_1;
     uint parent_0;
-    uint3 padding_1;
+    uint3 padding_0;
 };
 
 StructuredBuffer<Clip_0 > clips_0 : register(t1);

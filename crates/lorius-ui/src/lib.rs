@@ -24,6 +24,10 @@ pub use behavior::tabs::{StripTab, TabStrip, strip_tab, tab_strip};
 pub use behavior::text_area::{TextArea, text_area};
 pub use behavior::text_input::{TextInput, text_input};
 pub use behavior::toggle::{Toggle, ToggleExt};
+pub use core::animation::{
+    Animated, Animation, Appear, Disappear, Easing, Keyframes, Motion, Pose, StateAnimation,
+    Transition, appear, disappear, keyframes, transition,
+};
 pub use core::app::{App, WindowHandle, run};
 pub use core::arrange::{Arrange, Arranged, Children, arranged};
 pub use core::collection::{

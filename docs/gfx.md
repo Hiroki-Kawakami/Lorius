@@ -44,7 +44,7 @@ Colors are sRGB-encoded and blend as encoded, as in browsers and design tools. T
 ### Boxes
 
 - The border lies inside the edge and over the fill: a translucent border shows the fill under it.
-- Fills and borders are a color or a `LinearGradient` of up to 4 colors, whose angle is in degrees clockwise from upward, as in CSS. `LinearGradient::length` turns a distance in points into a stop. `ends_within` limits what is at the ends of a gradient of 4 colors to a number of points, whatever the size of the box.
+- Fills and borders are a color or a `LinearGradient` of up to 4 colors, whose angle is in degrees clockwise from upward, as in CSS. `LinearGradient::length` turns a distance in points into a stop. `ends_within` limits what is at the ends of a gradient of 4 colors to a number of points, whatever the size of the box. `Fill::mix` is a fill between two others.
 - Radii that do not fit are scaled down together, as in CSS.
 
 ### Thin lines
@@ -60,6 +60,10 @@ A border, or a side of a box, thinner than a pixel is drawn a whole pixel wide, 
 ### Clips
 
 `Canvas::clip` takes a function and clips what it draws. Clips nest to any depth, and each can have rounded corners.
+
+### Layers
+
+`Canvas::layer` takes a function too, and draws what it draws as one picture: faded, scaled and turned as a whole, by a `LayerStyle`. Parts that overlap do not show through each other as the layer fades. What is drawn before the layer is scaled is at the pixels it would have without it, so a layer that is scaled or turned is filtered. Each layer takes a texture as large as what shows of it while it is drawn, so only what needs one is to be in one.
 
 ### Masks
 

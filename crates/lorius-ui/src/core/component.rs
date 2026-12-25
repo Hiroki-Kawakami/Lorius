@@ -114,7 +114,7 @@ impl InitCx<'_> {
     }
 
     /// Makes `value` the one the components below find for its type.
-    pub fn provide<T: Clone + 'static>(&mut self, value: T) {
+    pub fn provide<T: Clone + PartialEq + 'static>(&mut self, value: T) {
         self.tree.provide(self.id, value);
     }
 
@@ -200,8 +200,10 @@ impl ViewCx<'_> {
         self.tree.find(self.id)
     }
 
-    /// Makes `value` the one this component and those below find for its type.
-    pub fn provide<T: Clone + 'static>(&mut self, value: T) {
+    /// Makes `value` the one this component and those below find for its type. When it is not
+    /// equal to that of the last view, such as another theme, the window looks as this view says
+    /// at once, without the [`transition`](crate::transition())s to there.
+    pub fn provide<T: Clone + PartialEq + 'static>(&mut self, value: T) {
         self.tree.provide(self.id, value);
     }
 
@@ -214,6 +216,8 @@ impl ViewCx<'_> {
 #[derive(Clone)]
 pub struct WindowInfo {
     pub appearance: State<Appearance>,
+    /// Whether the user asks the system for less to move about. Nothing heeds it by itself.
+    pub reduced_motion: State<bool>,
     /// Layout keeps clear of it with [`safe_area`](crate::ElementExt::safe_area) without
     /// running views again.
     pub safe_area: State<SafeArea>,

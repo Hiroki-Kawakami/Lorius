@@ -14,7 +14,7 @@ use lorius_ui::{
 
 use crate::choice::{Choice, Choices};
 use crate::tabs::{Dress, Kind, edges};
-use crate::theme::{TabStyles, Theme, WHITE, control, face, fainter, off, rim, theme};
+use crate::theme::{TabStyles, Theme, WHITE, control, face, fainter, off, rim, soft, theme};
 
 pub struct Segmented<T> {
     common: Common,
@@ -100,7 +100,7 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             }
             let shown = row([]).children(shown).style(line_up());
             let item = match &dress {
-                Some(dress) => underlined(dress, shown, chosen),
+                Some(dress) => underlined(dress, shown),
                 None => shown.style(segment(&theme)).style(styles.item.clone()),
             };
             let tell = tell.clone();
@@ -124,6 +124,10 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             }
             items.push(item);
         }
+        let mut element = row([]).children(items);
+        if let Some((dress, chosen)) = dress.as_ref().zip(choose.chosen) {
+            element = element.mark(chosen, dress.mark());
+        }
         let whole = match dress {
             Some(dress) => dress.whole,
             None => control()
@@ -133,7 +137,7 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
                 .style(style().padding(2.0).gap(1.0))
                 .style(styles.whole.clone()),
         };
-        let mut element = row([]).children(items).style(whole).look(self.look);
+        element = element.style(whole).look(self.look);
         *element.interaction_mut() = self.interaction;
         element
             .value(&value)
@@ -165,14 +169,13 @@ fn line_up() -> Style {
         .justify(Justify::Center)
 }
 
-/// `shown` with what is behind it and, if it is chosen, the line.
-fn underlined(dress: &Dress, mut shown: Box<Flex>, chosen: bool) -> Box<Flex> {
+/// `shown` with what is behind it.
+fn underlined(dress: &Dress, mut shown: Box<Flex>) -> Box<Flex> {
     let mut tab = dress.tab.clone();
     if let Some(padding) = tab.layout.padding.take() {
         shown = shown.padding_insets(padding);
     }
     row([dress.fill(), shown])
-        .children(chosen.then(|| dress.mark()))
         .grow(1.0)
         .style(tab)
         .state_source()
@@ -181,7 +184,7 @@ fn underlined(dress: &Dress, mut shown: Box<Flex>, chosen: bool) -> Box<Flex> {
 fn segment(theme: &Theme) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     let chosen = |v: Visual| v.foreground(WHITE).background(colors.accent_solid);
-    style()
+    soft(theme)
         .padding_xy(8.0, 0.0)
         .radius(3.0)
         .text_style(TextStyle {

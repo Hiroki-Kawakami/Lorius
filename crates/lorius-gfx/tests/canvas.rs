@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use common::{Gpu, assert_golden};
 use lorius_gfx::{
-    Alpha, Border, Canvas, Color, Corners, Fill, Filter, ImageStyle, LinearGradient, Point, Rect,
-    Shadow, Shape, Texture, TextureFormat,
+    Alpha, Border, Canvas, Color, Corners, Fill, Filter, ImageStyle, LayerStyle, LinearGradient,
+    Point, Rect, Shadow, Shape, Texture, TextureFormat,
 };
 
 const DARK: Color = Color::rgb(0x1b1d1f);
@@ -367,4 +367,99 @@ fn drawing_without_clearing_keeps_what_is_there() {
     let image = common::Image::from_bgra(4, 4, target.read());
     assert_eq!(image.at(0, 0), [255, 255, 255, 255]);
     assert_eq!(image.at(3, 0), [0x3a, 0x6f, 0xb5, 255]);
+}
+
+#[test]
+fn layers() {
+    golden_at_scales("layers", 160.0, 60.0, DARK, |_, canvas| {
+        let show = |canvas: &mut Canvas, x: f32, style: LayerStyle| {
+            let pivot = Point {
+                x: x + 16.0,
+                y: 30.0,
+            };
+            canvas.layer(&LayerStyle { pivot, ..style }, |canvas| {
+                let shape = |fill: Color| Shape {
+                    radius: Corners::all(5.0),
+                    fill: fill.into(),
+                    border: None,
+                };
+                let below = Rect::new(x, 18.0, 24.0, 16.0);
+                let shadow = Shadow {
+                    offset: Point { x: 0.0, y: 2.0 },
+                    blur: 4.0,
+                    color: BLACK,
+                };
+                canvas.shadow(below, Corners::all(5.0), &shadow);
+                canvas.shape(below, &shape(BLUE));
+                canvas.shape(Rect::new(x + 8.0, 26.0, 24.0, 16.0), &shape(WHITE));
+            });
+        };
+        let style = LayerStyle::default();
+        show(
+            canvas,
+            4.0,
+            LayerStyle {
+                opacity: 0.5,
+                ..style
+            },
+        );
+        show(
+            canvas,
+            44.0,
+            LayerStyle {
+                scale: 0.7,
+                ..style
+            },
+        );
+        show(
+            canvas,
+            84.0,
+            LayerStyle {
+                rotation: 30.0,
+                ..style
+            },
+        );
+        let clip = Rect::new(124.0, 12.0, 20.0, 30.0);
+        canvas.clip(clip, Corners::all(8.0), |canvas| {
+            show(
+                canvas,
+                124.0,
+                LayerStyle {
+                    scale: 1.2,
+                    opacity: 0.8,
+                    ..style
+                },
+            );
+        });
+    });
+}
+
+#[test]
+fn a_layer_that_changes_nothing_is_as_without_it() {
+    let gpu = Gpu::new();
+    let draw = |canvas: &mut Canvas| {
+        let outer = Rect::new(3.0, 3.0, 30.0, 20.0);
+        canvas.clip(outer, Corners::all(6.0), |canvas| {
+            let shape = Shape {
+                radius: Corners::all(4.0),
+                fill: BLUE.into(),
+                border: border(1.0, WHITE),
+            };
+            canvas.shape(Rect::new(5.3, 5.0, 40.0, 12.0), &shape);
+        });
+    };
+    let (mut plain, mut layered) = (Canvas::new(1.5), Canvas::new(1.5));
+    draw(&mut plain);
+    layered.layer(&LayerStyle::default(), |canvas| {
+        canvas.layer(&LayerStyle::default(), draw);
+    });
+    let (plain, layered) = (
+        gpu.draw(60, 40, DARK, &plain),
+        gpu.draw(60, 40, DARK, &layered),
+    );
+    for (x, y) in (0..60).flat_map(|x| (0..40).map(move |y| (x, y))) {
+        let (a, b) = (plain.at(x, y), layered.at(x, y));
+        let near = a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near, "at ({x}, {y}): {b:?} instead of {a:?}");
+    }
 }

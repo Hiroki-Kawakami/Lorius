@@ -119,7 +119,7 @@ impl Tree {
         if let Some(host) = self.node(index).parent {
             self.node_mut(host).dialogs.retain(|d| d.popover != index);
         }
-        self.remove(index);
+        self.take_away(index);
         if self.focus.is_none() {
             let back = back.filter(|&back| self.takes_focus(back));
             self.return_focus(back.or_else(|| self.modal()));

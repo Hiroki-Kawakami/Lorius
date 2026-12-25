@@ -96,7 +96,8 @@ pub enum Operation {
     Type { text: String },
     /// Has an input method compose `text` in the field with the focus.
     Compose { text: String },
-    /// Writes a picture of a window as PNG.
+    /// Writes a picture of a window as PNG. Asked from outside the app, it waits for motions that
+    /// have an end.
     Snapshot {
         path: PathBuf,
         /// A window. Without it, the one that got input last.
@@ -158,6 +159,13 @@ impl Operator<'_> {
         let reply = self.try_run(operation).unwrap_or_else(Reply::Failed);
         self.settle();
         reply
+    }
+
+    /// Whether a window shows a motion that has an end.
+    pub(super) fn is_moving(&mut self) -> bool {
+        self.settle();
+        let mut windows = self.runtime.windows.values();
+        windows.any(|window| window.tree.moving)
     }
 
     fn try_run(&mut self, operation: &Operation) -> Result<Reply, String> {

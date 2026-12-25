@@ -10,7 +10,7 @@ use lorius_ui::{
     Interaction, Look, Paint, PaintExt, ViewCx, Widget, column, row, style,
 };
 
-use crate::checkbox::{SIDE, beside, square_with, tick};
+use crate::checkbox::{SIDE, beside, square_with, tick, ticking};
 use crate::choice::{Choice, Choices};
 use crate::theme::{WHITE, theme};
 
@@ -83,6 +83,7 @@ impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
                 .radius(2.5)
                 .background(WHITE)
                 .when(Condition::DISABLED, |v| v.background(faint))
+                .animate(ticking(&theme))
                 .style(styles.dot.clone());
             let dot = row([]).style(dot).inherit_state(Condition::DISABLED);
             let circle = square_with(circle, chosen.then_some(dot));

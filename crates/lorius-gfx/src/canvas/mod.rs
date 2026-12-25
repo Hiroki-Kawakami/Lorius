@@ -12,9 +12,11 @@ use instance::{
     ClipInstance, DROP_SHADOW, GradientInstance, INNER_SHADOW, MASK, NONE, PREMULTIPLIED, SHAPE,
     STRAIGHT, ShapeInstance, SpriteInstance,
 };
-use pixels::{intersection, is_empty, radii, snap, thinned};
+use pixels::{around_turned, intersection, is_empty, radii, snap, thinned, union};
 pub use renderer::Renderer;
-pub use style::{Alpha, Border, Fill, Filter, ImageStyle, LinearGradient, Shadow, Shape};
+pub use style::{
+    Alpha, Border, Fill, Filter, ImageStyle, LayerStyle, LinearGradient, Shadow, Shape,
+};
 
 use crate::{Color, Corners, Point, Rect, Texture};
 
@@ -27,6 +29,8 @@ pub struct Canvas {
     sprites: Vec<SpriteInstance>,
     batches: Vec<Batch>,
     clip: CurrentClip,
+    /// The pixels that what was drawn reaches.
+    reach: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +49,12 @@ struct Batch {
 enum BatchKind {
     Shapes,
     Sprites(Texture),
+    /// Drawn first, into a texture of so many pixels.
+    Layer(Box<Canvas>, (u32, u32)),
 }
+
+/// The longest side of a texture any GPU can draw into.
+const LAYER_MAX: f32 = 16384.0;
 
 impl Canvas {
     /// `scale` is physical pixels per point.
@@ -62,6 +71,7 @@ impl Canvas {
                 index: NONE,
                 bounds: None,
             },
+            reach: None,
         }
     }
 
@@ -152,7 +162,7 @@ impl Canvas {
                     Alpha::Premultiplied => PREMULTIPLIED,
                 },
                 nearest: (style.filter == Filter::Nearest).into(),
-                padding: 0,
+                turn: 0.0,
             },
         );
     }
@@ -174,7 +184,7 @@ impl Canvas {
                 clip: self.clip.index,
                 kind: MASK,
                 nearest: (rect[2] == src.width && rect[3] == src.height).into(),
-                padding: 0,
+                turn: 0.0,
             },
         );
     }
@@ -196,6 +206,88 @@ impl Canvas {
         let result = draw(self);
         self.clip = outer;
         result
+    }
+
+    /// Draws what `draw` adds as one picture, changed as a whole by `style`: where it overlaps
+    /// itself it does not show through as it fades.
+    pub fn layer<R>(&mut self, style: &LayerStyle, draw: impl FnOnce(&mut Self) -> R) -> R {
+        let mut inner = Self::new(self.scale);
+        let result = draw(&mut inner);
+        let Some(reach) = inner.reach else {
+            return result;
+        };
+        let turn = style.rotation.to_radians();
+        let pivot = [style.pivot.x * self.scale, style.pivot.y * self.scale];
+        let area = match self.clip.bounds {
+            Some([x, y, width, height]) if turn == 0.0 && style.scale > 0.0 => {
+                let before = |at: f32, pivot: f32| pivot + (at - pivot) / style.scale;
+                let (x, y) = (before(x, pivot[0]), before(y, pivot[1]));
+                let seen = [x, y, width / style.scale, height / style.scale];
+                intersection(reach, seen)
+            }
+            _ => reach,
+        };
+        // With a clear pixel around it, for its edges to be smooth wherever they land.
+        let [left, top] = [area[0].floor() - 1.0, area[1].floor() - 1.0];
+        let side = |start: f32, length: f32, from: f32| {
+            ((start + length).ceil() + 1.0 - from).clamp(1.0, LAYER_MAX)
+        };
+        let (width, height) = (side(area[0], area[2], left), side(area[1], area[3], top));
+        if is_empty(area) || style.scale <= 0.0 || style.opacity <= 0.0 {
+            return result;
+        }
+        inner.shift([-left, -top]);
+        let (sin, cos) = turn.sin_cos();
+        let middle = [
+            (left + width / 2.0 - pivot[0]) * style.scale,
+            (top + height / 2.0 - pivot[1]) * style.scale,
+        ];
+        let middle = [
+            pivot[0] + middle[0] * cos - middle[1] * sin,
+            pivot[1] + middle[0] * sin + middle[1] * cos,
+        ];
+        let (wide, high) = (width * style.scale, height * style.scale);
+        let rect = [middle[0] - wide / 2.0, middle[1] - high / 2.0, wide, high];
+        let instance = SpriteInstance {
+            rect,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: [style.opacity; 4],
+            radii: [0.0; 4],
+            clip: self.clip.index,
+            kind: PREMULTIPLIED,
+            nearest: (turn == 0.0 && style.scale == 1.0).into(),
+            turn,
+        };
+        self.reaches(around_turned(rect, turn));
+        self.sprites.push(instance);
+        self.batches.push(Batch {
+            kind: BatchKind::Layer(Box::new(inner), (width as u32, height as u32)),
+            first: self.sprites.len() - 1,
+            count: 1,
+        });
+        result
+    }
+
+    /// Moves everything by whole pixels.
+    fn shift(&mut self, [x, y]: [f32; 2]) {
+        let shapes = self.shapes.iter_mut();
+        let boxes = shapes.flat_map(|shape| [&mut shape.rect, &mut shape.caster]);
+        let sprites = self.sprites.iter_mut().map(|sprite| &mut sprite.rect);
+        let clips = self.clips.iter_mut().map(|clip| &mut clip.rect);
+        for rect in boxes.chain(sprites).chain(clips) {
+            rect[0] += x;
+            rect[1] += y;
+        }
+    }
+
+    fn reaches(&mut self, rect: [f32; 4]) {
+        let rect = match self.clip.bounds {
+            Some(bounds) => intersection(bounds, rect),
+            None => rect,
+        };
+        if !is_empty(rect) {
+            self.reach = Some(self.reach.map_or(rect, |reach| union(reach, rect)));
+        }
     }
 
     fn hidden(&self, rect: [f32; 4]) -> bool {
@@ -257,6 +349,7 @@ impl Canvas {
     }
 
     fn push_shape(&mut self, instance: ShapeInstance) {
+        self.reaches(instance.rect);
         self.shapes.push(instance);
         match self.batches.last_mut() {
             Some(batch) if matches!(batch.kind, BatchKind::Shapes) => batch.count += 1,
@@ -269,6 +362,7 @@ impl Canvas {
     }
 
     fn push_sprite(&mut self, texture: &Texture, instance: SpriteInstance) {
+        self.reaches(instance.rect);
         self.sprites.push(instance);
         match self.batches.last_mut() {
             Some(Batch {

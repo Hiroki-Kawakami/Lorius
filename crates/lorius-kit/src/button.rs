@@ -10,7 +10,7 @@ use lorius_ui::{
     text,
 };
 
-use crate::theme::{BLACK, Theme, WHITE, control, face, face_under, fainter, rim, theme};
+use crate::theme::{BLACK, Theme, WHITE, control, face, face_under, fainter, rim, soft, theme};
 
 const NO_SHEEN: [f32; 3] = [0.0; 3];
 
@@ -107,7 +107,8 @@ impl Widget for Button {
             .text_style(TextStyle {
                 weight: 500,
                 ..theme.text
-            });
+            })
+            .style(soft(&theme));
         let all = |under: Style| {
             under
                 .style(theme.control.clone())

@@ -59,6 +59,7 @@ pub struct TabStrip<K> {
     on_change: Option<ChangeHandler<K>>,
     on_reorder: Option<ReorderHandler<K>>,
     line: (f32, Color),
+    mark: Option<Element>,
 }
 
 /// `tabs` side by side. Where they lack room, those with a [`min_width`](ElementExt::min_width)
@@ -83,6 +84,7 @@ pub fn tab_strip<K: Clone + Eq + Hash + 'static>(
         on_change: None,
         on_reorder: None,
         line: (2.0, Color::rgb(0x3d7eff)),
+        mark: None,
     })
 }
 
@@ -111,6 +113,12 @@ impl<K> TabStrip<K> {
     /// How thick the line is that shows where a dragged tab would go, and its color.
     pub fn drop_line(mut self: Box<Self>, width: f32, color: Color) -> Box<Self> {
         self.line = (width, color);
+        self
+    }
+
+    /// Lays `element` over the tab that is active, as [`Flex::mark`](crate::Flex::mark) does.
+    pub fn mark(mut self: Box<Self>, element: Element) -> Box<Self> {
+        self.mark = Some(element);
         self
     }
 
@@ -221,7 +229,11 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
             }
             tabs.push(element);
         }
-        let line = scroll(Direction::Row, row([]).children(tabs))
+        let mut tabs = row([]).children(tabs);
+        if let Some((chosen, mark)) = choose.chosen.zip(self.mark) {
+            tabs = tabs.mark(chosen, mark);
+        }
+        let line = scroll(Direction::Row, tabs)
             .any_wheel()
             .shrinks()
             .scrollbar(Color::TRANSPARENT)

@@ -85,5 +85,5 @@ pub(super) struct SpriteInstance {
     pub(super) clip: u32,
     pub(super) kind: u32,
     pub(super) nearest: u32,
-    pub(super) padding: u32,
+    pub(super) turn: f32,
 }

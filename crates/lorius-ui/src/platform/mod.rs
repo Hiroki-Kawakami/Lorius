@@ -106,6 +106,8 @@ pub(crate) struct Metrics {
     pub(crate) safe_area: SafeArea,
     pub(crate) controls: Controls,
     pub(crate) appearance: Appearance,
+    /// The user asked the system for less to move about.
+    pub(crate) reduced_motion: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +116,33 @@ pub(crate) enum Panel {
     Popover,
     /// In the system's frame, taking the keyboard.
     Dialog { title: String, closable: bool },
+}
+
+/// How a panel shows, with all the system draws of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PanelPose {
+    pub(crate) offset: Point,
+    pub(crate) scale: f32,
+    pub(crate) opacity: f32,
+}
+
+impl PanelPose {
+    pub(crate) const REST: Self = Self {
+        offset: Point { x: 0.0, y: 0.0 },
+        scale: 1.0,
+        opacity: 1.0,
+    };
+
+    /// Where a panel at `frame` shows, scaled around its middle.
+    pub(crate) fn of(&self, frame: Rect) -> Rect {
+        let (width, height) = (frame.width * self.scale, frame.height * self.scale);
+        Rect::new(
+            frame.x + self.offset.x + (frame.width - width) / 2.0,
+            frame.y + self.offset.y + (frame.height - height) / 2.0,
+            width,
+            height,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,11 +487,18 @@ pub(crate) trait Platform {
 
     /// A window over `parent`, moving with it, at `frame` in the parent's coordinates. Its
     /// events come as its own, in its coordinates.
-    fn open_panel(&self, parent: WindowId, frame: Rect, panel: Panel) -> WindowId;
+    fn open_panel(&self, parent: WindowId, frame: Rect, pose: PanelPose, panel: Panel) -> WindowId;
 
+    /// Where it shows.
     fn panel_frame(&self, parent: WindowId, panel: WindowId) -> Option<Rect>;
 
-    fn set_panel_frame(&self, parent: WindowId, panel: WindowId, frame: Rect);
+    /// Puts `panel` at `frame`. Only a dialog has another pose than at rest. What is drawn of it
+    /// is as large as `frame` all along.
+    fn place_panel(&self, parent: WindowId, panel: WindowId, frame: Rect, pose: PanelPose);
+
+    /// Gives the keyboard of a dialog that is about to go to what is under it, and has it take no
+    /// input any more.
+    fn retire_panel(&self, panel: WindowId);
 
     /// The height of the title bar of a closable dialog, and its buttons.
     fn dialog_title_bar(&self) -> (f32, Controls);

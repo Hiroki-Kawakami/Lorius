@@ -3,6 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+pub(crate) mod animation;
 pub(crate) mod app;
 pub(crate) mod arrange;
 pub(crate) mod carry;
@@ -19,6 +20,7 @@ mod gesture;
 pub(crate) mod items;
 pub(crate) mod keymap;
 pub(crate) mod layout;
+pub(crate) mod moving;
 pub(crate) mod popover;
 pub(crate) mod safe_area;
 pub(crate) mod scroll;

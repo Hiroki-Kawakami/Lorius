@@ -62,6 +62,37 @@ impl TestApp {
         self.advance(Duration::ZERO);
     }
 
+    /// Whether the first window shows a motion that has an end, and one that has none.
+    #[cfg(test)]
+    pub(crate) fn motions(&self) -> (bool, bool) {
+        let tree = &self.first_window().tree;
+        (tree.moving, tree.cycling)
+    }
+
+    #[cfg(test)]
+    fn first_window(&self) -> &crate::core::window::Window {
+        self.runtime.windows.values().next().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panels(&self) -> Vec<crate::platform::WindowId> {
+        self.first_window().panels()
+    }
+
+    /// The colors the first window now has at points in it, as BGRA, premultiplied.
+    #[cfg(test)]
+    pub(crate) fn colors<const N: usize>(&mut self, at: [(f32, f32); N]) -> [[u8; 4]; N] {
+        let window = self.runtime.windows.values().next().unwrap();
+        let picture = window.picture(&mut self.runtime.drawing);
+        let (width, _, pixels) = picture.unwrap();
+        let scale = window.tree.metrics.scale;
+        at.map(|(x, y)| {
+            let (x, y) = ((x * scale) as usize, (y * scale) as usize);
+            let start = (y * width as usize + x) * 4;
+            pixels[start..start + 4].try_into().unwrap()
+        })
+    }
+
     fn deliver(&mut self) {
         let runtime = &mut self.runtime;
         self.platform
@@ -168,7 +199,7 @@ impl TestApp {
         self.run(Operation::Compose { text: text.into() });
     }
 
-    /// Writes a picture of the window as PNG. It needs a GPU.
+    /// Writes a picture of the window as PNG, as it is amid what moves. It needs a GPU.
     #[track_caller]
     pub fn snapshot(&mut self, path: impl AsRef<Path>) {
         self.run(Operation::Snapshot {
@@ -183,6 +214,11 @@ impl TestApp {
 
     pub fn set_appearance(&mut self, appearance: Appearance) {
         self.change(|metrics| metrics.appearance = appearance);
+    }
+
+    /// Has the user ask the system for less to move about.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.change(|metrics| metrics.reduced_motion = reduced);
     }
 
     /// Has the system lie over the edges of the window.

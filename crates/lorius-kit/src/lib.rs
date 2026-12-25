@@ -52,7 +52,8 @@ pub use text_area::{TextArea, text_area};
 pub use text_field::{TextField, copy_menu, text_field};
 pub use theme::{
     ButtonGroupStyles, CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuStyles, MeterStyles,
-    RadioStyles, SegmentedStyles, SliderStyles, SwitchStyles, TabStyles, TabsStyles, Theme, theme,
+    Motions, RadioStyles, SegmentedStyles, SliderStyles, SwitchStyles, TabStyles, TabsStyles,
+    Theme, theme,
 };
 pub use tooltip::TooltipExt;
 

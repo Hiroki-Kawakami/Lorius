@@ -4,9 +4,11 @@
  */
 
 use std::ops::{BitAnd, BitOr};
+use std::rc::Rc;
 
 use lorius_gfx::{Border, Color, Corners, Fill, Point, Shadow};
 
+use crate::core::animation::{Animation, Entrance, Keyframes, Motion, StateAnimation};
 use crate::core::geometry::{Insets, SafeArea, Sides};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -103,6 +105,10 @@ optional_fields!(
         scrollbar: Color,
         selection: Color,
         placeholder: Color,
+        color_motion: Motion,
+        position_motion: Motion,
+        size_motion: Motion,
+        keyframes: Rc<Keyframes>,
     }
 );
 
@@ -114,6 +120,13 @@ macro_rules! visual_methods {
                 $set;
                 self
             })*
+
+            /// Moves the element for as long as the condition holds, or on the way into it.
+            /// What the condition sets to appear or disappear with would be too late.
+            pub fn animate(mut self, animation: impl StateAnimation) -> Self {
+                animation.put_state(&mut self);
+                self
+            }
         }
 
         impl Style {
@@ -136,6 +149,12 @@ macro_rules! visual_methods {
                 condition: Condition,
                 change: impl FnOnce(Visual) -> Visual,
             ) -> Self;
+
+            /// Moves the element with a [`transition`](crate::transition()),
+            /// [`appear`](crate::appear()), [`disappear`](crate::disappear()) or
+            /// [`keyframes`](crate::keyframes()). Those of different kinds go together, as do
+            /// transitions of different things.
+            fn animate(self, animation: impl Animation) -> Self;
 
             /// The style of the text on the element and inside it, where nothing closer sets one.
             fn text_style(self, style: TextStyle) -> Self;
@@ -160,6 +179,11 @@ macro_rules! visual_methods {
                 change: impl FnOnce(Visual) -> Visual,
             ) -> Self {
                 self.look_mut().change(condition, change(Visual::default()));
+                self
+            }
+
+            fn animate(mut self, animation: impl Animation) -> Self {
+                animation.put(self.look_mut());
                 self
             }
 
@@ -215,9 +239,37 @@ pub struct Look {
     /// From the weakest condition to the strongest, each once.
     pub(crate) when: Vec<(Condition, Visual)>,
     pub(crate) text_style: Option<TextStyle>,
+    pub(crate) appear: Option<Entrance>,
+    pub(crate) disappear: Option<Entrance>,
 }
 
 impl Look {
+    /// Whether anything but coming and going may move.
+    pub(crate) fn moves(&self) -> bool {
+        let moves = |visual: &Visual| {
+            visual.color_motion.is_some()
+                || visual.position_motion.is_some()
+                || visual.size_motion.is_some()
+                || visual.keyframes.is_some()
+        };
+        moves(&self.visual) || self.when.iter().any(|(_, visual)| moves(visual))
+    }
+
+    /// The motion `of` says for going from `before` to `now`: that of the strongest condition
+    /// that newly holds and sets one, or else what is set for all.
+    pub(crate) fn motion(
+        &self,
+        before: Condition,
+        now: Condition,
+        of: impl Fn(&Visual) -> Option<Motion>,
+    ) -> Motion {
+        let new = |c: Condition| now.contains(c) && !before.contains(c);
+        let mut when = self.when.iter().rev().filter(|(c, _)| new(*c));
+        when.find_map(|(_, visual)| of(visual))
+            .or_else(|| of(&self.at(Condition::NONE)))
+            .unwrap_or(Motion::NONE)
+    }
+
     fn change(&mut self, condition: Condition, change: Visual) {
         match self.when.binary_search_by_key(&condition.0, |(c, _)| c.0) {
             Ok(at) => {
@@ -234,6 +286,8 @@ impl Look {
             self.change(condition, change);
         }
         self.text_style = look.text_style.or(self.text_style);
+        self.appear = look.appear.or(self.appear);
+        self.disappear = look.disappear.or(self.disappear);
     }
 
     pub(crate) fn at(&self, condition: Condition) -> Visual {
@@ -264,6 +318,12 @@ impl Style {
     /// See [`PaintExt::when`].
     pub fn when(mut self, condition: Condition, change: impl FnOnce(Visual) -> Visual) -> Self {
         self.look.change(condition, change(Visual::default()));
+        self
+    }
+
+    /// See [`PaintExt::animate`].
+    pub fn animate(mut self, animation: impl Animation) -> Self {
+        animation.put(&mut self.look);
         self
     }
 

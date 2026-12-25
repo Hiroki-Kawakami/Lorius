@@ -31,6 +31,26 @@ impl Fill {
             }),
         }
     }
+
+    /// `amount` of `other` from 0 to 1 and the rest of `self`, by [`Color::mix`]. Between two
+    /// gradients, the angle and the stops are those of `other`.
+    pub fn mix(self, other: Self, amount: f32) -> Self {
+        let along = match (self, other) {
+            (Self::Solid(from), Self::Solid(to)) => {
+                return Self::Solid(from.mix(to, amount));
+            }
+            (_, Self::Linear(gradient)) | (Self::Linear(gradient), _) => gradient,
+        };
+        let color = |fill: Self, i: usize| match fill {
+            Self::Solid(color) => color,
+            Self::Linear(gradient) if gradient.stops == along.stops => gradient.colors[i],
+            Self::Linear(gradient) => gradient.color_at(along.stops[i]),
+        };
+        Self::Linear(LinearGradient {
+            colors: std::array::from_fn(|i| color(self, i).mix(color(other, i), amount)),
+            ..along
+        })
+    }
 }
 
 impl Default for Fill {
@@ -93,6 +113,17 @@ impl LinearGradient {
         }
     }
 
+    fn color_at(&self, at: f32) -> Color {
+        let Some(next) = self.stops.iter().position(|&stop| stop >= at) else {
+            return self.colors[3];
+        };
+        let Some(before) = next.checked_sub(1) else {
+            return self.colors[0];
+        };
+        let (from, to) = (self.stops[before], self.stops[next]);
+        self.colors[before].mix(self.colors[next], (at - from) / (to - from))
+    }
+
     /// The stops along a line of `length` points.
     pub(super) fn stops_along(&self, length: f32) -> [f32; 4] {
         let [start, first, last, end] = self.stops;
@@ -134,6 +165,27 @@ impl Default for ImageStyle {
     }
 }
 
+/// How a [`layer`](crate::Canvas::layer) shows: scaled and turned around `pivot`, then faded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerStyle {
+    pub opacity: f32,
+    pub scale: f32,
+    /// In degrees, clockwise.
+    pub rotation: f32,
+    pub pivot: Point,
+}
+
+impl Default for LayerStyle {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            scale: 1.0,
+            rotation: 0.0,
+            pivot: Point { x: 0.0, y: 0.0 },
+        }
+    }
+}
+
 /// How a texture's colors relate to its alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Alpha {
@@ -146,4 +198,39 @@ pub enum Alpha {
 pub enum Filter {
     Linear,
     Nearest,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_fills_start_and_end_as_the_two() {
+        let (black, white) = (Color::rgb(0x000000), Color::rgb(0xffffff));
+        let gray = black.mix(white, 0.5);
+        let up = LinearGradient::new(0.0, &[(0.0, black), (1.0, white)]);
+        let across = LinearGradient::new(90.0, &[(0.0, black), (0.5, white), (1.0, black)]);
+        let near = |a: Color, b: Color| {
+            let off = [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a];
+            assert!(off.iter().all(|by| by.abs() < 1.0e-3), "{a:?} is not {b:?}");
+        };
+        for (from, to) in [
+            (Fill::from(up), Fill::from(across)),
+            (up.into(), gray.into()),
+            (gray.into(), up.into()),
+        ] {
+            for (amount, one) in [(0.0, from), (1.0, to)] {
+                let Fill::Linear(mixed) = from.mix(to, amount) else {
+                    panic!("no gradient");
+                };
+                for at in [0.0, 0.5, 1.0] {
+                    let color = match one {
+                        Fill::Solid(color) => color,
+                        Fill::Linear(gradient) => gradient.color_at(at),
+                    };
+                    near(mixed.color_at(at), color);
+                }
+            }
+        }
+    }
 }

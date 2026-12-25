@@ -9,7 +9,7 @@ use lorius_ui::{
     column, style,
 };
 
-use crate::theme::{Theme, face, rim, theme};
+use crate::theme::{Theme, closing, face, rim, theme};
 
 pub struct Float {
     common: Common,
@@ -49,7 +49,10 @@ impl Widget for Float {
 
     fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
-        let look = surface(&theme).padding(12.0).style(theme.float.clone());
+        let look = surface(&theme)
+            .padding(12.0)
+            .animate(closing(&theme))
+            .style(theme.float.clone());
         let mut element = column([self.content]).style(look).look(self.look);
         *element.interaction_mut() = self.interaction;
         element.into()

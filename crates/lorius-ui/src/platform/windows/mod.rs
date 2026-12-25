@@ -48,8 +48,8 @@ use windows::core::{BOOL, w};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, Panel, Platform, TextEvent, TextState, WindowEvent,
-    WindowId, WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, Panel, PanelPose, Platform, TextEvent, TextState,
+    WindowEvent, WindowId, WindowOptions,
 };
 use crate::behavior::edit::EditCommand;
 use crate::core::cursor::Cursor;
@@ -92,6 +92,24 @@ fn dispatch(event: Event) {
     queue::dispatch(&System, event);
 }
 
+/// Gives the keyboard of `panel` to what is under it.
+fn pass_key_on(panel: WindowId, hwnd: HWND) {
+    let next = KEY_PANELS.with_borrow_mut(|panels| {
+        let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&panel))?;
+        stack.retain(|&other| other != panel);
+        let next = stack.last().copied().unwrap_or(parent);
+        if stack.is_empty() {
+            panels.remove(&parent);
+        }
+        Some(next)
+    });
+    if unsafe { GetForegroundWindow() } == hwnd
+        && let Some(next) = next.and_then(native)
+    {
+        let _ = unsafe { SetActiveWindow(next) };
+    }
+}
+
 struct System;
 
 impl Platform for System {
@@ -115,13 +133,13 @@ impl Platform for System {
         id
     }
 
-    fn open_panel(&self, parent: WindowId, frame: Rect, panel: Panel) -> WindowId {
+    fn open_panel(&self, parent: WindowId, frame: Rect, pose: PanelPose, panel: Panel) -> WindowId {
         let id = next_window();
         let Some(over) = native(parent) else {
             return id;
         };
         let takes_keys = matches!(panel, Panel::Dialog { .. });
-        if let Err(e) = window::open_panel(id, parent, over, frame, panel) {
+        if let Err(e) = window::open_panel(id, parent, over, (frame, pose), panel) {
             eprintln!("[lorius] opening a panel: {e}");
             return id;
         }
@@ -136,8 +154,15 @@ impl Platform for System {
         window::panel_frame(parent, panel)
     }
 
-    fn set_panel_frame(&self, parent: WindowId, panel: WindowId, frame: Rect) {
-        window::place_panel(parent, panel, frame, SET_WINDOW_POS_FLAGS(0));
+    fn place_panel(&self, parent: WindowId, panel: WindowId, frame: Rect, pose: PanelPose) {
+        window::place_panel(parent, panel, frame, pose, SET_WINDOW_POS_FLAGS(0));
+    }
+
+    fn retire_panel(&self, panel: WindowId) {
+        if let Some(hwnd) = native(panel) {
+            window::let_through(hwnd);
+            pass_key_on(panel, hwnd);
+        }
     }
 
     fn dialog_title_bar(&self) -> (f32, Controls) {
@@ -158,12 +183,10 @@ impl Platform for System {
 
     fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool> {
         let open = WINDOWS.with_borrow(|windows| windows.get(&window).cloned());
-        let Some(OpenWindow {
-            hwnd,
-            stage: Some(stage),
-            ..
-        }) = open
-        else {
+        let Some((open, stage)) = open.and_then(|open| {
+            let stage = open.stage.clone()?;
+            Some((open, stage))
+        }) else {
             return Ok(true);
         };
         let buttons = window::buttons_of(window);
@@ -172,9 +195,9 @@ impl Platform for System {
                 buttons::draw(canvas, device, places.iter().copied(), look, ink);
             }
         };
-        let size = window::pixels(hwnd);
+        let size = open.pixels();
         // Hidden, there is no change of the window to go along with.
-        let with_window = frame.with_window && unsafe { IsWindowVisible(hwnd) }.as_bool();
+        let with_window = frame.with_window && unsafe { IsWindowVisible(open.hwnd) }.as_bool();
         let frame = Frame {
             with_window,
             ..frame
@@ -241,22 +264,9 @@ impl Platform for System {
         let Some(open) = WINDOWS.with_borrow_mut(|windows| windows.remove(&window)) else {
             return;
         };
-        let next = KEY_PANELS.with_borrow_mut(|panels| {
-            let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&window))?;
-            stack.retain(|&panel| panel != window);
-            let next = stack.last().copied().unwrap_or(parent);
-            if stack.is_empty() {
-                panels.remove(&parent);
-            }
-            Some(next)
-        });
+        // Before it goes, as the system would pick a window of another app.
+        pass_key_on(window, open.hwnd);
         unsafe {
-            // Before it goes, as the system would pick a window of another app.
-            if GetForegroundWindow() == open.hwnd
-                && let Some(next) = next.and_then(native)
-            {
-                let _ = SetActiveWindow(next);
-            }
             screen_keyboard::forget(window);
             drop(open.stage);
             // Fails for a panel that went with the one that owned it.

@@ -949,9 +949,85 @@ fn a_tap_leaves_no_hover_behind() {
     let mut app = open(Plain, 100.0, 40.0);
     let before = picture(&mut app, "before.png");
     app.find("button").tap();
+    app.advance(Duration::from_secs(1));
     assert!(picture(&mut app, "tapped.png") == before);
     app.find("button").hover();
     assert!(picture(&mut app, "hovered.png") != before);
+}
+
+/// Takes pictures of `app` before and after what moves ends, and tells whether they differ.
+fn moves(app: &mut TestApp, name: &str) -> bool {
+    let [now, later] = [0, 1].map(|seconds| {
+        app.advance(Duration::from_secs(seconds));
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{seconds}.png"));
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    });
+    now != later
+}
+
+#[test]
+fn a_theme_says_how_long_changes_take() {
+    let (of, mut app) = choosing();
+    let choose = |app: &mut TestApp| {
+        app.find("switch 'Automatic'").click();
+        moves(app, "switch")
+    };
+    assert!(!moves(&mut app, "still"));
+    assert!(choose(&mut app));
+    let mut theme = Theme::light();
+    theme.motion.color = Motion::NONE;
+    of.theme.set(theme.clone());
+    app.advance(Duration::ZERO);
+    assert!(choose(&mut app), "the thumb still slides");
+    theme.motion.slide = Motion::NONE;
+    of.theme.set(theme);
+    app.advance(Duration::ZERO);
+    assert!(!choose(&mut app));
+}
+
+struct Busy;
+
+impl Component for Busy {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        row([meter(None).width(100.0)]).padding(8.0)
+    }
+}
+
+#[test]
+fn a_meter_that_does_not_know_goes_to_and_fro() {
+    let mut app = open(Busy, 120.0, 30.0);
+    assert_eq!(app.find("meter").value(), None);
+    let shot = |app: &mut TestApp, name: &str| {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("meter-{name}.png"));
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let out = shot(&mut app, "out");
+    let mut later = |ms, name| {
+        app.advance(Duration::from_millis(ms));
+        shot(&mut app, name)
+    };
+    let there = later(550, "there");
+    assert_ne!(out, there);
+    assert_eq!(
+        out,
+        later(550, "turning"),
+        "it is out of sight at both ends"
+    );
+    let back = later(550, "back");
+    assert!(
+        back != out && back != there,
+        "its tail is on the other side"
+    );
+    assert_eq!(out, later(550, "again"));
+    app.set_reduced_motion(true);
+    app.advance(Duration::from_millis(550));
+    assert_eq!(shot(&mut app, "reduced"), there, "it moves the same");
 }
 
 struct Plain;

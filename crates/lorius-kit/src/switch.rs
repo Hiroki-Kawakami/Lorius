@@ -6,8 +6,9 @@
 use std::rc::Rc;
 
 use lorius_ui::{
-    Align, Appearance, Built, Common, Condition, ElementExt, EventCx, Interact, InteractExt,
-    Interaction, Justify, Look, Paint, PaintExt, Toggle, ToggleExt, ViewCx, Widget, row, style,
+    Align, Animated, Appearance, Built, Common, Condition, ElementExt, EventCx, Interact,
+    InteractExt, Interaction, Justify, Look, Paint, PaintExt, Toggle, ToggleExt, ViewCx, Widget,
+    row, style, transition,
 };
 
 use crate::checkbox::{ToggleHandler, tick};
@@ -89,6 +90,7 @@ impl Widget for Switch {
         let thumb = thumb(&theme, disabled)
             .size(THUMB, THUMB)
             .radius(THUMB / 2.0)
+            .animate(transition(Animated::POSITION, theme.motion.slide))
             .style(styles.thumb.clone());
         let toggle = Toggle {
             on: self.on,

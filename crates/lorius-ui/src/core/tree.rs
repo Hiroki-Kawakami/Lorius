@@ -15,6 +15,7 @@ use lorius_gfx::{Point, Rect};
 
 use crate::behavior::field::Field;
 use crate::behavior::text_select::TextSelection;
+use crate::core::animation::Moving;
 use crate::core::arrange::Arrange;
 use crate::core::carry::Carried;
 use crate::core::collection::CollectionNode;
@@ -28,6 +29,7 @@ use crate::core::flyout::Shown;
 use crate::core::focus::{Focusable, NodeHandle, Requests, detach};
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::layout::Measured;
+use crate::core::moving::Leaving;
 use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::state::{ComponentId, Dirty, Subscriber, state};
@@ -66,7 +68,7 @@ pub(crate) struct TextNode {
 
 pub(crate) struct Node {
     pub(crate) kind: NodeKind,
-    key: Option<u64>,
+    pub(crate) key: Option<u64>,
     pub(crate) parent: Option<usize>,
     pub(crate) children: Vec<usize>,
     /// Popovers placed with the node.
@@ -95,6 +97,19 @@ pub(crate) struct Node {
     /// With the safe area, set by layout.
     pub(crate) padding: Insets,
     pub(crate) measured: Measured,
+    /// Among its siblings.
+    pub(crate) place: usize,
+    /// The sibling it lies over and has the conditions of.
+    pub(crate) marks: Option<usize>,
+    /// How much of it there was before it was made; `None` once it has shown.
+    pub(crate) new_from: Option<f32>,
+    pub(crate) moving: Option<Box<Moving>>,
+    /// Pictures of nodes that were in it.
+    pub(crate) leaving: Vec<Leaving>,
+    /// No view places it any more, and it is only a picture.
+    pub(crate) gone: bool,
+    /// The node that opened it, of a popover.
+    pub(crate) opened_by: Option<usize>,
 }
 
 impl Node {
@@ -102,6 +117,13 @@ impl Node {
         Self {
             kind,
             key,
+            place: 0,
+            marks: None,
+            new_from: Some(0.0),
+            moving: None,
+            leaving: Vec::new(),
+            gone: false,
+            opened_by: None,
             parent: None,
             children: Vec::new(),
             attached: Vec::new(),
@@ -184,8 +206,17 @@ impl Node {
         (self.condition | (source & self.on.inherit)).with(Condition::INACTIVE, inactive)
     }
 
-    /// The box and radius outside which what is inside the node does not show.
-    pub(crate) fn clip_shape(&self, visual: &Visual) -> Option<(Rect, lorius_gfx::Corners)> {
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        same_kind(&self.kind, &other.kind)
+    }
+
+    /// The box and radius outside which what is inside the node, while its box is `frame`, does
+    /// not show.
+    pub(crate) fn clip_shape(
+        &self,
+        visual: &Visual,
+        frame: Rect,
+    ) -> Option<(Rect, lorius_gfx::Corners)> {
         if !visual.clip.unwrap_or(false) && !self.scrolls() {
             return None;
         }
@@ -199,11 +230,11 @@ impl Node {
             bottom_right: inside(radius.bottom_right),
             bottom_left: inside(radius.bottom_left),
         };
-        Some((self.frame.inset(Insets::all(border)), radius))
+        Some((frame.inset(Insets::all(border)), radius))
     }
 
     fn clips_out(&self, point: Point) -> bool {
-        self.clip_shape(&self.look.at(self.condition))
+        self.clip_shape(&self.look.at(self.condition), self.frame)
             .is_some_and(|(rect, radius)| {
                 let radius = radius
                     .top_left
@@ -289,6 +320,8 @@ impl Given {
 struct Provided {
     value: Box<dyn Any>,
     by_view: bool,
+    /// By the view before the one that runs.
+    old: bool,
 }
 
 struct Slot {
@@ -371,6 +404,16 @@ pub(crate) struct Tree {
     pub(crate) caret_since: Duration,
     /// Whether a finger came last of all that gives input.
     pub(crate) touch_last: bool,
+    /// Whether anything goes on that has an end.
+    pub(crate) moving: bool,
+    /// Whether anything repeats keyframes where it shows.
+    pub(crate) cycling: bool,
+    /// Popovers that are gone but for their pictures.
+    pub(crate) leaving: Vec<usize>,
+    /// Looks are to be as they are at once.
+    pub(crate) settling: bool,
+    /// Nothing was animated yet.
+    pub(crate) unshown: bool,
 }
 
 impl Tree {
@@ -388,6 +431,7 @@ impl Tree {
             requests: Rc::default(),
             window: WindowInfo {
                 appearance: state(Default::default()),
+                reduced_motion: state(false),
                 safe_area: state(Default::default()),
             },
             metrics: Metrics::default(),
@@ -414,6 +458,11 @@ impl Tree {
             carried: None,
             caret_since: Duration::ZERO,
             touch_last: false,
+            moving: false,
+            cycling: false,
+            leaving: Vec::new(),
+            settling: false,
+            unshown: true,
         }
     }
 
@@ -425,8 +474,10 @@ impl Tree {
         self.nodes[index].as_mut().expect("live node")
     }
 
+    /// Whether a view places node `index`.
     pub(crate) fn is_live(&self, index: usize) -> bool {
-        self.nodes.get(index).is_some_and(Option::is_some)
+        let node = self.nodes.get(index).and_then(Option::as_ref);
+        node.is_some_and(|node| !node.gone)
     }
 
     /// Shows `component` as the whole window.
@@ -480,7 +531,8 @@ impl Tree {
     pub(crate) fn find<T: Clone + 'static>(&self, id: ComponentId) -> Option<T> {
         let mut current = Some(id);
         while let Some(slot) = current.and_then(|id| self.components.get(&id)) {
-            if let Some(provided) = slot.provided.get(&TypeId::of::<T>()) {
+            let provided = slot.provided.get(&TypeId::of::<T>());
+            if let Some(provided) = provided.filter(|provided| !provided.old) {
                 return provided.value.downcast_ref::<T>().cloned();
             }
             current = slot.parent;
@@ -488,13 +540,20 @@ impl Tree {
         None
     }
 
-    pub(crate) fn provide<T: 'static>(&mut self, id: ComponentId, value: T) {
+    pub(crate) fn provide<T: PartialEq + 'static>(&mut self, id: ComponentId, value: T) {
         if let Some(slot) = self.components.get_mut(&id) {
+            let before = slot.provided.get(&TypeId::of::<T>());
+            let before = before.and_then(|provided| provided.value.downcast_ref::<T>());
+            let differs = before.is_some_and(|before| *before != value);
             let provided = Provided {
                 value: Box::new(value),
                 by_view: slot.state.is_some(),
+                old: false,
             };
             slot.provided.insert(TypeId::of::<T>(), provided);
+            if differs {
+                self.settle_looks();
+            }
         }
     }
 
@@ -543,9 +602,47 @@ impl Tree {
         }
     }
 
-    pub(crate) fn remove(&mut self, index: usize) {
-        let node = self.nodes[index].take().expect("live node");
+    pub(crate) fn free_node(&mut self, index: usize) -> Node {
         self.free.push(index);
+        self.nodes[index].take().expect("live node")
+    }
+
+    /// Takes away node `index` with all that is in it, at once.
+    pub(crate) fn remove(&mut self, index: usize) {
+        self.let_go(index);
+        self.discard(index);
+    }
+
+    /// Ends all of node `index` and what is in it but the picture. Popovers in there go by
+    /// themselves.
+    pub(crate) fn let_go(&mut self, index: usize) {
+        let node = self.node_mut(index);
+        if std::mem::replace(&mut node.gone, true) {
+            return;
+        }
+        let on = std::mem::take(&mut node.on);
+        node.on.state_source = on.state_source;
+        node.on.inherit = on.inherit;
+        let tracked = std::mem::take(&mut node.tracked);
+        let children = std::mem::take(&mut node.children);
+        let attached = std::mem::take(&mut node.attached);
+        let shown = node.shown.take().map(|shown| shown.popover);
+        let dialogs = std::mem::take(&mut node.dialogs);
+        let component = match node.kind {
+            NodeKind::Component(id) => Some(id),
+            _ => None,
+        };
+        let anchor = match &node.kind {
+            NodeKind::Popover(PopoverNode {
+                form:
+                    Form::Popover {
+                        anchor: Anchor::Node(anchor),
+                        ..
+                    },
+                ..
+            }) => Some(anchor.clone()),
+            _ => None,
+        };
         self.layout_dirty = true;
         if self.focus == Some(index) {
             self.focus = None;
@@ -558,33 +655,28 @@ impl Tree {
         self.menu_return.take_if(|back| *back == index);
         self.dialog_returns
             .retain(|&dialog, back| dialog != index && *back != index);
-        for handle in &node.tracked {
+        for handle in &tracked {
             detach(handle, index);
         }
-        match node.kind {
-            NodeKind::Component(id) => {
-                self.components.remove(&id);
-                self.dirty.remove(id);
-            }
-            NodeKind::Popover(popover) => {
-                if self.popover_opened == Some(index) {
-                    self.popover_opened = None;
-                }
-                if let Form::Popover {
-                    anchor: Anchor::Node(anchor),
-                    ..
-                } = popover.form
-                {
-                    self.focus_return = Some(anchor);
-                }
-            }
-            _ => {}
+        if let Some(id) = component {
+            self.components.remove(&id);
+            self.dirty.remove(id);
         }
-        let shown = node.shown.map(|shown| shown.popover);
-        let dialogs = node.dialogs.into_iter().map(|dialog| dialog.popover);
-        let children = node.children.into_iter().chain(node.attached);
-        for child in children.chain(shown).chain(dialogs) {
-            self.remove(child);
+        self.popover_opened.take_if(|opened| *opened == index);
+        self.focus_return = anchor.or(self.focus_return.take());
+
+        let (mut apart, children): (Vec<_>, Vec<_>) = children
+            .into_iter()
+            .partition(|&child| self.is_popover(child));
+        for &child in &children {
+            self.let_go(child);
+        }
+        self.node_mut(index).children = children;
+        apart.extend(attached);
+        apart.extend(shown);
+        apart.extend(dialogs.into_iter().map(|dialog| dialog.popover));
+        for popover in apart {
+            self.take_away(popover);
         }
     }
 
@@ -637,19 +729,25 @@ impl Tree {
         }
         let owner = owner.expect("only the root component has no owner");
         let text_style = look.text_style.unwrap_or(inherited);
+        let mut marked = None;
         let (kind, child_elements) = match kind {
             Kind::Empty => (NodeKind::Empty, Vec::new()),
             Kind::Flex {
                 direction,
                 title_bar,
-                children,
-            } => (
-                NodeKind::Flex {
+                mut children,
+                mark,
+            } => {
+                if let Some((at, mark)) = mark.filter(|(at, _)| *at < children.len()) {
+                    marked = Some(at);
+                    children.push(mark);
+                }
+                let kind = NodeKind::Flex {
                     direction,
                     title_bar,
-                },
-                children,
-            ),
+                };
+                (kind, children)
+            }
             Kind::Text {
                 text,
                 max_lines,
@@ -718,7 +816,7 @@ impl Tree {
             }
             None => {
                 if let Some(old) = existing {
-                    self.remove(old);
+                    self.take_away(old);
                 }
                 let is_popover = matches!(kind, NodeKind::Popover(_));
                 let index = self.insert(Node::new(kind, common.key, text_style));
@@ -733,10 +831,21 @@ impl Tree {
         self.reconcile_attached(index, attached, text_style, owner);
         if !is_collection {
             self.reconcile_children(index, child_elements, text_style, owner);
+            self.set_mark(index, marked);
         }
         self.node_mut(index).owner = Some(owner);
         self.refresh_flyout(index);
         index
+    }
+
+    /// Has the last child of node `index` lie over child `at`.
+    fn set_mark(&mut self, index: usize, at: Option<usize>) {
+        let children = &self.node(index).children;
+        if let (Some(at), Some(&mark)) = (at, children.last()) {
+            let marks = Some(children[at]);
+            let before = std::mem::replace(&mut self.node_mut(mark).marks, marks);
+            self.layout_dirty |= before != marks;
+        }
     }
 
     /// Gives node `index` what a view set. Returns what the view attached to it.
@@ -813,7 +922,7 @@ impl Tree {
             attached.push(node);
         }
         for old in previous {
-            self.remove(old);
+            self.take_away(old);
         }
         self.node_mut(index).attached = attached;
     }
@@ -839,12 +948,16 @@ impl Tree {
                 None => left.get_mut(position).filter(matches),
             };
             let matched = matched.and_then(Option::take);
+            let key = spec.common.key;
             let child = self.reconcile_spec(spec, matched, text_style, Some(owner));
-            self.node_mut(child).parent = Some(index);
+            let node = self.node_mut(child);
+            node.parent = Some(index);
+            node.place = position;
+            self.come_back(index, child, key);
             children.push(child);
         }
         for old in left.into_iter().flatten() {
-            self.remove(old);
+            self.take_away(old);
         }
         self.layout_dirty |= children != previous;
         self.node_mut(index).children = children;
@@ -897,7 +1010,7 @@ impl Tree {
             }
             None => {
                 if let Some(old) = existing {
-                    self.remove(old);
+                    self.take_away(old);
                 }
                 self.layout_dirty = true;
                 let id = self.next_component;
@@ -938,7 +1051,9 @@ impl Tree {
         for end in std::mem::take(&mut slot.reads) {
             end();
         }
-        slot.provided.retain(|_, provided| !provided.by_view);
+        for provided in slot.provided.values_mut() {
+            provided.old = provided.by_view;
+        }
         let component = Rc::clone(&slot.component);
         let state = slot.state.clone().expect("component made");
         let (node, text_style, given) = (slot.node, slot.text_style, slot.given.common());
@@ -946,10 +1061,15 @@ impl Tree {
         let element = component.view(&*state, &mut ViewCx { tree: self, id });
 
         let mut spec = self.expand(element, id);
+        if let Some(slot) = self.components.get_mut(&id) {
+            slot.provided.retain(|_, provided| !provided.old);
+        }
         spec.common = given.over(spec.common);
+        let key = spec.common.key;
         let existing = self.node(node).children.first().copied();
         let child = self.reconcile_spec(spec, existing, text_style, Some(id));
         self.node_mut(child).parent = Some(node);
+        self.come_back(node, child, key);
         self.layout_dirty |= Some(child) != existing;
         self.node_mut(node).children = vec![child];
         // A component around this one lays out as what this one lays out as.
@@ -983,6 +1103,9 @@ impl Tree {
     /// Whether node `index` takes no part in its parent's flow.
     pub(crate) fn out_of_flow(&self, index: usize) -> bool {
         let node = self.node(index);
+        if node.marks.is_some() {
+            return true;
+        }
         match node.kind {
             NodeKind::Empty | NodeKind::Popover(_) => true,
             NodeKind::Component(_) => node.children.first().is_none_or(|&c| self.out_of_flow(c)),
@@ -1142,7 +1265,8 @@ impl Tree {
         let mut over_window = self.is_popover(index);
         while let Some(at) = around.filter(|_| !over_window) {
             let node = self.node(at);
-            if let Some((clip, _)) = node.clip_shape(&node.look.at(node.condition)) {
+            let visual = node.look.at(node.condition);
+            if let Some((clip, _)) = node.clip_shape(&visual, node.frame) {
                 shown = shown.intersection(clip);
             }
             over_window = self.is_popover(at);
@@ -1174,7 +1298,7 @@ impl Tree {
         let Some(node) = self.nodes.get_mut(index).and_then(Option::as_mut) else {
             return;
         };
-        if on && node.is_disabled() {
+        if node.gone || on && node.is_disabled() {
             return;
         }
         let new = node.condition.with(condition, on);
@@ -1231,8 +1355,7 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
         }
         (NodeKind::Popover(old), NodeKind::Popover(new)) => {
             let changed = old.form != new.form;
-            let moved = old.moved;
-            let serial = old.serial;
+            let (moved, serial) = (old.moved, old.serial);
             *old = PopoverNode {
                 serial,
                 moved,
@@ -1244,6 +1367,8 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             new.built = std::mem::take(&mut old.built);
             new.cursor = old.cursor;
             new.told = old.told;
+            let shown = (old.count, Rc::clone(&old.key));
+            new.before = old.before.take().or((!old.stale).then_some(shown));
             *old = new;
             true
         }

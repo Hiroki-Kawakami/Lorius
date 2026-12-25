@@ -5,11 +5,11 @@
 
 use lorius_gfx::Color;
 use lorius_ui::{
-    Align, Built, Common, Condition, Element, ElementExt, Interact, Interaction, Look, Paint,
-    PaintExt, Style, ViewCx, Widget, row, style,
+    Align, Animated, Built, Common, Condition, Element, ElementExt, Interact, Interaction, Look,
+    Motion, Paint, PaintExt, Style, ViewCx, Widget, row, transition,
 };
 
-use crate::theme::{Theme, face, rim, theme};
+use crate::theme::{Theme, face, rim, soft, theme};
 
 pub struct ListRow {
     common: Common,
@@ -63,7 +63,7 @@ impl Widget for ListRow {
 fn line(theme: &Theme) -> Style {
     let colors = &theme.colors;
     let flat = |color| face(color, [0.0; 3]);
-    style()
+    soft(theme)
         .height(theme.row)
         .padding_xy(7.0, 0.0)
         .gap(6.0)
@@ -76,6 +76,7 @@ fn line(theme: &Theme) -> Style {
         })
         .when(Condition::SELECTED, |v| {
             v.background(flat(colors.accent.alpha(0.24)))
+                .animate(transition(Animated::COLOR, Motion::NONE))
         })
         .when(Condition::SELECTED | Condition::HOVERED, |v| {
             v.background(flat(colors.accent.alpha(0.32)))

@@ -66,7 +66,8 @@ struct Sprite
     uint clip;
     uint kind;
     uint nearest;
-    uint padding;
+    // Clockwise around the middle of the rect, in radians.
+    float turn;
 };
 
 [[vk::binding(0)]] ConstantBuffer<Target> target : register(b0);
@@ -242,8 +243,15 @@ SpriteVertex sprite_vertex(uint vertex : SV_VertexID, uint instance : SV_Instanc
     uint index = target.first + instance;
     Sprite s = sprites[index];
     float2 corner = float2(vertex & 1, vertex >> 1);
+    float2 half_size = s.rect.zw * 0.5;
+    float2 from_middle = corner * s.rect.zw - half_size;
+    float cosine = cos(s.turn);
+    float sine = sin(s.turn);
+    float2 turned = float2(
+        from_middle.x * cosine - from_middle.y * sine,
+        from_middle.x * sine + from_middle.y * cosine);
     SpriteVertex result;
-    result.position = on_target(s.rect.xy + corner * s.rect.zw);
+    result.position = on_target(s.rect.xy + half_size + turned);
     result.local = corner * s.rect.zw;
     result.uv = s.uv.xy + corner * s.uv.zw;
     result.index = index;

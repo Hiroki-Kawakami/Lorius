@@ -390,6 +390,10 @@ pub(crate) struct CollectionNode {
     pub(crate) built: HashMap<u64, (usize, usize)>,
     /// A new view placed it, so all items are to be built again.
     pub(crate) stale: bool,
+    /// The count and keys as of when items were last built, once a new view placed it.
+    pub(crate) before: Option<(usize, ItemKey)>,
+    /// Where its content started as items were last placed, in the window.
+    origin: Point,
     /// The item the focus is in, or was in last, by key and index: where Tab comes back to. It
     /// stays built wherever the collection scrolls.
     pub(crate) cursor: Option<(u64, usize)>,
@@ -409,6 +413,8 @@ impl CollectionNode {
             owner,
             built: HashMap::new(),
             stale: true,
+            before: None,
+            origin: Point::default(),
             cursor: None,
             told: false,
         }
@@ -705,6 +711,17 @@ impl Pass<'_> {
             })
             .collect();
         let stale = std::mem::take(&mut collection.stale);
+        let (before, origin) = (collection.before.take(), collection.origin);
+        let mut known: Option<HashSet<u64>> = None;
+        let mut is_known = |key: u64| {
+            let keys = || {
+                let keys = before
+                    .iter()
+                    .flat_map(|(count, key)| (0..*count).map(move |i| key(i)));
+                keys.collect()
+            };
+            known.get_or_insert_with(keys).contains(&key)
+        };
         let mut previous = std::mem::take(&mut collection.built);
         let (item, owner) = (Rc::clone(&collection.item), collection.owner);
 
@@ -719,11 +736,17 @@ impl Pass<'_> {
                         id: owner,
                     };
                     let element = item(i, &mut cx);
-                    let kept = kept.map(|(_, node)| node);
-                    self.tree.reconcile(element, kept, text_style, owner)
+                    let old = kept.map(|(_, node)| node);
+                    let node = self.tree.reconcile(element, old, text_style, owner);
+                    let is_new = old.is_none() && self.tree.appears_slowly(node);
+                    if is_new && (!stale || is_known(key)) {
+                        self.tree.was_there(node);
+                    }
+                    node
                 }
             };
             self.tree.node_mut(node).parent = Some(index);
+            self.tree.come_back(index, node, Some(key));
             self.tree.mark_item(node, takes_items.then_some(selected));
             built.insert(key, (i, node));
             children.push(node);
@@ -734,13 +757,23 @@ impl Pass<'_> {
             };
             self.place(node, frame, Reach::default());
         }
-        for (_, node) in previous.into_values() {
-            self.tree.remove(node);
+        for (key, (_, node)) in previous {
+            let is_out_of_view = |tree: &Tree| match &tree.node(index).kind {
+                NodeKind::Collection(collection) => collection.position(key).is_some(),
+                _ => false,
+            };
+            if stale && self.tree.leaves_slowly(node) && !is_out_of_view(self.tree) {
+                self.tree.take_away_as(node, Some(key), origin);
+            } else {
+                self.tree.remove(node);
+            }
         }
         let node = self.tree.node_mut(index);
         node.children = children;
+        let origin = node.content_origin();
         if let NodeKind::Collection(collection) = &mut node.kind {
             collection.built = built;
+            collection.origin = origin;
         }
     }
 }

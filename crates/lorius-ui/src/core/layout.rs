@@ -14,7 +14,7 @@ use crate::core::arrange::Children;
 use crate::core::focus::ScrollTarget;
 use crate::core::geometry::RectExt;
 use crate::core::safe_area::Reach;
-use crate::core::style::{Align, Direction, Justify, Layout};
+use crate::core::style::{Align, Direction, Edges, Justify, Layout};
 use crate::core::tree::{NodeKind, Tree};
 use crate::text::Shaper;
 use crate::text::lines::{Lines, Setting};
@@ -517,6 +517,7 @@ impl<'p> Pass<'p> {
             &NodeKind::Flex { direction, .. } => {
                 self.place_absolute(index, content, inner);
                 self.place_children(index, direction, content, inner);
+                self.place_mark(index);
             }
             NodeKind::Empty | NodeKind::Icon(_) | NodeKind::Canvas(_) | NodeKind::Popover(_) => {}
         }
@@ -612,38 +613,59 @@ impl<'p> Pass<'p> {
     fn place_absolute(&mut self, index: usize, content: Rect, inner: Reach) {
         let children = self.tree.node(index).children.clone();
         for child in children {
-            let layout = &self.tree.node(child).layout;
-            let Some(edges) = layout.absolute else {
-                continue;
-            };
-            let (fixed_width, fixed_height) = (layout.width, layout.height);
-            let reach = self.tree.absolute_reach(child, inner);
-            let between = |start: Option<f32>, end: Option<f32>, room: f32| {
-                start.zip(end).map(|(s, e)| (room - s - e).max(0.0))
-            };
-            let width = between(edges.left, edges.right, content.width).or(fixed_width);
-            let height = between(edges.top, edges.bottom, content.height).or(fixed_height);
-            let offer = Offer {
-                width: width.or(Some(content.width)),
-                height: height.or(Some(content.height)),
-            };
-            let wanted = self.measure(child, offer, reach);
-            let width = width.unwrap_or(wanted.width);
-            let height = height.unwrap_or(wanted.height);
-            let at = |start: Option<f32>, end: Option<f32>, room: f32, size: f32| match (start, end)
-            {
-                (Some(start), _) => start,
-                (None, Some(end)) => room - end - size,
-                (None, None) => (room - size) / 2.0,
-            };
-            let frame = Rect::new(
-                content.x + at(edges.left, edges.right, content.width, width),
-                content.y + at(edges.top, edges.bottom, content.height, height),
-                width,
-                height,
-            );
-            self.place(child, frame, reach);
+            let node = self.tree.node(child);
+            if let Some(edges) = node.layout.absolute.filter(|_| node.marks.is_none()) {
+                self.place_within(child, edges, content, inner);
+            }
         }
+    }
+
+    fn place_mark(&mut self, index: usize) {
+        let Some(&mark) = self.tree.node(index).children.last() else {
+            return;
+        };
+        let node = self.tree.node(mark);
+        if let Some(marked) = node.marks {
+            let all = Edges {
+                left: Some(0.0),
+                top: Some(0.0),
+                right: Some(0.0),
+                bottom: Some(0.0),
+            };
+            let edges = node.layout.absolute.unwrap_or(all);
+            let frame = self.tree.node(marked).frame;
+            self.place_within(mark, edges, frame, Reach::default());
+        }
+    }
+
+    fn place_within(&mut self, child: usize, edges: Edges, content: Rect, inner: Reach) {
+        let layout = &self.tree.node(child).layout;
+        let (fixed_width, fixed_height) = (layout.width, layout.height);
+        let reach = self.tree.absolute_reach(child, inner);
+        let between = |start: Option<f32>, end: Option<f32>, room: f32| {
+            start.zip(end).map(|(s, e)| (room - s - e).max(0.0))
+        };
+        let width = between(edges.left, edges.right, content.width).or(fixed_width);
+        let height = between(edges.top, edges.bottom, content.height).or(fixed_height);
+        let offer = Offer {
+            width: width.or(Some(content.width)),
+            height: height.or(Some(content.height)),
+        };
+        let wanted = self.measure(child, offer, reach);
+        let width = width.unwrap_or(wanted.width);
+        let height = height.unwrap_or(wanted.height);
+        let at = |start: Option<f32>, end: Option<f32>, room: f32, size: f32| match (start, end) {
+            (Some(start), _) => start,
+            (None, Some(end)) => room - end - size,
+            (None, None) => (room - size) / 2.0,
+        };
+        let frame = Rect::new(
+            content.x + at(edges.left, edges.right, content.width, width),
+            content.y + at(edges.top, edges.bottom, content.height, height),
+            width,
+            height,
+        );
+        self.place(child, frame, reach);
     }
 }
 

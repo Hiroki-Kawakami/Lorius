@@ -62,7 +62,7 @@ What can be set on any element works on all of them too, with the same methods: 
 | `float` | the same surface around anything else |
 | `tooltip` | set on a part or any element: words that show when a mouse rests on it |
 | `badge` | a word that marks what it is beside: plain, `ok`, `warn` or `danger` |
-| `meter` | a bar filled from 0 to 1 |
+| `meter` | a bar filled from 0 to 1. With `None`, a short bar that fades toward its tail goes to and fro, past both ends, for what goes on without telling how far it is |
 | `divider` | a line between regions, across the row or column it is in. `basis` makes it thicker |
 
 Text fields, a slider and a meter need a width, or `grow`, where nothing stretches them.
@@ -183,6 +183,16 @@ cx.provide(theme);
 
 `Theme::light()` and `Theme::dark()` stay as they are whatever the system does. `theme(cx)` gives the theme in force: to change only some of it for what is below, or for elements of one's own.
 
+Parts move the same when the user asks the system for [less motion](ui.md#motion). To leave some of it out then, change `motion`:
+
+```rust
+let reduced = cx.window().reduced_motion;
+if cx.read(&reduced) {
+    theme.motion.slide = Motion::NONE;
+    theme.motion.dialog = Motion::NONE;
+}
+```
+
 | | |
 |---|---|
 | `colors` | by role. `set_accent` sets both accents from a hue of OKLCH in degrees, so that white text on them can be read at any |
@@ -190,6 +200,7 @@ cx.provide(theme);
 | `text`, `mono`, `gap` | for the app's own elements as much as for the parts. `set_text_size` sets sizes and line heights |
 | `row` | the height of a `list_row`, for the layout of its list too |
 | `icons` | what parts show by themselves: `check` in checkboxes and menus, `mixed` in checkboxes, `open` in selects, `submenu` in menus, `close` in tabs |
+| `motion` | how long changes take, each a `Motion`: `color`, `slide` for the thumb of a switch and the line under what is chosen, `float` for menus and tooltips, `dialog`, and `meter` from one end to the other. `Motion::NONE` shows them at once |
 | `control` | a `Style` for buttons, fields, selects and the box of `segmented`, which leaves its padding out. Sliders take its height |
 | `button`, `field`, `select` | over `control` |
 | `primary`, `danger`, `quiet` | over `button`, each for its kind |
@@ -251,5 +262,6 @@ Tabler Icons are under the MIT License; what follows about licenses holds for th
 - The focus makes the line thicker and gives it the accent. Buttons show it only when the keyboard moved the focus.
 - Regions are divided by lines, with `divider`, not by boxes with round corners.
 - Only what is over the window has a shadow, a weak one.
+- What the user does shows at once: the pointer on something, a press, the focus, a menu that opens. What ends fades. Dialogs grow a little as they come, and fade as they go.
 
 The differences between states are all set with `when`, and gradients keep their angle and number of colors from one state to the next.

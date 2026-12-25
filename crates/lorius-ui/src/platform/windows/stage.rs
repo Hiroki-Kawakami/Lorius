@@ -140,6 +140,20 @@ impl Stage {
         made().map_err(|e| failed("DirectComposition", &e))
     }
 
+    /// Shows pictures at `scale`, from the top left.
+    pub(super) fn set_scale(&mut self, scale: f32) -> Result<()> {
+        let set = || -> windows::core::Result<()> {
+            unsafe {
+                let transform = self.composition.CreateScaleTransform()?;
+                transform.SetScaleX2(scale)?;
+                transform.SetScaleY2(scale)?;
+                self.visual.SetTransform(&transform)?;
+                self.composition.Commit()
+            }
+        };
+        set().map_err(|e| failed("scaling a panel", &e))
+    }
+
     /// Returns false when the picture before still waits to show.
     pub(super) fn draw(
         &mut self,

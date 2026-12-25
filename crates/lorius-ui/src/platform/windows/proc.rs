@@ -144,6 +144,9 @@ fn handle(
                 window_changed(id);
                 send(id, WindowEvent::Redraw);
             }
+            if wparam.0 as u32 == SPI_SETCLIENTAREAANIMATION.0 {
+                window_changed(id);
+            }
             return None;
         }
         WM_ACTIVATE => {

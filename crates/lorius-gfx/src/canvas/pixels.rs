@@ -77,6 +77,25 @@ pub(super) fn intersection(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [x, y, (right - x).max(0.0), (bottom - y).max(0.0)]
 }
 
+pub(super) fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    let right = (a[0] + a[2]).max(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+    [x, y, right - x, bottom - y]
+}
+
+/// What `rect` reaches turned around its middle by `turn`.
+pub(super) fn around_turned([x, y, width, height]: [f32; 4], turn: f32) -> [f32; 4] {
+    let (sin, cos) = (turn.sin().abs(), turn.cos().abs());
+    let (wide, high) = (width * cos + height * sin, width * sin + height * cos);
+    [
+        x + (width - wide) / 2.0,
+        y + (height - high) / 2.0,
+        wide,
+        high,
+    ]
+}
+
 pub(super) fn is_empty(rect: [f32; 4]) -> bool {
     rect[2] <= 0.0 || rect[3] <= 0.0
 }
