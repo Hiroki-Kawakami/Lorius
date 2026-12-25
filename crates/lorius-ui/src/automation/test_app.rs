@@ -11,6 +11,7 @@ use lorius_gfx::{Rect, Size};
 use super::operation::{Found, Operation, Operator, Reply};
 use crate::core::app::{App, Runtime};
 use crate::core::component::Component;
+use crate::core::cursor::Cursor;
 use crate::core::geometry::SafeArea;
 use crate::platform::headless::Headless;
 use crate::platform::{Appearance, Event, Metrics, Platform, WindowOptions, window};
@@ -127,6 +128,15 @@ impl TestApp {
     pub fn selected_text(&mut self) -> String {
         match self.run(Operation::Selected) {
             Reply::Selected(text) => text,
+            reply => unreachable!("{reply:?}"),
+        }
+    }
+
+    /// The shape of the mouse pointer in the window that got input last.
+    #[track_caller]
+    pub fn cursor(&mut self) -> Cursor {
+        match self.run(Operation::Cursor) {
+            Reply::Cursor(cursor) => cursor,
             reply => unreachable!("{reply:?}"),
         }
     }

@@ -17,6 +17,7 @@ use crate::core::arrange::Arrange;
 use crate::core::carry::Receive;
 use crate::core::collection::CollectionSpec;
 use crate::core::component::{AnyComponent, EventCx, ViewCx};
+use crate::core::cursor::Cursor;
 use crate::core::events::{Click, CloseRequest, Drag};
 use crate::core::flyout::{Make, Opens};
 use crate::core::focus::{Focusable, NodeHandle};
@@ -186,6 +187,7 @@ pub struct Interaction {
     pub(crate) window_drag: bool,
     /// Text in the element can be selected.
     pub(crate) selectable: bool,
+    pub(crate) cursor: Option<Cursor>,
     pub(crate) confirms: bool,
     /// Has the scroller around the element show it when it becomes `SELECTED`.
     pub(crate) shows_selected: bool,
@@ -386,6 +388,9 @@ interact_methods! {
     /// the window. Text in what is pressed, such as a button, stays as it is, and what is
     /// selected in an item of a collection does not go beyond that.
     fn selectable() => |on| on.selectable = true;
+    /// The shape of the mouse pointer over the element, where nothing inside has another one. It
+    /// stays while a button is held that went down there.
+    fn cursor(cursor: Cursor) => |on| on.cursor = Some(cursor);
     /// Makes the element the one whose conditions those inside take with
     /// [`inherit_state`](Self::inherit_state).
     fn state_source() => |on| on.state_source = true;

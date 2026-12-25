@@ -21,6 +21,7 @@ use objc2_quartz_core::{CAAutoresizingMask, CADisplayLink};
 use super::stage::Stage;
 use super::view::View;
 use super::{KEY_PANELS, WINDOWS, dispatch};
+use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::platform::{
     Appearance, Controls, Event, Metrics, Panel, WindowEvent, WindowId, WindowOptions,
@@ -36,6 +37,8 @@ pub(super) struct OpenWindow {
     /// The height of the title bar where the content reaches under it.
     title_bar: Option<f32>,
     closable_panel: bool,
+    /// The shape of the pointer over the content.
+    pub(super) cursor: Cursor,
 }
 
 impl OpenWindow {
@@ -162,6 +165,7 @@ impl OpenWindow {
             display_link: None,
             title_bar: None,
             closable_panel: false,
+            cursor: Cursor::Arrow,
         }
     }
 

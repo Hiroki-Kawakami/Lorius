@@ -27,6 +27,7 @@ use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Device, Point, Rect, Result, Size, Texture};
 
 use crate::behavior::edit::EditCommand;
+use crate::core::cursor::Cursor;
 use crate::core::geometry::{RectExt, SafeArea};
 use crate::text::lines::{Lines, Spot};
 
@@ -482,6 +483,9 @@ pub(crate) trait Platform {
 
     /// Tells text input what the field with the focus in `window` holds, or that none has it.
     fn set_text_state(&self, window: WindowId, state: Option<TextState>);
+
+    /// Gives the mouse pointer a shape over the content of `window`, from now on.
+    fn set_cursor(&self, window: WindowId, cursor: Cursor);
 
     /// Shows the on-screen keyboard, where there is one, for the field with the focus in
     /// `window`, which a finger pointed at. What it hides counts to the safe area.

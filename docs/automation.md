@@ -83,6 +83,8 @@ A click can be made with keys held down: `click_holding("shift")` in a test, `lo
 
 `drag` holds the button from the middle of an element on. In a test, `drag_off` starts at a distance from it, and from outside two more numbers do: `lorius drag "text 'Name'" -40 0 120 18`. `selected_text`, or `lorius selected`, tells what text is selected then, in the field with the focus or else [outside of fields](ui.md#selecting-text).
 
+`cursor` tells the [shape of the mouse pointer](ui.md#the-shape-of-the-pointer) where it was moved last, which pictures do not show.
+
 Before the pointer goes to an element, what it is in scrolls to show it. The operation fails if the element is disabled or if something covers it.
 
 ## Fingers

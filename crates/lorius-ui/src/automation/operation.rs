@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::png;
 use crate::core::app::Runtime;
+use crate::core::cursor::Cursor;
 use crate::core::geometry::RectExt;
 use crate::core::keymap::Keystroke;
 use crate::core::semantics::{Item, Query};
@@ -33,6 +34,8 @@ pub enum Operation {
     Count { target: String },
     /// Tells what text is selected in the window that got input last.
     Selected,
+    /// Tells the shape of the mouse pointer in the window that got input last.
+    Cursor,
     Click {
         target: String,
         #[serde(default)]
@@ -115,6 +118,7 @@ pub enum Reply {
     Found(Found),
     Count(usize),
     Selected(String),
+    Cursor(Cursor),
     Failed(String),
 }
 
@@ -168,6 +172,10 @@ impl Operator<'_> {
                 let front = self.front()?;
                 let selected = self.window(front)?.tree.selected_text();
                 return Ok(Reply::Selected(selected));
+            }
+            Operation::Cursor => {
+                let front = self.front()?;
+                return Ok(Reply::Cursor(self.window(front)?.cursor.1));
             }
             Operation::Find { target } => {
                 let (_, item) = self.find(target)?;

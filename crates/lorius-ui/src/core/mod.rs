@@ -8,6 +8,7 @@ pub(crate) mod arrange;
 pub(crate) mod carry;
 pub(crate) mod collection;
 pub(crate) mod component;
+pub(crate) mod cursor;
 pub(crate) mod dialogs;
 pub(crate) mod element;
 pub(crate) mod events;

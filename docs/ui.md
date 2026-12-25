@@ -1,6 +1,6 @@
 # lorius-ui
 
-Elements, state, layout, text, input and windows for desktop apps. It has no buttons or themes of its own: it has what they are made of, and [lorius-kit](kit.md) makes them. It runs on macOS and on Windows 10 22H2 or later.
+Elements, state, layout, text, input and windows for desktop apps. It has no buttons or themes of its own: it has what they are made of, and [lorius-kit](kit.md) makes them. It runs on macOS 15 or later and on Windows 10 22H2 or later.
 
 ```rust
 use lorius::*;
@@ -186,6 +186,20 @@ What the system puts over the edges of a window, such as a title bar's buttons o
 - `on_toggle` is a checkbox or a switch: a click, Space or sliding its thumb, if it has one, turns it on or off. Enter is left to what is around, such as a dialog.
 - `on_choose` is for what holds several choices, of which one is chosen. It takes the focus once for all of them, and the arrow keys, Home and End choose among those that can be. Each choice takes the pointer with an `on_click` of its own.
 - Handlers get an `EventCx`, to close the window, open another or quit.
+
+### The shape of the pointer
+
+Text fields and [selectable text](#selecting-text) show the I-beam by themselves, and everything else the arrow, buttons too. `cursor` sets another shape for an element and what is in it:
+
+```rust
+canvas(chart).cursor(Cursor::Crosshair)
+```
+
+- The innermost element that has a shape decides. One that is set shows on a disabled element too.
+- While a button is held, the shape stays that of what was pressed, wherever the pointer goes.
+- `ResizeColumn` and `ResizeRow` are for a line between two regions, and `ResizeFrame` for an edge or a corner of a box, named by its `Grip`.
+- `Grab` and `Grabbing` are for content that is moved around in its view, such as a map. Windows has no such hand and shows arrows in four directions. For what is dragged somewhere else, keep the arrow.
+- A finger shows no pointer and changes no shape.
 
 ### Fingers
 

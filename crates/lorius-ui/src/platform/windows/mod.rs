@@ -6,6 +6,7 @@
 //! Win32: one window for each window and panel, all of it filled by DirectComposition.
 
 mod buttons;
+mod cursor;
 mod gesture;
 mod keys;
 mod proc;
@@ -51,6 +52,7 @@ use super::{
     WindowId, WindowOptions,
 };
 use crate::behavior::edit::EditCommand;
+use crate::core::cursor::Cursor;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -212,6 +214,10 @@ impl Platform for System {
         if none {
             screen_keyboard::hide(window);
         }
+    }
+
+    fn set_cursor(&self, window: WindowId, cursor: Cursor) {
+        cursor::set(window, cursor);
     }
 
     fn show_keyboard(&self, window: WindowId) {

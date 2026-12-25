@@ -172,6 +172,7 @@ struct KitState {
     notes: State<String>,
     level: State<f32>,
     steps: State<f32>,
+    grabbed: State<bool>,
     files: Files,
 }
 
@@ -234,6 +235,7 @@ impl Component for Kit {
             ),
             level: state(40.0),
             steps: state(3.0),
+            grabbed: state(false),
             files: Files::new(),
         }
     }
@@ -491,6 +493,8 @@ impl Kit {
             divider(),
             self.menus(s, theme),
             divider(),
+            self.pointers(s, theme, cx),
+            divider(),
             self.toggles(s, theme, cx),
             self.spans(s, theme, cx),
             divider(),
@@ -610,6 +614,79 @@ impl Kit {
                 }),
             ],
         )
+    }
+
+    fn pointers(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
+        let ground = |name: &str, cursor: Cursor| {
+            row([text(name)])
+                .role("ground")
+                .padding_xy(12.0, 8.0)
+                .radius(4.0)
+                .border(1.0, theme.colors.line)
+                .cursor(cursor)
+        };
+        let edges = |cursors: [Cursor; 3], height: f32| {
+            let [start, middle, end] = cursors;
+            row([
+                row([]).width(12.0).cursor(start),
+                row([]).grow(1.0).cursor(middle),
+                row([]).width(12.0).cursor(end),
+            ])
+            .height(height)
+        };
+        let frame = |grip| Cursor::ResizeFrame(grip);
+        let grabbed = s.grabbed.clone();
+        let grab = if cx.read(&s.grabbed) {
+            Cursor::Grabbing
+        } else {
+            Cursor::Grab
+        };
+        column([
+            part(
+                "Pointer",
+                theme,
+                [
+                    ground("Hand", Cursor::Hand),
+                    ground("Crosshair", Cursor::Crosshair),
+                    ground("Not allowed", Cursor::NotAllowed),
+                    ground("Grab", grab).on_drag(move |drag, _| {
+                        let ends = matches!(drag.phase, DragPhase::End | DragPhase::Cancel);
+                        grabbed.set(!ends);
+                    }),
+                ],
+            ),
+            part(
+                "Resize",
+                theme,
+                [
+                    ground("Column", Cursor::ResizeColumn),
+                    ground("Row", Cursor::ResizeRow),
+                    column([
+                        edges(
+                            [
+                                frame(Grip::TopLeft),
+                                frame(Grip::Top),
+                                frame(Grip::TopRight),
+                            ],
+                            12.0,
+                        ),
+                        edges([frame(Grip::Left), Cursor::Arrow, frame(Grip::Right)], 24.0),
+                        edges(
+                            [
+                                frame(Grip::BottomLeft),
+                                frame(Grip::Bottom),
+                                frame(Grip::BottomRight),
+                            ],
+                            12.0,
+                        ),
+                    ])
+                    .label("Frame")
+                    .width(96.0)
+                    .border(1.0, theme.colors.line),
+                ],
+            ),
+        ])
+        .gap(theme.gap * 2.0)
     }
 
     fn toggles(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {

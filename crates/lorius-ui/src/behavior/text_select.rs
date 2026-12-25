@@ -85,7 +85,7 @@ impl Tree {
     }
 
     /// Whether what is right in node `index` can be selected: not in what is pressed.
-    fn is_selectable(&self, index: usize) -> bool {
+    pub(crate) fn is_selectable(&self, index: usize) -> bool {
         let mut marked = false;
         let mut around = Some(index);
         while let Some(at) = around {

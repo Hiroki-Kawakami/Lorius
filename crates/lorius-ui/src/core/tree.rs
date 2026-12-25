@@ -768,7 +768,8 @@ impl Tree {
         let relayout = node.layout != common.layout;
         let mut repaint = node.look != look
             || node.on.state_source != on.state_source
-            || node.on.inherit != on.inherit;
+            || node.on.inherit != on.inherit
+            || node.on.cursor != on.cursor;
         node.layout = common.layout;
         node.look = look;
         node.on = on;

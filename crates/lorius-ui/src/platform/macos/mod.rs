@@ -5,6 +5,7 @@
 
 //! AppKit: one `NSWindow` for each window and panel, filled by one view.
 
+mod cursor;
 mod keys;
 mod signals;
 mod stage;
@@ -34,6 +35,7 @@ use super::queue::{self, after_handler, automated, next_window};
 use super::{
     Controls, Event, Frame, Hold, KeyEvent, Panel, Platform, TextState, WindowId, WindowOptions,
 };
+use crate::core::cursor::Cursor;
 
 thread_local! {
     static STARTED: OnceCell<Instant> = const { OnceCell::new() };
@@ -222,6 +224,10 @@ impl Platform for System {
                 }
             });
         }
+    }
+
+    fn set_cursor(&self, window: WindowId, cursor: Cursor) {
+        cursor::set(self.mtm, window, cursor);
     }
 
     fn is_key(&self, window: WindowId) -> bool {

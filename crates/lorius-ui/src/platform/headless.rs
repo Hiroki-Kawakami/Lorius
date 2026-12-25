@@ -16,6 +16,7 @@ use super::{
     Appearance, Controls, Event, Frame, Hold, KeyEvent, Metrics, Panel, Platform, TextEvent,
     TextState, Waker, WindowEvent, WindowId, WindowOptions,
 };
+use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 
 const SCREEN: Size = Size {
@@ -197,6 +198,8 @@ impl Platform for Headless {
     }
 
     fn set_text_state(&self, _: WindowId, _: Option<TextState>) {}
+
+    fn set_cursor(&self, _: WindowId, _: Cursor) {}
 
     fn show_keyboard(&self, _: WindowId) {}
 

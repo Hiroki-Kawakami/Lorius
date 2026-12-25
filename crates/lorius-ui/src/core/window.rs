@@ -13,6 +13,7 @@ use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
 use crate::core::component::{AnyComponent, EventCx, Held};
+use crate::core::cursor::Cursor;
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::flyout::{Opens, Resting};
 use crate::core::geometry::RectExt;
@@ -126,6 +127,12 @@ pub(crate) struct Window {
     /// What the system was last told of the field with the focus, and for which of the window
     /// and its overlays.
     text_state: (WindowId, Option<TextState>),
+    /// Which of the window and its overlays the pointer was on last.
+    pointed: WindowId,
+    /// The innermost node under the pointer, or where it was as a button went down.
+    over: Option<usize>,
+    /// The shape the system was last told, and for which of the window and its overlays.
+    pub(crate) cursor: (WindowId, Cursor),
     caret_shown: bool,
 }
 
@@ -156,6 +163,9 @@ impl Window {
             finger: None,
             glide: None,
             text_state: (id, None),
+            pointed: id,
+            over: None,
+            cursor: (id, Cursor::Arrow),
             caret_shown: false,
         }
     }
@@ -187,6 +197,25 @@ impl Window {
         event: WindowEvent,
         shared: &mut Shared,
     ) -> bool {
+        let points = matches!(
+            event,
+            WindowEvent::PointerMoved(_)
+                | WindowEvent::PointerLeft
+                | WindowEvent::PointerDown(_)
+                | WindowEvent::PointerUp(_)
+                | WindowEvent::PointerCancelled(_)
+        );
+        if points && !matches!(event, WindowEvent::PointerLeft) {
+            self.pointed = surface;
+        }
+        let open = self.take(surface, event, shared);
+        if points {
+            self.sync_cursor(shared.platform);
+        }
+        open
+    }
+
+    fn take(&mut self, surface: WindowId, event: WindowEvent, shared: &mut Shared) -> bool {
         self.tree.now = shared.platform.now();
         let own = surface == self.id;
         match event {
@@ -314,6 +343,9 @@ impl Window {
         } else {
             path
         };
+        if self.pressed.is_none() {
+            self.over = path.last().copied();
+        }
         self.rest_on(path);
         let hit = self.tree.hit_on(path);
         let around = path.iter().position(|&i| Some(i) == hit);
@@ -791,6 +823,7 @@ impl Window {
         let losses = shared.drawing.losses();
         self.tree.paint_dirty |= std::mem::replace(&mut self.losses, losses) != losses;
         if std::mem::take(&mut self.tree.paint_dirty) {
+            self.sync_cursor(platform);
             self.stale = true;
             for overlay in self.overlays.values_mut() {
                 overlay.stale = true;
@@ -1016,6 +1049,37 @@ impl Window {
             }
             platform.set_text_state(surface, next.1.clone());
             self.text_state = next;
+        }
+    }
+
+    /// Tells the system the shape of the pointer, when that changed.
+    fn sync_cursor(&mut self, platform: &dyn Platform) {
+        let press = self.pressed.as_ref();
+        let press = press.filter(|p| !p.down.pointer.is_touch() && self.tree.is_live(p.node));
+        let cursor = match (press, self.pointer) {
+            _ if self.tree.carried.is_some() => Cursor::Arrow,
+            (Some(press), _) => {
+                let over = self.over.filter(|&over| self.tree.is_live(over));
+                let inside = over.map(|over| self.tree.path_to(over));
+                let path = inside.filter(|path| path.contains(&press.node));
+                let path = path.unwrap_or_else(|| self.tree.path_to(press.node));
+                self.tree.cursor_on(&path)
+            }
+            (None, Some(at)) => self.tree.cursor_at(at),
+            (None, None) => Cursor::Arrow,
+        };
+        let surface = if self.owns(self.pointed) {
+            self.pointed
+        } else {
+            self.id
+        };
+        let next = (surface, cursor);
+        if next != self.cursor {
+            if self.cursor.0 != surface {
+                platform.set_cursor(self.cursor.0, Cursor::Arrow);
+            }
+            platform.set_cursor(surface, cursor);
+            self.cursor = next;
         }
     }
 

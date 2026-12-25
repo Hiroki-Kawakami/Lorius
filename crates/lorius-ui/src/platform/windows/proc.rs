@@ -26,7 +26,7 @@ use super::window::{
     Kind, appearance, content_of_frame, from_screen, key_panel_over, kind_of, limit_size, native,
     part_at, pixels, scale_of, set_dark, take_panels_along, update, window_changed,
 };
-use super::{KEY_DOWN, WINDOWS, dispatch, gesture, keys, on_main, text_store};
+use super::{KEY_DOWN, WINDOWS, cursor, dispatch, gesture, keys, on_main, text_store};
 use crate::platform::{
     Button, Event, Pointer, PointerButton, PointerKind, TextEvent, WindowEvent, WindowId,
 };
@@ -179,6 +179,10 @@ fn handle(
         }
         WM_MOUSEMOVE | WM_MOUSELEAVE | WM_CAPTURECHANGED | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             mouse(id, hwnd, message, wparam, lparam);
+        }
+        WM_SETCURSOR if u32::from(lparam.0 as u16) == HTCLIENT => {
+            cursor::show(id);
+            return Some(LRESULT(1));
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
         | WM_MBUTTONUP | WM_XBUTTONDOWN | WM_XBUTTONUP => {

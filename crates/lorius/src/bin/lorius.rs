@@ -17,6 +17,7 @@ usage: lorius COMMAND
   find TARGET                tell of one element
   count TARGET               tell how many elements there are
   selected                   tell what text is selected
+  cursor                     tell the shape of the mouse pointer
   wait TARGET [SECONDS]      wait until there is one such element, 5 seconds by default
   click TARGET [HELD]        HELD is modifiers such as mod or mod-shift
   double-click TARGET        also secondary-click
@@ -62,6 +63,7 @@ fn parse(args: &[String]) -> Option<Command> {
         }
         ["outline"] => Operation::Outline,
         ["selected"] => Operation::Selected,
+        ["cursor"] => Operation::Cursor,
         ["find", target] => Operation::Find {
             target: target.into(),
         },
@@ -168,6 +170,7 @@ fn main() -> ExitCode {
         Ok(Reply::Outline(outline)) => print!("{outline}"),
         Ok(Reply::Count(count)) => println!("{count}"),
         Ok(Reply::Selected(text)) => println!("{text}"),
+        Ok(Reply::Cursor(cursor)) => println!("{cursor:?}"),
         Ok(Reply::Found(found)) => {
             let value = found.value.map_or(String::new(), |v| format!(" = {v:?}"));
             let states: String = found.states.iter().map(|s| format!(" {s}")).collect();

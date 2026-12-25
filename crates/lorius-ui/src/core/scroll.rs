@@ -19,8 +19,9 @@ use crate::core::style::{Direction, Look};
 use crate::core::tree::{NodeKind, Tree};
 
 /// How long scrollbars show after their scroller moved, before they fade out.
-pub(crate) const SCROLLBAR_SHOWN: Duration = Duration::from_millis(1000);
-pub(crate) const SCROLLBAR_FADE: Duration = Duration::from_millis(300);
+const SCROLLBAR_SHOWN: Duration = Duration::from_millis(1000);
+const SCROLLBAR_FADE: Duration = Duration::from_millis(300);
+pub(crate) const SCROLLBAR_WIDTH: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ScrollState {
@@ -186,6 +187,40 @@ impl Tree {
             }
         }
         changed
+    }
+
+    /// The bars of node `index`, down and across, with how much of them shows: while it moves,
+    /// and fading out after.
+    pub(crate) fn scrollbars(&self, index: usize) -> Option<(f32, [Option<Rect>; 2])> {
+        const MARGIN: f32 = 3.0;
+        const SHORTEST: f32 = 24.0;
+        let node = self.node(index);
+        let since = self.now.saturating_sub(node.scroll.moved?);
+        let fading = since.saturating_sub(SCROLLBAR_SHOWN);
+        let shown = 1.0 - fading.as_secs_f32() / SCROLLBAR_FADE.as_secs_f32();
+        if shown <= 0.0 {
+            return None;
+        }
+        let view = node.frame;
+        let (content, offset) = (node.scroll.content, node.scroll.offset);
+        // Where the bar starts and how long it is, along a view of `room`.
+        let bar = |room: f32, content: f32, offset: f32| {
+            (content > room + 0.5).then(|| {
+                let track = room - 2.0 * MARGIN;
+                let length = (track * room / content).max(SHORTEST).min(track);
+                let at = offset / (content - room) * (track - length);
+                (MARGIN + at, length)
+            })
+        };
+        let down = bar(view.height, content.height, offset.y).map(|(at, length)| {
+            let x = view.x + view.width - MARGIN - SCROLLBAR_WIDTH;
+            Rect::new(x, view.y + at, SCROLLBAR_WIDTH, length)
+        });
+        let across = bar(view.width, content.width, offset.x).map(|(at, length)| {
+            let y = view.y + view.height - MARGIN - SCROLLBAR_WIDTH;
+            Rect::new(view.x + at, y, length, SCROLLBAR_WIDTH)
+        });
+        Some((shown, [down, across]))
     }
 }
 

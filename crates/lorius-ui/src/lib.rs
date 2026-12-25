@@ -32,6 +32,7 @@ pub use core::collection::{
 pub use core::component::{
     Component, ComponentElement, EventCx, InitCx, Sender, ViewCx, WindowInfo, component,
 };
+pub use core::cursor::{Cursor, Grip};
 pub use core::element::{
     Built, Canvas, Common, Element, ElementExt, Empty, Flex, IconElement, Interact, InteractExt,
     Interaction, IntoElement, Paint, Text, Widget, canvas, column, empty, icon, row, spacer, text,

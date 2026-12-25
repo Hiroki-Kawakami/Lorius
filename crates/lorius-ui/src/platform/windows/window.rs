@@ -26,6 +26,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use super::buttons::{self, Button, Look};
 use super::stage::Stage;
 use super::{KEY_PANELS, WINDOWS, dispatch, proc, screen_keyboard};
+use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::platform::{
     Appearance, Controls, Event, Metrics, Panel, WindowEvent, WindowId, WindowOptions,
@@ -95,6 +96,8 @@ pub(super) struct OpenWindow {
     pub(super) hovered: Option<Button>,
     pub(super) pressed: Option<Button>,
     pub(super) active: bool,
+    /// The shape of the pointer over the content.
+    pub(super) cursor: Cursor,
 }
 
 pub(super) fn register_class() {
@@ -159,6 +162,7 @@ fn create(
             hovered: None,
             pressed: None,
             active: false,
+            cursor: Cursor::Arrow,
         })
     }
 }

@@ -21,7 +21,9 @@ use objc2_foundation::{
 use objc2_quartz_core::CADisplayLink;
 
 use super::keys::{edit_command, key_of, modifiers_of};
-use super::{KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, dispatch, window_changed};
+use super::{
+    KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, cursor, dispatch, window_changed,
+};
 use crate::platform::{
     Button, Event, KeyEvent, Pointer, PointerButton, TextEvent, TextState, WindowEvent, WindowId,
 };
@@ -167,6 +169,12 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
             self.send(WindowEvent::PointerLeft);
+        }
+
+        // AppKit would show the arrow.
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, _event: &NSEvent) {
+            cursor::show(*self.ivars());
         }
     }
 
@@ -316,18 +324,21 @@ impl View {
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         let options = NSTrackingAreaOptions::MouseEnteredAndExited
             | NSTrackingAreaOptions::MouseMoved
-            | NSTrackingAreaOptions::ActiveAlways
-            | NSTrackingAreaOptions::InVisibleRect;
-        let area = unsafe {
-            NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(),
-                NSRect::ZERO,
-                options,
-                Some(&view),
-                None,
-            )
-        };
-        view.addTrackingArea(&area);
+            | NSTrackingAreaOptions::ActiveAlways;
+        // An area that is always active cannot ask for the cursor.
+        let cursor = NSTrackingAreaOptions::CursorUpdate | NSTrackingAreaOptions::ActiveInActiveApp;
+        for options in [options, cursor] {
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    NSRect::ZERO,
+                    options | NSTrackingAreaOptions::InVisibleRect,
+                    Some(&view),
+                    None,
+                )
+            };
+            view.addTrackingArea(&area);
+        }
         view
     }
 

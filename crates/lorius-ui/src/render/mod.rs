@@ -13,7 +13,7 @@ pub use painter::Painter;
 use crate::behavior::field::Field;
 use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::core::geometry::RectExt;
-use crate::core::scroll::{SCROLLBAR_FADE, SCROLLBAR_SHOWN};
+use crate::core::scroll::SCROLLBAR_WIDTH;
 use crate::core::style::{Condition, Visual};
 use crate::core::tree::{Node, NodeKind, Tree};
 use crate::platform::Appearance;
@@ -248,7 +248,7 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
             let text = inherited.foreground;
             text.alpha(text.a * SCROLLBAR)
         });
-        draw_scrollbars(tree, node, color, painter);
+        draw_scrollbars(tree, index, color, painter);
     }
     if let Some(outline) = visual.outline {
         let grow = outline.offset + outline.width;
@@ -418,44 +418,16 @@ fn draw_field(
     }
 }
 
-/// The bars of a scroller whose content runs past it, while it moves and fading out after.
-fn draw_scrollbars(tree: &Tree, node: &Node, color: Color, painter: &mut Painter) {
-    const THICKNESS: f32 = 6.0;
-    const MARGIN: f32 = 3.0;
-    const SHORTEST: f32 = 24.0;
-    let Some(moved) = node.scroll.moved else {
+fn draw_scrollbars(tree: &Tree, index: usize, color: Color, painter: &mut Painter) {
+    let Some((shown, bars)) = tree.scrollbars(index) else {
         return;
-    };
-    let fading = tree
-        .now
-        .saturating_sub(moved)
-        .saturating_sub(SCROLLBAR_SHOWN);
-    let shown = 1.0 - fading.as_secs_f32() / SCROLLBAR_FADE.as_secs_f32();
-    if shown <= 0.0 {
-        return;
-    }
-    let view = node.frame;
-    let (content, offset) = (node.scroll.content, node.scroll.offset);
-    // Where the bar starts and how long it is, along a view of `room`.
-    let bar = |room: f32, content: f32, offset: f32| {
-        (content > room + 0.5).then(|| {
-            let track = room - 2.0 * MARGIN;
-            let length = (track * room / content).max(SHORTEST).min(track);
-            let at = offset / (content - room) * (track - length);
-            (MARGIN + at, length)
-        })
     };
     let shape = Shape {
-        radius: Corners::all(THICKNESS / 2.0),
+        radius: Corners::all(SCROLLBAR_WIDTH / 2.0),
         fill: color.alpha(color.a * shown).into(),
         border: None,
     };
-    if let Some((at, length)) = bar(view.height, content.height, offset.y) {
-        let x = view.x + view.width - MARGIN - THICKNESS;
-        painter.shape(Rect::new(x, view.y + at, THICKNESS, length), &shape);
-    }
-    if let Some((at, length)) = bar(view.width, content.width, offset.x) {
-        let y = view.y + view.height - MARGIN - THICKNESS;
-        painter.shape(Rect::new(view.x + at, y, length, THICKNESS), &shape);
+    for bar in bars.into_iter().flatten() {
+        painter.shape(bar, &shape);
     }
 }
