@@ -241,6 +241,8 @@ icon(icons::FOLDER).size(20.0, 20.0).foreground(theme.colors.accent)
 
 `FOLDER_FILLED` is the filled `FOLDER`, where there is one. A name that starts with a digit has a `_` before it. The icons show once `load_fonts` ran.
 
+Those whose names start with `BRAND_` are logos, and trademarks of their owners. The license of the icons does not cover that: what an app may do with a logo is up to its owner.
+
 For icons of one's own, give a font of them to `App::register_font`, and name one with `Icon::new` by the font's family and the character.
 
 The font and the names come from one version of the Tabler package. To take another, set the version and the checksum in the script and run it in the development shell:

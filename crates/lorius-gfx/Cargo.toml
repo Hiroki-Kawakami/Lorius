@@ -4,7 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
 description = "2D drawing on the GPU"
+keywords = ["2d", "gpu", "graphics", "metal", "direct3d"]
+categories = ["graphics", "rendering"]
+
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true

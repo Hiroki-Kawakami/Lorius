@@ -4,7 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
 description = "A UI library for desktop apps"
+keywords = ["gui", "ui", "desktop", "macos", "windows"]
+categories = ["gui"]
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
 [features]
 default = ["kit"]

@@ -5,7 +5,13 @@ edition.workspace = true
 # The fonts for text are under OFL-1.1.
 license = "MIT AND OFL-1.1"
 repository.workspace = true
+readme.workspace = true
 description = "Themed buttons, fields and sliders for lorius-ui"
+keywords = ["gui", "ui", "widgets", "theme", "desktop"]
+categories = ["gui"]
+
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
 [dependencies]
 lorius-gfx.workspace = true

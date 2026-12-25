@@ -4,7 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
 description = "Elements, layout, text, input and windows for desktop UIs"
+keywords = ["gui", "ui", "desktop", "macos", "windows"]
+categories = ["gui"]
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
 [features]
 automation = ["dep:serde", "dep:serde_json"]
@@ -65,11 +72,19 @@ windows = { workspace = true, features = [
 windows-core.workspace = true
 
 [[test]]
+name = "dialogs"
+required-features = ["automation"]
+
+[[test]]
 name = "elements"
 required-features = ["automation"]
 
 [[test]]
 name = "flyouts"
+required-features = ["automation"]
+
+[[test]]
+name = "selection"
 required-features = ["automation"]
 
 [[test]]

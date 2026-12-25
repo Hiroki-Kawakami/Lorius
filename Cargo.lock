@@ -82,7 +82,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "lorius"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "lorius-gfx",
  "lorius-kit",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-gfx"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "block2",
  "objc2",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-kit"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "lorius-gfx",
  "lorius-ui",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-ui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "block2",
  "lorius-gfx",
