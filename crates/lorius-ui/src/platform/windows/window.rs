@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use lorius_gfx::{Point, Rect, Size};
+use lorius_gfx::{Corners, Point, Rect, Size};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
@@ -26,7 +26,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use super::buttons::{self, Button, Look};
 use super::stage::Stage;
-use super::{KEY_PANELS, WINDOWS, dispatch, proc, screen_keyboard};
+use super::{KEY_PANELS, WINDOWS, dispatch, proc, screen_keyboard, scrollbars};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::platform::{
@@ -527,6 +527,10 @@ pub(super) fn window_changed(id: WindowId) {
         },
         appearance: appearance(),
         reduced_motion: reduced_motion(),
+        scrollbars: scrollbars::shown(),
+        scroll_buttons: Some(scrollbars::buttons(proc::wheel_notch(id, hwnd, false))),
+        // Bars keep far enough from the ends for the corners there are.
+        corners: Corners::SQUARE,
     };
     let event = WindowEvent::Changed(metrics);
     dispatch(Event::Window { window: id, event });

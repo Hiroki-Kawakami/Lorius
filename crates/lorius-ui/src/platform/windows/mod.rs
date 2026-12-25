@@ -11,6 +11,7 @@ mod gesture;
 mod keys;
 mod proc;
 mod screen_keyboard;
+mod scrollbars;
 mod stage;
 mod text_store;
 mod window;
@@ -507,6 +508,7 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
         eprintln!("[lorius] CoInitializeEx: {e}");
     }
     text_store::start();
+    scrollbars::watch();
     queue::set_handler(handler);
     dispatch(Event::Started);
     thread::spawn(tick);
@@ -520,6 +522,7 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
     gesture::end();
     text_store::stop();
     screen_keyboard::stop();
+    scrollbars::stop();
     queue::drop_handler();
     drop(WINDOWS.with_borrow_mut(|windows| std::mem::take(&mut **windows)));
     buttons::forget_symbols();

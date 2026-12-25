@@ -24,11 +24,13 @@ use objc2::{ClassType, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventType, NSPasteboard, NSPasteboardTypeString,
-    NSWindow, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSPreferredScrollerStyleDidChangeNotification, NSWindow, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSObjectProtocol, NSString, NSUserDefaults,
+    MainThreadMarker, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
+    NSUserDefaults,
 };
 use window::{OpenWindow, native, rect_of, window_changed};
 
@@ -412,6 +414,12 @@ define_class!(
                     self,
                     sel!(displayOptionsChanged:),
                     Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                    None,
+                );
+                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                    self,
+                    sel!(displayOptionsChanged:),
+                    Some(NSPreferredScrollerStyleDidChangeNotification),
                     None,
                 );
             }

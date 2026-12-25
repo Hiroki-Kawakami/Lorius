@@ -10,6 +10,7 @@ use lorius_gfx::{Border, Color, Corners, Fill, Point, Shadow};
 
 use crate::core::animation::{Animation, Entrance, Keyframes, Motion, StateAnimation};
 use crate::core::geometry::{Insets, SafeArea, Sides};
+use crate::core::scrollbar::Scrollbars;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Direction {
@@ -85,6 +86,7 @@ optional_fields!(
         justify: Justify,
         absolute: Edges,
         scroll_margin: f32,
+        scrollbars: Scrollbars,
         safe_area: Sides,
         cover: SafeArea,
     }

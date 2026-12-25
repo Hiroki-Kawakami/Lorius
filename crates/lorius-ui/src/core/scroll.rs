@@ -15,21 +15,19 @@ use crate::core::focus::{ItemHash, ScrollTarget};
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
+use crate::core::scrollbar::runs_past;
 use crate::core::style::{Direction, Look};
 use crate::core::tree::{NodeKind, Tree};
-
-/// How long scrollbars show after their scroller moved, before they fade out.
-const SCROLLBAR_SHOWN: Duration = Duration::from_millis(1000);
-const SCROLLBAR_FADE: Duration = Duration::from_millis(300);
-pub(crate) const SCROLLBAR_WIDTH: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ScrollState {
     pub(crate) offset: Point,
     /// With the padding around the content.
     pub(crate) content: Size,
-    /// When it last moved, which shows the scrollbars for a while.
+    /// When something last had its bars show, which they do for a while.
     pub(crate) moved: Option<Duration>,
+    /// What of the padding is for the bars.
+    pub(crate) bar_room: Insets,
 }
 
 pub struct Scroll {
@@ -173,55 +171,6 @@ impl Tree {
         self.layout_dirty = true;
         true
     }
-
-    /// Whether a scrollbar looks different from the last time this was asked.
-    pub(crate) fn fade_scrollbars(&mut self) -> bool {
-        let mut changed = false;
-        for node in self.nodes.iter_mut().flatten() {
-            if let Some(at) = node.scroll.moved {
-                let since = self.now.saturating_sub(at);
-                changed |= since > SCROLLBAR_SHOWN;
-                if since >= SCROLLBAR_SHOWN + SCROLLBAR_FADE {
-                    node.scroll.moved = None;
-                }
-            }
-        }
-        changed
-    }
-
-    /// The bars of node `index`, down and across, with how much of them shows: while it moves,
-    /// and fading out after.
-    pub(crate) fn scrollbars(&self, index: usize) -> Option<(f32, [Option<Rect>; 2])> {
-        const MARGIN: f32 = 3.0;
-        const SHORTEST: f32 = 24.0;
-        let node = self.node(index);
-        let since = self.now.saturating_sub(node.scroll.moved?);
-        let fading = since.saturating_sub(SCROLLBAR_SHOWN);
-        let shown = 1.0 - fading.as_secs_f32() / SCROLLBAR_FADE.as_secs_f32();
-        if shown <= 0.0 {
-            return None;
-        }
-        let view = node.frame;
-        let (content, offset) = (node.scroll.content, node.scroll.offset);
-        // Where the bar starts and how long it is, along a view of `room`.
-        let bar = |room: f32, content: f32, offset: f32| {
-            (content > room + 0.5).then(|| {
-                let track = room - 2.0 * MARGIN;
-                let length = (track * room / content).max(SHORTEST).min(track);
-                let at = offset / (content - room) * (track - length);
-                (MARGIN + at, length)
-            })
-        };
-        let down = bar(view.height, content.height, offset.y).map(|(at, length)| {
-            let x = view.x + view.width - MARGIN - SCROLLBAR_WIDTH;
-            Rect::new(x, view.y + at, SCROLLBAR_WIDTH, length)
-        });
-        let across = bar(view.width, content.width, offset.x).map(|(at, length)| {
-            let y = view.y + view.height - MARGIN - SCROLLBAR_WIDTH;
-            Rect::new(view.x + at, y, length, SCROLLBAR_WIDTH)
-        });
-        Some((shown, [down, across]))
-    }
 }
 
 impl Pass<'_> {
@@ -237,7 +186,7 @@ impl Pass<'_> {
 
     /// What the content of scroll `index` wants without its padding, unbounded along its
     /// direction unless it shrinks.
-    pub(crate) fn scrolled_size(&mut self, index: usize, way: Way, room: Offer) -> Size {
+    fn scrolled_size(&mut self, index: usize, way: Way, room: Offer) -> Size {
         let Some(&child) = self.tree.node(index).children.first() else {
             return Size::default();
         };
@@ -255,26 +204,71 @@ impl Pass<'_> {
         self.measure(child, offer, Reach::default())
     }
 
+    /// What scroll `index` wants without its padding, up to `room`.
+    pub(crate) fn measure_scroll(&mut self, index: usize, way: Way, room: Offer) -> Size {
+        let past =
+            |wanted: f32, room: Option<f32>| room.is_some_and(|room| runs_past(wanted, room));
+        let within = |wanted: f32, room: Option<f32>| room.map_or(wanted, |room| wanted.min(room));
+        let wanted = self.scrolled_size(index, way, room);
+        let bars = match way.direction {
+            Direction::Column => self
+                .tree
+                .bar_room(index, false, past(wanted.height, room.height)),
+            Direction::Row => self
+                .tree
+                .bar_room(index, past(wanted.width, room.width), false),
+        };
+        let wanted = if bars == Insets::ZERO {
+            wanted
+        } else {
+            let less = |room: Option<f32>, bar: f32| room.map(|room| (room - bar).max(0.0));
+            let beside = Offer {
+                width: less(room.width, bars.horizontal()),
+                height: less(room.height, bars.vertical()),
+            };
+            let wanted = self.scrolled_size(index, way, beside);
+            Size {
+                width: wanted.width + bars.horizontal(),
+                height: wanted.height + bars.vertical(),
+            }
+        };
+        match way.direction {
+            Direction::Column => Size {
+                height: within(wanted.height, room.height),
+                ..wanted
+            },
+            Direction::Row => Size {
+                width: within(wanted.width, room.width),
+                ..wanted
+            },
+        }
+    }
+
     pub(crate) fn place_scroll(&mut self, index: usize, way: Way, view: Rect) {
         let Some(&child) = self.tree.node(index).children.first() else {
             return;
         };
-        let padding = self.tree.node(index).padding;
-        let inner = view.inset(padding);
-        let wanted = self.scrolled_size(index, way, Offer::within(inner.size()));
-        let size = match way.direction {
-            Direction::Column => Size {
-                width: inner.width,
-                height: wanted.height.max(inner.height),
-            },
-            Direction::Row => Size {
-                width: wanted.width.max(inner.width),
-                height: inner.height,
-            },
-        };
-        let content = Size {
-            width: size.width + padding.horizontal(),
-            height: size.height + padding.vertical(),
+        let (inner, size, content) = loop {
+            let padding = self.tree.node(index).padding;
+            let inner = view.inset(padding);
+            let wanted = self.scrolled_size(index, way, Offer::within(inner.size()));
+            let size = match way.direction {
+                Direction::Column => Size {
+                    width: inner.width,
+                    height: wanted.height.max(inner.height),
+                },
+                Direction::Row => Size {
+                    width: wanted.width.max(inner.width),
+                    height: inner.height,
+                },
+            };
+            let content = Size {
+                width: size.width + padding.horizontal(),
+                height: size.height + padding.vertical(),
+            };
+            if !self.tree.make_bar_room(index, content) {
+                break (inner, size, content);
+            }
         };
         self.settle_scroll(index, content, view);
         let offset = self.tree.node(index).scroll.offset;

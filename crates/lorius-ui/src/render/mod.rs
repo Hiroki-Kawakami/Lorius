@@ -14,8 +14,7 @@ use crate::behavior::field::Field;
 use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::core::animation::Drawn;
 use crate::core::geometry::RectExt;
-use crate::core::scroll::SCROLLBAR_WIDTH;
-use crate::core::style::{Condition, Visual};
+use crate::core::style::{Condition, Direction, Visual};
 use crate::core::tree::{Node, NodeKind, Tree};
 use crate::platform::Appearance;
 use crate::text::TextSystem;
@@ -25,6 +24,10 @@ const SELECTION: Color = Color::rgb(0x3d7eff).alpha(0.35);
 const PLACEHOLDER: f32 = 0.45;
 /// Of scrollbars, against the text.
 const SCROLLBAR: f32 = 0.4;
+/// How far the thumb of a scrollbar goes to the color of text under the pointer.
+const POINTED: f32 = 0.4;
+/// The icon on the buttons of scrollbars.
+const ARROW: f32 = 8.0;
 /// Of the copy of what the pointer carries.
 const CARRIED: f32 = 0.7;
 
@@ -305,7 +308,8 @@ fn draw_node(
             let text = inherited.foreground;
             text.alpha(text.a * SCROLLBAR)
         });
-        draw_scrollbars(tree, index, color, painter);
+        let pointed = color.mix(inherited.foreground, POINTED);
+        draw_scrollbars(tree, index, [color, pointed], painter);
     }
     if let Some(outline) = visual.outline {
         let grow = outline.offset + outline.width;
@@ -474,16 +478,55 @@ fn draw_field(
     }
 }
 
-fn draw_scrollbars(tree: &Tree, index: usize, color: Color, painter: &mut Painter) {
+/// `colors` are those of a thumb, and of one under the pointer.
+fn draw_scrollbars(tree: &Tree, index: usize, colors: [Color; 2], painter: &mut Painter) {
     let Some((shown, bars)) = tree.scrollbars(index) else {
         return;
     };
-    let shape = Shape {
-        radius: Corners::all(SCROLLBAR_WIDTH / 2.0),
-        fill: color.alpha(color.a * shown).into(),
-        border: None,
+    let [color, pointed] = colors.map(|color| color.alpha(color.a * shown));
+    let (scale, origin) = (painter.scale(), painter.origin);
+    // In whole pixels, so that all bars are as thick, wherever they are.
+    let whole = |middle: f32, length: f32| {
+        let length = (length * scale).round().max(1.0);
+        ((middle * scale - length / 2.0).round(), length)
     };
     for bar in bars.into_iter().flatten() {
-        painter.shape(bar, &shape);
+        let mut thumb = bar.thumb();
+        let middle = thumb.moved(origin).center();
+        // Where the icons have their middle too, be that between pixels.
+        let across = match bar.direction {
+            Direction::Column => {
+                let (left, width) = whole(middle.x, thumb.width);
+                (thumb.x, thumb.width) = (left / scale - origin.x, width / scale);
+                left + width / 2.0
+            }
+            Direction::Row => {
+                let (top, height) = whole(middle.y, thumb.height);
+                (thumb.y, thumb.height) = (top / scale - origin.y, height / scale);
+                top + height / 2.0
+            }
+        };
+        if let Some((places, look)) = bar.buttons().zip(tree.metrics.scroll_buttons) {
+            let icons = match bar.direction {
+                Direction::Column => look.down,
+                Direction::Row => look.across,
+            };
+            for (rect, icon) in places.into_iter().zip(icons) {
+                let at = rect.moved(origin).center();
+                let ((x, side), (y, _)) = (whole(at.x, ARROW), whole(at.y, ARROW));
+                let beside = across - side / 2.0;
+                let corner = match bar.direction {
+                    Direction::Column => Point { x: beside, y },
+                    Direction::Row => Point { x, y: beside },
+                };
+                painter.icon_from(icon, side, corner, painter.faded(color));
+            }
+        }
+        let shape = Shape {
+            radius: Corners::all(thumb.width.min(thumb.height) / 2.0),
+            fill: if bar.on_thumb { pointed } else { color }.into(),
+            border: None,
+        };
+        painter.shape(thumb, &shape);
     }
 }

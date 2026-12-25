@@ -3,14 +3,15 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-use lorius_gfx::{Rect, Size};
+use lorius_gfx::{Corners, Rect, Size};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadOnly, available, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType,
-    NSColor, NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowDelegate,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSColor, NSScroller, NSScrollerStyle, NSViewLayoutRegion, NSViewLayoutRegionAdaptivityAxis,
+    NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowDelegate, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
@@ -23,6 +24,7 @@ use super::view::View;
 use super::{KEY_PANELS, WINDOWS, dispatch};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
+use crate::core::scrollbar::Scrollbars;
 use crate::platform::{
     Appearance, Controls, Event, Metrics, Panel, PanelPose, WindowEvent, WindowId, WindowOptions,
 };
@@ -235,9 +237,47 @@ impl OpenWindow {
                 Appearance::Light
             },
             reduced_motion: NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            scrollbars: match NSScroller::preferredScrollerStyle(self.window.mtm()) {
+                NSScrollerStyle::Legacy => Scrollbars::Always,
+                _ => Scrollbars::Scrolling,
+            },
+            scroll_buttons: None,
+            corners: self.corners(),
+        }
+    }
+
+    fn corners(&self) -> Corners {
+        if self
+            .window
+            .styleMask()
+            .contains(NSWindowStyleMask::FullScreen)
+        {
+            return Corners::SQUARE;
+        }
+        let radius = if available!(macos = 26.0) {
+            let region = NSViewLayoutRegion::safeAreaLayoutRegionWithCornerAdaptation(
+                NSViewLayoutRegionAdaptivityAxis::Vertical,
+            );
+            self.view.edgeInsetsForLayoutRegion(&region).bottom as f32
+        } else {
+            CORNER_RADIUS
+        };
+        let top = if self.title_bar.is_some() {
+            radius
+        } else {
+            0.0
+        };
+        Corners {
+            top_left: top,
+            top_right: top,
+            bottom_right: radius,
+            bottom_left: radius,
         }
     }
 }
+
+/// Of windows, where AppKit does not tell.
+const CORNER_RADIUS: f32 = 10.0;
 
 pub(super) fn native(id: WindowId) -> Option<Retained<NSWindow>> {
     WINDOWS.with_borrow(|windows| windows.get(&id).map(|open| open.window.clone()))
@@ -404,6 +444,11 @@ define_class!(
 
         #[unsafe(method(windowDidChangeBackingProperties:))]
         fn window_did_change_backing_properties(&self, _notification: &NSNotification) {
+            window_changed(self.mtm(), *self.ivars());
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn window_did_enter_full_screen(&self, _notification: &NSNotification) {
             window_changed(self.mtm(), *self.ivars());
         }
 

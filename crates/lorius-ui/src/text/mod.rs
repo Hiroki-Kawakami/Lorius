@@ -21,7 +21,7 @@ pub(crate) use system::TextSystem;
 #[cfg(windows)]
 use windows::SystemFonts;
 #[cfg(windows)]
-pub(crate) use windows::symbol;
+pub(crate) use windows::{SYMBOL_FAMILY, symbol};
 
 use crate::core::style::TextStyle;
 

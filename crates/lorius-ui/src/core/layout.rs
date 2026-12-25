@@ -12,7 +12,7 @@ use lorius_gfx::{Rect, Size};
 
 use crate::core::arrange::Children;
 use crate::core::focus::ScrollTarget;
-use crate::core::geometry::RectExt;
+use crate::core::geometry::{Insets, RectExt};
 use crate::core::safe_area::Reach;
 use crate::core::style::{Align, Direction, Edges, Justify, Layout};
 use crate::core::tree::{NodeKind, Tree};
@@ -247,21 +247,7 @@ impl<'p> Pass<'p> {
                 let mut children = self.arranged_children(index, inner, Rect::default());
                 arrange.measure(room.width, room.height, &mut children)
             }
-            &NodeKind::Scroll(way) => {
-                let wanted = self.scrolled_size(index, way, room);
-                let within =
-                    |wanted: f32, room: Option<f32>| room.map_or(wanted, |r| wanted.min(r));
-                match way.direction {
-                    Direction::Column => Size {
-                        height: within(wanted.height, room.height),
-                        ..wanted
-                    },
-                    Direction::Row => Size {
-                        width: within(wanted.width, room.width),
-                        ..wanted
-                    },
-                }
-            }
+            &NodeKind::Scroll(way) => self.measure_scroll(index, way, room),
             NodeKind::Collection(_) => Size {
                 width: room.width.unwrap_or(0.0),
                 height: room.height.unwrap_or(0.0),
@@ -491,6 +477,7 @@ impl<'p> Pass<'p> {
         let node = self.tree.node_mut(index);
         node.frame = frame;
         node.padding = padding;
+        node.scroll.bar_room = Insets::ZERO;
         let content = frame.inset(padding);
         match &node.kind {
             NodeKind::Component(_) => {

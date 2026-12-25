@@ -25,6 +25,7 @@ use crate::core::geometry::{Insets, SafeArea, Sides};
 use crate::core::keymap::Action;
 use crate::core::popover::PopoverSpec;
 use crate::core::scroll::Way;
+use crate::core::scrollbar::Scrollbars;
 use crate::core::style::{Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style};
 use crate::render::Painter;
 
@@ -307,6 +308,9 @@ common_methods! {
     fn absolute(edges: Edges) => |l| l.absolute = Some(edges);
     /// Room kept around the element when a scroller moves to show it, as for a focus ring.
     fn scroll_margin(margin: f32) => |l| l.scroll_margin = Some(margin);
+    /// When the bars of an element that scrolls show, in place of how the user has the system
+    /// do that.
+    fn scrollbars(scrollbars: Scrollbars) => |l| l.scrollbars = Some(scrollbars);
     /// Keeps what is in the element clear of what lies over the edges of the region it is in,
     /// on the sides where it reaches them: adds what is hidden to its padding, which is at
     /// least the margin asked for there. Elsewhere it changes nothing.

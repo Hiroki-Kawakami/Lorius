@@ -144,7 +144,9 @@ fn handle(
                 window_changed(id);
                 send(id, WindowEvent::Redraw);
             }
-            if wparam.0 as u32 == SPI_SETCLIENTAREAANIMATION.0 {
+            if [SPI_SETCLIENTAREAANIMATION.0, SPI_SETWHEELSCROLLLINES.0]
+                .contains(&(wparam.0 as u32))
+            {
                 window_changed(id);
             }
             return None;
@@ -242,22 +244,7 @@ fn mouse(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
         _ => {
             let turned = f32::from(high_word(wparam) as i16) / WHEEL_DELTA as f32;
             let sideways = message == WM_MOUSEHWHEEL;
-            let setting = if sideways {
-                SPI_GETWHEELSCROLLCHARS
-            } else {
-                SPI_GETWHEELSCROLLLINES
-            };
-            let mut lines = 3u32;
-            unsafe {
-                let to = Some((&raw mut lines).cast());
-                let _ =
-                    SystemParametersInfoW(setting, 0, to, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-            }
-            let by = if lines == WHEEL_PAGE {
-                turned * pixels(hwnd).1 as f32 / scale_of(id)
-            } else {
-                turned * lines as f32 * WHEEL_LINE
-            };
+            let by = turned * wheel_notch(id, hwnd, sideways);
             let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
             let delta = match (sideways, shift) {
                 (true, _) => Point { x: -by, y: 0.0 },
@@ -267,6 +254,25 @@ fn mouse(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             let position = from_screen(id, point_of(lparam));
             send(id, WindowEvent::Scroll { position, delta });
         }
+    }
+}
+
+/// How far one notch of a wheel scrolls window `id`, in points.
+pub(super) fn wheel_notch(id: WindowId, hwnd: HWND, sideways: bool) -> f32 {
+    let setting = if sideways {
+        SPI_GETWHEELSCROLLCHARS
+    } else {
+        SPI_GETWHEELSCROLLLINES
+    };
+    let mut lines = 3u32;
+    unsafe {
+        let to = Some((&raw mut lines).cast());
+        let _ = SystemParametersInfoW(setting, 0, to, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    if lines == WHEEL_PAGE {
+        pixels(hwnd).1 as f32 / scale_of(id)
+    } else {
+        lines as f32 * WHEEL_LINE
     }
 }
 

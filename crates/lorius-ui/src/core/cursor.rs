@@ -7,7 +7,6 @@
 
 use lorius_gfx::Point;
 
-use crate::core::geometry::RectExt;
 use crate::core::tree::{NodeKind, Tree};
 
 /// A shape of the mouse pointer, as the system draws it.
@@ -53,11 +52,7 @@ pub enum Grip {
 impl Tree {
     pub(crate) fn cursor_at(&self, point: Point) -> Cursor {
         let path = self.path_at(point);
-        let on_bar = path.iter().any(|&index| {
-            let bars = self.scrollbars(index);
-            bars.is_some_and(|(_, bars)| bars.iter().flatten().any(|bar| bar.contains(point)))
-        });
-        if on_bar {
+        if self.holds_bar() || self.bar_at(&path, point).is_some() {
             Cursor::Arrow
         } else {
             self.cursor_on(&path)
@@ -273,6 +268,10 @@ mod tests {
         });
         assert_eq!(app.cursor(), Cursor::Arrow);
         app.advance(Duration::from_secs(2));
+        assert_eq!(app.cursor(), Cursor::Arrow, "it stays under the pointer");
+        app.send(WindowEvent::PointerMoved(mouse(100.0, 10.0)));
+        app.advance(Duration::from_secs(2));
+        app.send(WindowEvent::PointerMoved(Pointer::mouse(bar)));
         assert_eq!(app.cursor(), Cursor::Text);
     }
 

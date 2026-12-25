@@ -56,6 +56,7 @@ pub use core::keymap::{
 };
 pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};
+pub use core::scrollbar::Scrollbars;
 pub use core::state::{Source, State, Subscriber, Subscribers, state};
 pub use core::style::{
     Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,

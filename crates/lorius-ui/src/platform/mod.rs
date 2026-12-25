@@ -24,11 +24,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_gfx::gpu::Commands;
-use lorius_gfx::{Canvas, Color, Device, Point, Rect, Result, Size, Texture};
+use lorius_gfx::{Canvas, Color, Corners, Device, Point, Rect, Result, Size, Texture};
 
 use crate::behavior::edit::EditCommand;
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{RectExt, SafeArea};
+use crate::core::scrollbar::Scrollbars;
+use crate::core::style::Icon;
 use crate::text::lines::{Lines, Spot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -98,6 +100,16 @@ pub(crate) struct Controls {
     pub(crate) trailing: f32,
 }
 
+/// The buttons that scrollbars have at their ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScrollButtons {
+    /// How far a press on one scrolls.
+    pub(crate) step: f32,
+    /// Back and forward, of a bar down and of one across.
+    pub(crate) down: [Icon; 2],
+    pub(crate) across: [Icon; 2],
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Metrics {
     pub(crate) size: Size,
@@ -108,6 +120,11 @@ pub(crate) struct Metrics {
     pub(crate) appearance: Appearance,
     /// The user asked the system for less to move about.
     pub(crate) reduced_motion: bool,
+    /// How the user has the system show scrollbars.
+    pub(crate) scrollbars: Scrollbars,
+    pub(crate) scroll_buttons: Option<ScrollButtons>,
+    /// How round the system has the corners of the content.
+    pub(crate) corners: Corners,
 }
 
 #[derive(Debug, Clone, PartialEq)]

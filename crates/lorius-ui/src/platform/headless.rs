@@ -141,7 +141,7 @@ impl Platform for Headless {
                 trailing: 0.0,
             },
             appearance: Appearance::Light,
-            reduced_motion: false,
+            ..Metrics::default()
         };
         let id = self.add(Rect::new(0.0, 0.0, width, height), Some(metrics));
         self.change(id, |_| {});

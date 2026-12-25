@@ -24,6 +24,7 @@ pub(crate) mod moving;
 pub(crate) mod popover;
 pub(crate) mod safe_area;
 pub(crate) mod scroll;
+pub(crate) mod scrollbar;
 #[cfg(feature = "automation")]
 pub(crate) mod semantics;
 pub(crate) mod state;

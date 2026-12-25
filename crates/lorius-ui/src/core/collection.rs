@@ -651,22 +651,24 @@ impl Pass<'_> {
     /// Places the items in `view` and half a view around it, building those that are not yet,
     /// and drops the others.
     pub(crate) fn place_collection(&mut self, index: usize, view: Rect) {
-        let padding = self.tree.node(index).padding;
-        let inner = view.inset(padding).size();
-        let node = self.tree.node_mut(index);
-        let NodeKind::Collection(collection) = &mut node.kind else {
-            return;
+        let (padding, content) = loop {
+            let padding = self.tree.node(index).padding;
+            let inner = view.inset(padding).size();
+            let node = self.tree.node_mut(index);
+            let NodeKind::Collection(collection) = &mut node.kind else {
+                return;
+            };
+            let items = collection.layout.prepare(inner, collection.count);
+            collection.settle_cursor();
+            let content = Size {
+                width: items.width + padding.horizontal(),
+                height: items.height + padding.vertical(),
+            };
+            if !self.tree.make_bar_room(index, content) {
+                break (padding, content);
+            }
         };
-        let content = collection.layout.prepare(inner, collection.count);
-        collection.settle_cursor();
-        self.settle_scroll(
-            index,
-            Size {
-                width: content.width + padding.horizontal(),
-                height: content.height + padding.vertical(),
-            },
-            view,
-        );
+        self.settle_scroll(index, content, view);
         let node = self.tree.node_mut(index);
         let offset = node.scroll.offset;
         let text_style = node.text_style;

@@ -32,6 +32,7 @@ use crate::core::layout::Measured;
 use crate::core::moving::Leaving;
 use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::scroll::{ScrollState, Way};
+use crate::core::scrollbar::Bars;
 use crate::core::state::{ComponentId, Dirty, Subscriber, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
 use crate::platform::{Controls, Metrics};
@@ -400,6 +401,7 @@ pub(crate) struct Tree {
     /// Nodes that became selected, for the scroller around each to show.
     pub(crate) newly_selected: Vec<usize>,
     pub(crate) carried: Option<Carried>,
+    pub(crate) bars: Bars,
     /// When the caret last moved, which its blinking starts from.
     pub(crate) caret_since: Duration,
     /// Whether a finger came last of all that gives input.
@@ -456,6 +458,7 @@ impl Tree {
             text_selection: None,
             newly_selected: Vec::new(),
             carried: None,
+            bars: Bars::default(),
             caret_since: Duration::ZERO,
             touch_last: false,
             moving: false,

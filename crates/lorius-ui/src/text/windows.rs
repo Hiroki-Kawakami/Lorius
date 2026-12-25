@@ -23,8 +23,10 @@ use crate::core::style::{Family, TextStyle};
 /// In the order to look for.
 const SYSTEM: [&str; 2] = ["Segoe UI Variable", "Segoe UI"];
 const SYSTEM_MONO: [&str; 2] = ["Cascadia Mono", "Consolas"];
-/// What the system draws the buttons of windows with.
+/// What the system draws the buttons of windows and scrollbars with.
 const SYMBOLS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+/// Names whichever of [`SYMBOLS`] is installed, in an [`Icon`](crate::Icon).
+pub(crate) const SYMBOL_FAMILY: &str = SYMBOLS[0];
 
 const LOCALE_LONGEST: usize = 85;
 
@@ -96,6 +98,7 @@ pub(super) struct SystemFonts {
     formats: HashMap<(Family, u32, u16), IDWriteTextFormat3>,
     system: &'static str,
     system_mono: &'static str,
+    symbols: &'static str,
     missing_warned: HashSet<&'static str>,
 }
 
@@ -113,6 +116,7 @@ impl SystemFonts {
             formats: HashMap::new(),
             system: factories.first_installed(&SYSTEM),
             system_mono: factories.first_installed(&SYSTEM_MONO),
+            symbols: factories.first_installed(&SYMBOLS),
             missing_warned: HashSet::new(),
             factories,
         }
@@ -129,6 +133,7 @@ impl SystemFonts {
             Family::SystemMono => (self.system_mono, system),
             Family::Named(name) => match self.families.get(name) {
                 Some(collection) => (name, collection),
+                None if name == SYMBOL_FAMILY => (self.symbols, system),
                 None => {
                     if self.missing_warned.insert(name) {
                         eprintln!(

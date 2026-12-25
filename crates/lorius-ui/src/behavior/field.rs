@@ -19,6 +19,7 @@ use crate::core::geometry::{Insets, RectExt};
 use crate::core::keymap::{Cancel, Confirm, Copy, Cut, NewLine, Paste, Redo, SelectAll, Undo};
 use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
+use crate::core::scrollbar::runs_past;
 use crate::core::style::{Direction, TextStyle};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{Platform, TextEvent, TextPlace, TextState};
@@ -226,9 +227,13 @@ impl Pass<'_> {
             };
             let most = max.map_or(f32::INFINITY, |max| max.max(min) as f32);
             size.height = height.clamp(min as f32 * size.height, most * size.height);
+            let bars = self
+                .tree
+                .bar_room(index, false, runs_past(height, size.height));
+            size.width += bars.horizontal();
             // It takes all the room rather than grow with each word.
             let breaks = text.breaks_lines() || placeholder.breaks_lines();
-            if let Some(room) = room.filter(|_| breaks) {
+            if let Some(room) = room.filter(|&room| breaks || size.width > room) {
                 size.width = room;
             }
         }
@@ -266,13 +271,18 @@ impl Pass<'_> {
     }
 
     pub(crate) fn place_area(&mut self, index: usize) {
-        let node = self.tree.node(index);
-        let (frame, padding) = (node.frame, node.padding);
-        let room = (frame.width - padding.horizontal() - CARET).max(0.0);
-        let height = self.show_field(index, Some(room));
-        let content = Size {
-            width: frame.width,
-            height: height + padding.vertical(),
+        let frame = self.tree.node(index).frame;
+        let content = loop {
+            let padding = self.tree.node(index).padding;
+            let room = (frame.width - padding.horizontal() - CARET).max(0.0);
+            let height = self.show_field(index, Some(room));
+            let content = Size {
+                width: frame.width,
+                height: height + padding.vertical(),
+            };
+            if !self.tree.make_bar_room(index, content) {
+                break content;
+            }
         };
         self.settle_scroll(index, content, frame);
     }

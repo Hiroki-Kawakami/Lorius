@@ -227,6 +227,25 @@ What the system puts over the edges of a window, such as a title bar's buttons o
 
 `window(…).content_title_bar(height)` gives the content the whole window. Put a `title_bar` at its top: it keeps clear of the system's buttons, and dragging it moves the window. On macOS the buttons are centered in that height, as far in from the left as from the top, but at most 19 points: in a higher title bar they stay near the corner. On Windows they are as high as the title bar, and their symbols are light or dark as its text is.
 
+### Scrollbars
+
+`scroll`, `collection` and `text_area` have bars where there is more than they show. When those show follows the settings of the system, also as they change, unless `scrollbars` says otherwise, on an element or in a `Style`:
+
+| | the bars show |
+|---|---|
+| `Scrollbars::Always` | all the time, beside the content, which gets 12 points less room |
+| `Scrollbars::Hover` | over the content, while the pointer is in the element and while it scrolls |
+| `Scrollbars::Scrolling` | over the content, while it scrolls |
+| `Scrollbars::Hidden` | never |
+
+- The mouse drags the thumb. A press beside it scrolls by what shows at once, and goes on while it is held. Neither moves the focus nor changes what is selected.
+- The thumb goes toward the color of text while the pointer is on it or holds it. A bar stays as long as the pointer is on it. While it does not show, what is under it gets the clicks.
+- A finger does not take hold of a bar, but scrolls the content.
+- On Windows, a bar has buttons at its ends while the pointer is on it or it always shows, where there is room for them. They scroll as far as a notch of the wheel does.
+- On macOS, a bar in a corner of the window ends where the corner begins to cut it off.
+
+`scrollbar` sets the color.
+
 ## Input
 
 - `on_click` is for the pointer alone. `on_press` is a button: it takes the focus from Tab, and Space and Enter press it.

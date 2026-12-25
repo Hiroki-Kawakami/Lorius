@@ -13,6 +13,7 @@ use crate::core::app::{App, Runtime};
 use crate::core::component::Component;
 use crate::core::cursor::Cursor;
 use crate::core::geometry::SafeArea;
+use crate::core::scrollbar::Scrollbars;
 use crate::platform::headless::Headless;
 use crate::platform::{Appearance, Event, Metrics, Platform, WindowOptions, window};
 
@@ -221,12 +222,18 @@ impl TestApp {
         self.change(|metrics| metrics.reduced_motion = reduced);
     }
 
+    /// Has the user ask the system to show scrollbars so. Without it, they show while something
+    /// scrolls.
+    pub fn set_scrollbars(&mut self, scrollbars: Scrollbars) {
+        self.change(|metrics| metrics.scrollbars = scrollbars);
+    }
+
     /// Has the system lie over the edges of the window.
     pub fn set_safe_area(&mut self, area: SafeArea) {
         self.change(|metrics| metrics.safe_area = area);
     }
 
-    fn change(&mut self, change: impl Fn(&mut Metrics)) {
+    pub(crate) fn change(&mut self, change: impl Fn(&mut Metrics)) {
         for &window in self.runtime.windows.keys() {
             self.platform.change(window, &change);
         }

@@ -17,6 +17,7 @@ use crate::core::element::{
     spacer,
 };
 use crate::core::scroll::scroll;
+use crate::core::scrollbar::Scrollbars;
 use crate::core::style::{Align, Condition, Direction, Look, PaintExt};
 use crate::platform::Button;
 
@@ -236,7 +237,7 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
         let line = scroll(Direction::Row, tabs)
             .any_wheel()
             .shrinks()
-            .scrollbar(Color::TRANSPARENT)
+            .scrollbars(Scrollbars::Hidden)
             .role("tab-list")
             .shrink(1.0)
             .state_source()

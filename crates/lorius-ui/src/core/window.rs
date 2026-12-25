@@ -252,9 +252,12 @@ impl Window {
                 self.pointer = None;
                 self.hover();
             }
-            if let WindowEvent::PointerUp(_) | WindowEvent::PointerCancelled(_) = event {
+            if let WindowEvent::PointerUp(PointerButton { pointer, .. })
+            | WindowEvent::PointerCancelled(pointer) = event
+            {
                 self.finger = None;
                 self.tree.drop_nowhere();
+                self.tree.release_bar(&pointer);
             }
             return true;
         }
@@ -342,8 +345,18 @@ impl Window {
     }
 
     pub(super) fn hover(&mut self) {
+        let path = self.path_under_pointer();
+        self.hover_on(&path);
+    }
+
+    /// The nodes the pointer is on, up to the scroller whose bar it is on.
+    fn path_under_pointer(&mut self) -> Vec<usize> {
         let path = self.pointer.map(|p| self.tree.path_at(p));
-        self.hover_on(&path.unwrap_or_default());
+        let mut path = path.unwrap_or_default();
+        let free = self.pressed.is_none() && self.tree.carried.is_none();
+        let reached = self.tree.point_at_bars(self.pointer, &path, free);
+        path.truncate(reached);
+        path
     }
 
     fn hover_on(&mut self, path: &[usize]) {
@@ -424,10 +437,9 @@ impl Window {
     /// Hovers what is under the pointer, or nothing for a finger.
     fn point(&mut self, pointer: Pointer) {
         self.pointer = (!pointer.is_touch()).then_some(pointer.position);
-        let path = self.pointer.map(|p| self.tree.path_at(p));
-        let path = path.unwrap_or_default();
+        let path = self.path_under_pointer();
         self.hover_on(&path);
-        if self.pressed.is_none() {
+        if self.pressed.is_none() && !self.tree.is_on_bar() {
             self.tree.focus_follows(&path);
         }
     }
@@ -439,7 +451,10 @@ impl Window {
 
     pub(super) fn pointer_moved(&mut self, pointer: Pointer, platform: &dyn Platform) -> bool {
         self.point(pointer);
-        if pointer.is_touch() && self.finger_moved(pointer, platform) || self.carry(pointer) {
+        if self.tree.drag_bar(pointer)
+            || pointer.is_touch() && self.finger_moved(pointer, platform)
+            || self.carry(pointer)
+        {
             return true;
         }
         let at = pointer.position;
@@ -482,7 +497,11 @@ impl Window {
         self.point(down.pointer);
         let at = down.pointer.position;
         let touch = down.pointer.is_touch();
-        if self.pressed.is_some() || self.finger.is_some() || self.tree.carried.is_some() {
+        if self.pressed.is_some()
+            || self.finger.is_some()
+            || self.tree.carried.is_some()
+            || self.tree.holds_bar()
+        {
             return true;
         }
         self.touched(touch);
@@ -500,6 +519,12 @@ impl Window {
             return true;
         }
         self.glide = None;
+        if self.tree.is_on_bar() {
+            if down.button == Button::Primary {
+                self.tree.press_bar(down.pointer);
+            }
+            return true;
+        }
         if down.button == Button::Secondary
             && let Some(node) = self.tree.secondary_at(at)
         {
@@ -597,6 +622,10 @@ impl Window {
         if !touch {
             self.pointer = Some(at);
         }
+        if up.button == Button::Primary && self.tree.release_bar(&up.pointer) {
+            self.hover();
+            return true;
+        }
         let carried = self.tree.carried.as_ref();
         if up.button == Button::Primary && carried.is_some_and(|c| c.is_by(&up.pointer)) {
             self.carry(up.pointer);
@@ -690,6 +719,9 @@ impl Window {
     fn pointer_cancelled(&mut self, pointer: Pointer) -> bool {
         if pointer.is_touch() {
             self.finger = None;
+        }
+        if self.tree.release_bar(&pointer) {
+            return true;
         }
         let carried = self.tree.carried.as_ref();
         if carried.is_some_and(|carried| carried.is_by(&pointer)) {
@@ -805,6 +837,7 @@ impl Window {
             return false;
         }
         self.carry_time();
+        self.tree.bar_time();
         self.select_time();
         self.rest();
         // Another window or app took the keyboard: popovers go, as menus do.

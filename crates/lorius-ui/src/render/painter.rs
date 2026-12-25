@@ -42,7 +42,7 @@ impl Painter<'_> {
         }
     }
 
-    fn faded(&self, color: Color) -> Color {
+    pub(super) fn faded(&self, color: Color) -> Color {
         color.alpha(color.a * self.opacity)
     }
 
@@ -162,9 +162,27 @@ impl Painter<'_> {
             return;
         }
         let from = |start: f32, length: f32| ((start + length / 2.0) * scale - side / 2.0).round();
-        let (left, top) = (from(rect.x, rect.width), from(rect.y, rect.height));
-        if let Some(image) = self.text.icon(self.device, icon, side, scale) {
-            self.glyph(&image, left + image.left, top + image.top, color);
+        let corner = Point {
+            x: from(rect.x, rect.width),
+            y: from(rect.y, rect.height),
+        };
+        self.icon_from(icon, side, corner, color);
+    }
+
+    /// `icon` in a square of `side` from `corner` on, both in physical pixels.
+    pub(super) fn icon_from(&mut self, icon: Icon, side: f32, corner: Point, color: Color) {
+        let scale = self.scale();
+        let whole = Point {
+            x: corner.x.floor(),
+            y: corner.y.floor(),
+        };
+        let off = Point {
+            x: corner.x - whole.x,
+            y: corner.y - whole.y,
+        };
+        if let Some(image) = self.text.icon(self.device, icon, side, scale, off) {
+            let (left, top) = (whole.x + image.left, whole.y + image.top);
+            self.glyph(&image, left, top, color);
         }
     }
 

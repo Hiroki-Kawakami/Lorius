@@ -129,6 +129,10 @@ fn split(x: f32, scale: f32) -> (f32, u8) {
     if scale >= WHOLE_PIXELS_FROM {
         return (x.round(), 0);
     }
+    split_in_quarters(x)
+}
+
+fn split_in_quarters(x: f32) -> (f32, u8) {
     let quarters = (x * 4.0).round();
     let pixel = (quarters / 4.0).floor();
     (pixel, (quarters - pixel * 4.0) as u8)
@@ -211,13 +215,14 @@ impl TextSystem {
     }
 
     /// `icon` for a square with sides of `side` physical pixels, `scale` of them per point. It
-    /// is placed from the square's top left.
+    /// is placed from the whole pixel that the square's top left is `off` from.
     pub(crate) fn icon(
         &mut self,
         device: &Device,
         icon: Icon,
         side: f32,
         scale: f32,
+        off: Point,
     ) -> Option<GlyphImage> {
         let key = (icon, side as u32, hundredths(scale));
         let found = match self.icons.get(&key) {
@@ -229,8 +234,12 @@ impl TextSystem {
             }
         };
         let IconGlyph { font, glyph, pen } = found?;
-        let (left, quarter) = split(pen.x, scale);
-        let down = (pen.y * 100.0).round();
+        let (left, quarter) = if off.x == 0.0 {
+            split(pen.x, scale)
+        } else {
+            split_in_quarters(pen.x + off.x)
+        };
+        let down = ((pen.y + off.y) * 100.0).round();
         let top = (down / 100.0).floor();
         let key = GlyphKey {
             font,
@@ -465,6 +474,37 @@ mod tests {
     }
 
     #[test]
+    fn icons_go_between_pixels_where_asked() {
+        let device = Device::new().unwrap();
+        let mut text = TextSystem::new();
+        let _done = text.begin_frame();
+        let font = include_bytes!("../../tests/fonts/square.woff2");
+        text.register_font(font).unwrap();
+        let square = Icon::new("Square", 'a');
+        for scale in [1.75, 2.5] {
+            let off = Point { x: 0.5, y: 0.5 };
+            let image = text.icon(&device, square, 24.0, scale, off).unwrap();
+            let pixels = image.texture.read();
+            let (mut total, mut across, mut down) = (0.0, 0.0, 0.0);
+            for row in 0..image.source.height as usize {
+                for column in 0..image.source.width as usize {
+                    let (x, y) = (
+                        image.source.x as usize + column,
+                        image.source.y as usize + row,
+                    );
+                    let covered = f32::from(pixels[y * image.texture.width() as usize + x]);
+                    total += covered;
+                    across += covered * (image.left + column as f32 + 0.5);
+                    down += covered * (image.top + row as f32 + 0.5);
+                }
+            }
+            for middle in [across / total, down / total] {
+                assert!((middle - 12.5).abs() < 0.05, "{middle} at {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn icons_keep_to_the_pixels_they_are_drawn_for() {
         let device = Device::new().unwrap();
         let mut text = TextSystem::new();
@@ -474,7 +514,8 @@ mod tests {
         // A box from 3 to 21 of 24 pixels, with lines 2 wide.
         let square = Icon::new("Square", 'a');
         for scale in [1.0, 1.75, 2.0] {
-            let image = text.icon(&device, square, 24.0, scale).unwrap();
+            let image = text.icon(&device, square, 24.0, scale, Point::default());
+            let image = image.unwrap();
             let pixels = image.texture.read();
             let covered = |x: f32, y: f32| {
                 let (x, y) = (x - image.left, y - image.top);
