@@ -23,6 +23,7 @@ use crate::core::keymap::{
 };
 use crate::core::menus::{OpenMenuBar, ShownWhile};
 use crate::core::style::{Align, Look, PaintExt};
+use crate::lorius_strings as strings;
 
 /// The menus of a menu bar: [`standard_menus`], or an array of [`item`]s, each with a
 /// [`submenu`](MenuItem::submenu). One with nothing in it is left out.
@@ -280,68 +281,74 @@ impl Bar {
     }
 
     fn outside(app: &str) -> Self {
-        let mut services = item("Services");
+        let mut services = item(strings::services());
         services.filled = Some(FilledMenu::Services);
         let services = Slot {
             item: services,
             shows: Shows::Always,
         };
-        let mut window = item("Window");
+        let mut window = item(strings::window());
         window.filled = Some(FilledMenu::Windows);
         Self {
             before: vec![
                 Menu::new(
                     item(app),
                     [
-                        vec![slot(format!("About {app}"), About)],
-                        vec![slot("Settings…", Settings).asked()],
+                        vec![slot(strings::about(app), About)],
+                        vec![slot(strings::settings(), Settings).asked()],
                         vec![services],
                         vec![
-                            slot(format!("Hide {app}"), Hide),
-                            slot("Hide Others", HideOthers),
-                            slot("Show All", ShowAll),
+                            slot(strings::hide(app), Hide),
+                            slot(strings::hide_others(), HideOthers),
+                            slot(strings::show_all(), ShowAll),
                         ],
-                        vec![slot(format!("Quit {app}"), Quit)],
+                        vec![slot(strings::quit(app), Quit)],
                     ],
                 )
                 .expected(),
                 Menu::new(
-                    item("File"),
+                    item(strings::file()),
                     [
-                        vec![slot("New", New).asked(), slot("Open…", Open).asked()],
                         vec![
-                            slot("Close", CloseWindow),
-                            slot("Save", Save).asked(),
-                            slot("Save As…", SaveAs).asked(),
+                            slot(strings::new(), New).asked(),
+                            slot(strings::open(), Open).asked(),
                         ],
-                        vec![slot("Print…", Print).asked()],
+                        vec![
+                            slot(strings::close(), CloseWindow),
+                            slot(strings::save(), Save).asked(),
+                            slot(strings::save_as(), SaveAs).asked(),
+                        ],
+                        vec![slot(strings::print(), Print).asked()],
                     ],
                 ),
                 Menu::new(
-                    item("Edit"),
+                    item(strings::edit()),
                     [
-                        vec![slot("Undo", Undo), slot("Redo", Redo)],
+                        vec![slot(strings::undo(), Undo), slot(strings::redo(), Redo)],
                         vec![
-                            slot("Cut", Cut),
-                            slot("Copy", Copy),
-                            slot("Paste", Paste),
-                            slot("Select All", SelectAll),
+                            slot(strings::cut(), Cut),
+                            slot(strings::copy(), Copy),
+                            slot(strings::paste(), Paste),
+                            slot(strings::select_all(), SelectAll),
                         ],
-                        vec![slot("Find…", Find).asked()],
+                        vec![slot(strings::find(), Find).asked()],
                     ],
                 )
                 .expected(),
                 Menu::new(
-                    item("View"),
-                    [vec![slot("Enter Full Screen", ToggleFullScreen)]],
+                    item(strings::view()),
+                    [vec![slot(strings::enter_full_screen(), ToggleFullScreen)]],
                 ),
             ],
             after: vec![
                 Menu::new(
                     window,
                     [
-                        vec![slot("Minimize", Minimize), slot("Zoom", Zoom)],
-                        vec![slot("Bring All to Front", BringAllToFront)],
+                        vec![
+                            slot(strings::minimize(), Minimize),
+                            slot(strings::zoom(), Zoom),
+                        ],
+                        vec![slot(strings::bring_all_to_front(), BringAllToFront)],
                     ],
                 )
                 .expected(),
@@ -354,61 +361,66 @@ impl Bar {
         Self {
             before: vec![
                 Menu::new(
-                    menu("File", 'f'),
+                    menu(strings::file(), 'f'),
                     [
                         vec![
-                            slot("New", New).key('n').asked(),
-                            slot("Open…", Open).key('o').asked(),
+                            slot(strings::new(), New).key('n').asked(),
+                            slot(strings::open(), Open).key('o').asked(),
                         ],
                         vec![
-                            slot("Save", Save).key('s').asked(),
-                            slot("Save As…", SaveAs).key('a').asked(),
+                            slot(strings::save(), Save).key('s').asked(),
+                            slot(strings::save_as(), SaveAs).key('a').asked(),
                         ],
-                        vec![slot("Print…", Print).key('p').asked()],
-                        vec![slot("Settings…", Settings).key('t').asked()],
+                        vec![slot(strings::print(), Print).key('p').asked()],
+                        vec![slot(strings::settings(), Settings).key('t').asked()],
                         vec![
-                            slot("Hide", Hide).never(),
-                            slot("Hide Others", HideOthers).never(),
-                            slot("Show All", ShowAll).never(),
+                            slot(strings::hide(app), Hide).never(),
+                            slot(strings::hide_others(), HideOthers).never(),
+                            slot(strings::show_all(), ShowAll).never(),
                         ],
                         vec![
-                            slot("Close Window", CloseWindow).key('c'),
-                            slot("Exit", Quit).key('x'),
+                            slot(strings::close_window(), CloseWindow).key('c'),
+                            slot(strings::exit(), Quit).key('x'),
                         ],
                     ],
                 ),
                 Menu::new(
-                    menu("Edit", 'e'),
+                    menu(strings::edit(), 'e'),
                     [
-                        vec![slot("Undo", Undo).key('u'), slot("Redo", Redo).key('r')],
                         vec![
-                            slot("Cut", Cut).key('t'),
-                            slot("Copy", Copy).key('c'),
-                            slot("Paste", Paste).key('p'),
+                            slot(strings::undo(), Undo).key('u'),
+                            slot(strings::redo(), Redo).key('r'),
                         ],
-                        vec![slot("Select All", SelectAll).key('a')],
-                        vec![slot("Find…", Find).key('f').asked()],
+                        vec![
+                            slot(strings::cut(), Cut).key('t'),
+                            slot(strings::copy(), Copy).key('c'),
+                            slot(strings::paste(), Paste).key('p'),
+                        ],
+                        vec![slot(strings::select_all(), SelectAll).key('a')],
+                        vec![slot(strings::find(), Find).key('f').asked()],
                     ],
                 ),
                 Menu::new(
-                    menu("View", 'v'),
-                    [vec![slot("Full Screen", ToggleFullScreen).key('f')]],
+                    menu(strings::view(), 'v'),
+                    [vec![
+                        slot(strings::full_screen(), ToggleFullScreen).key('f'),
+                    ]],
                 ),
             ],
             after: vec![
                 Menu::new(
-                    menu("Window", 'w'),
+                    menu(strings::window(), 'w'),
                     [
                         vec![
-                            slot("Minimize", Minimize).never(),
-                            slot("Zoom", Zoom).never(),
+                            slot(strings::minimize(), Minimize).never(),
+                            slot(strings::zoom(), Zoom).never(),
                         ],
-                        vec![slot("Bring All to Front", BringAllToFront).never()],
+                        vec![slot(strings::bring_all_to_front(), BringAllToFront).never()],
                     ],
                 ),
                 Menu::new(
-                    menu("Help", 'h'),
-                    [vec![slot(format!("About {app}"), About).key('a')]],
+                    menu(strings::help(), 'h'),
+                    [vec![slot(strings::about(app), About).key('a')]],
                 ),
             ],
         }
@@ -534,7 +546,10 @@ impl Widget for WindowMenuBar {
         let (menus, unused, mut button) = match form {
             Form::Titles => (menus, None, None),
             Form::Folded(parts) => (menus, Some(parts), None),
-            Form::Button(button) => (vec![item("Menu").submenu(menus)], None, Some(button)),
+            Form::Button(button) => {
+                let menu = item(strings::menu()).submenu(menus);
+                (vec![menu], None, Some(button))
+            }
         };
         let shown_while = unused.is_some().then_some(ShownWhile::Used);
         let titles = menus.into_iter().map(|item| {

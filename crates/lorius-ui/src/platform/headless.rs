@@ -160,6 +160,8 @@ impl Platform for Headless {
         id
     }
 
+    fn set_title(&self, _: WindowId, _: &str) {}
+
     fn open_panel(&self, _: WindowId, frame: Rect, pose: PanelPose, _: Panel) -> WindowId {
         self.add(pose.of(frame), None)
     }
@@ -240,6 +242,10 @@ impl Platform for Headless {
     fn drag_window(&self, _: WindowId) {}
 
     fn title_bar_double_click(&self, _: WindowId) {}
+
+    fn languages(&self) -> Vec<String> {
+        vec!["en".into()]
+    }
 
     fn app_name(&self) -> String {
         "App".into()

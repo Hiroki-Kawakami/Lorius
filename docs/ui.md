@@ -33,7 +33,7 @@ fn main() -> lorius::gfx::Result<()> {
 }
 ```
 
-`cargo run -p lorius --example gallery` shows most of what there is.
+`cargo run -p gallery` shows most of what there is.
 
 ## Components and state
 
@@ -455,6 +455,8 @@ Pictures are read on other threads. Until then an image takes no room, so set it
 
 The same picture is read once for all windows, and let go some time after nothing shows it. A file is not watched for changes. Data in memory is known by where it is: keep an `Image` of pixels or of a `Vec` in the state of a component, as one made in a view is another picture each time. Data that is `'static` can be named in a view.
 
+`Image::variants` has every window show the one of many that is for its language, for light or dark and for its scale. The one before stays until the next is read. [assets.md](assets.md) tells how to define them, and other images that come with an app, in a file.
+
 Only what is needed for the size a picture shows at goes to the GPU, and it stays smooth when it is small. SVG is drawn for the pixels it covers, so it is sharp at any size; while that changes, the last drawing is stretched. Text in it takes the fonts of the system. Files it refers to are not read, but pictures inside it show.
 
 ### Pixels
@@ -468,6 +470,12 @@ Formats with chroma, such as `Nv12`, are what cameras and videos have. They go t
 `App::register_decoder` adds a `Decoder` for another format, or in place of one there is. The one registered last is asked first, and those there always are come after all of them. The first that accepts a file is the only one to try it. It runs on other threads, and one that panics fails the picture, not the app.
 
 `Decoder::open` returns a `Picture`, which tells its size at once and makes `Pixels` when asked. It is told how large the picture shows, to decode less for a small one or to draw at just that size.
+
+## Languages
+
+`App::set_languages` tells which languages an app has. `language()` is the one of them that the user prefers most in the settings of the system, or that `EventCx::set_language` chose. Every view runs again when it changes. Standard menus are in English, unless `App::add_lorius_strings` has them otherwise. [assets.md](assets.md#strings) tells how to do both by a file, which also has them in Japanese, and to have functions made for the strings of an app.
+
+`ViewCx::set_title` changes the title a window was opened with.
 
 ## Drawing
 

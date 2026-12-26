@@ -4,6 +4,7 @@
  */
 
 use lorius_gfx::{Rect, Size};
+use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
     Align, Arrange, BarMenus, Built, Children, Common, Element, ElementExt, Insets, Justify, Look,
     Paint, PaintExt, TextStyle, ViewCx, Widget, arranged, icon, row, system_menu_bar, text,
@@ -155,8 +156,8 @@ fn folded(menus: BarMenus, shown: Vec<Element>, theme: &Theme) -> Element {
         .justify(Justify::Center)
         .padding(0.0)
         .aspect_ratio(1.0)
-        .label("Menu")
-        .tooltip("Menu");
+        .label(strings::menu())
+        .tooltip(strings::menu());
     let rest = row([])
         .children(shown)
         .gap(GAP)

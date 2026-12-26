@@ -31,7 +31,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_foundation::{
-    MainThreadMarker, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
+    MainThreadMarker, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
     NSUserDefaults,
 };
 use window::{OpenWindow, native, rect_of, window_changed};
@@ -142,6 +142,12 @@ impl Platform for System {
         WINDOWS.with_borrow_mut(|windows| windows.insert(id, open));
         window_changed(self.mtm, id);
         id
+    }
+
+    fn set_title(&self, window: WindowId, title: &str) {
+        if let Some(window) = native(window) {
+            window.setTitle(&NSString::from_str(title));
+        }
     }
 
     fn open_panel(&self, parent: WindowId, frame: Rect, pose: PanelPose, panel: Panel) -> WindowId {
@@ -322,6 +328,11 @@ impl Platform for System {
                 _ => window.zoom(None),
             }
         });
+    }
+
+    fn languages(&self) -> Vec<String> {
+        let languages = NSLocale::preferredLanguages();
+        languages.iter().map(|tag| tag.to_string()).collect()
     }
 
     fn app_name(&self) -> String {

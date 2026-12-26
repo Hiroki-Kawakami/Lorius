@@ -1,0 +1,20 @@
+[package]
+name = "assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+automation = ["lorius/automation"]
+# On only where the app is a single file, as `lorius.ncl` has it.
+one-file = []
+
+[dependencies]
+lorius = { path = "../../crates/lorius" }
+
+[dev-dependencies]
+lorius = { path = "../../crates/lorius", features = ["automation"] }
+
+[build-dependencies]
+lorius-build.workspace = true

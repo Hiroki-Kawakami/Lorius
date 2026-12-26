@@ -16,17 +16,12 @@ targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 [features]
 default = ["kit"]
 automation = ["lorius-ui/automation"]
+# The command `lorius bundle`.
+bundle = ["dep:lorius-build"]
 kit = ["dep:lorius-kit"]
 
 [dependencies]
+lorius-build = { workspace = true, features = ["bundle"], optional = true }
 lorius-gfx.workspace = true
 lorius-kit = { workspace = true, optional = true }
 lorius-ui.workspace = true
-
-[[example]]
-name = "kit"
-required-features = ["kit"]
-
-[[bin]]
-name = "lorius"
-required-features = ["automation"]

@@ -1,0 +1,23 @@
+[package]
+name = "lorius-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Assets, translations and bundles for apps made with Lorius"
+keywords = ["gui", "assets", "localization", "bundle", "desktop"]
+categories = ["development-tools::build-utils", "gui"]
+
+[features]
+bundle = ["dep:zip"]
+
+[dependencies]
+kurbo.workspace = true
+nickel-lang.workspace = true
+png.workspace = true
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+write-fonts.workspace = true
+zip = { workspace = true, optional = true }

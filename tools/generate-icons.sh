@@ -3,8 +3,8 @@
 # Copyright (c) 2026 Hiroki Kawakami
 #
 # Takes the icon font of lorius-kit from the Tabler Icons package, and generates
-# crates/lorius-kit/src/generated from the names in it. With --check, only tells whether both
-# are up to date.
+# crates/lorius-kit/src/generated/icons.rs from the names in it. With --check, only tells whether
+# both are up to date.
 
 set -euo pipefail
 
@@ -52,12 +52,11 @@ cp "$work/package/LICENSE" "$work/fonts/Tabler-LICENSE.txt"
 rustfmt --edition 2024 "$work/generated/icons.rs"
 
 if [ "${1:-}" = "--check" ]; then
-    diff -ru src/generated "$work/generated"
+    diff -u src/generated/icons.rs "$work/generated/icons.rs"
     for file in "$work"/fonts/*; do
         cmp "fonts/$(basename "$file")" "$file"
     done
 else
-    rm -rf src/generated
-    cp -R "$work/generated" src/generated
+    cp "$work/generated/icons.rs" src/generated/
     cp "$work"/fonts/* fonts/
 fi

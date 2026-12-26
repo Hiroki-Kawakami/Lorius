@@ -14,7 +14,7 @@ use lorius_gfx::{
 use crate::core::style::{Icon, TextStyle};
 use crate::image::pixels::LONGEST;
 use crate::image::store::{Entry, Images, Showing, Textures};
-use crate::image::{Extent, Fit, Image, Placing};
+use crate::image::{Extent, Fit, Image, Placing, Surroundings};
 use crate::text::lines::{LineAt, Lines, Setting};
 use crate::text::{GlyphImage, TextSystem};
 
@@ -32,6 +32,7 @@ pub struct Painter<'a> {
     pub(super) text: &'a mut TextSystem,
     pub(super) device: &'a Device,
     pub(super) images: &'a Images,
+    pub(super) surroundings: Surroundings,
     /// What was drawn of them since the node began.
     pub(super) showing: &'a RefCell<Vec<Showing>>,
     /// Of what is drawn, in the picture.
@@ -109,13 +110,15 @@ impl Painter<'_> {
             fit,
             ..Placing::default()
         };
-        let entry = self.images.entry(image);
-        self.picture_of(&entry, image, rect, &placing);
+        let image = image.pick(self.surroundings);
+        let entry = self.images.entry(&image);
+        self.picture_of(&entry, &image, rect, &placing);
     }
 
     /// The own size of `image` in points, once it is read.
     pub fn picture_size(&mut self, image: &Image) -> Option<Size> {
-        let entry = self.images.entry(image);
+        let image = image.pick(self.surroundings);
+        let entry = self.images.entry(&image);
         let size = entry.size();
         self.showing.borrow_mut().push(Showing {
             _entry: entry,
@@ -214,6 +217,7 @@ impl Painter<'_> {
         let rect = self.moved(rect);
         let (text, device) = (&mut *self.text, self.device);
         let (images, showing) = (self.images, self.showing);
+        let surroundings = self.surroundings;
         let (origin, opacity) = (self.origin, self.opacity);
         self.canvas.clip(rect, radius, |canvas| {
             draw(&mut Painter {
@@ -221,6 +225,7 @@ impl Painter<'_> {
                 text,
                 device,
                 images,
+                surroundings,
                 showing,
                 origin,
                 opacity,
@@ -238,6 +243,7 @@ impl Painter<'_> {
         };
         let (text, device) = (&mut *self.text, self.device);
         let (images, showing) = (self.images, self.showing);
+        let surroundings = self.surroundings;
         let (origin, opacity) = (self.origin, self.opacity);
         self.canvas.layer(&style, |canvas| {
             draw(&mut Painter {
@@ -245,6 +251,7 @@ impl Painter<'_> {
                 text,
                 device,
                 images,
+                surroundings,
                 showing,
                 origin,
                 opacity,

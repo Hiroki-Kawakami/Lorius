@@ -6,6 +6,7 @@
 pub(crate) mod animation;
 pub(crate) mod app;
 pub(crate) mod arrange;
+pub(crate) mod assets;
 pub(crate) mod carry;
 pub(crate) mod collection;
 pub(crate) mod component;
@@ -19,6 +20,7 @@ pub(crate) mod geometry;
 mod gesture;
 pub(crate) mod items;
 pub(crate) mod keymap;
+pub(crate) mod language;
 pub(crate) mod layout;
 pub(crate) mod menus;
 pub(crate) mod moving;

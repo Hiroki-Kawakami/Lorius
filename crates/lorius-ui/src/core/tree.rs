@@ -31,17 +31,18 @@ use crate::core::flyout::Shown;
 use crate::core::focus::{Focusable, NodeHandle, Requests, detach};
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::keymap::Keymap;
+use crate::core::language::language;
 use crate::core::layout::Measured;
 use crate::core::menus::BarUse;
 use crate::core::moving::Leaving;
 use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
-use crate::core::state::{ComponentId, Dirty, Subscriber, state};
+use crate::core::state::{ComponentId, Dirty, State, Subscriber, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
-use crate::image::store::{Changes, Entry, Images, Showing};
-use crate::image::{Image, Placing};
-use crate::platform::{Controls, Metrics, SystemAction};
+use crate::image::store::{Changes, Entry, Images, Progress, Showing};
+use crate::image::{Image, Placing, Surroundings};
+use crate::platform::{Appearance, Controls, Metrics, SystemAction};
 use crate::text::lines::Lines;
 
 pub(crate) enum NodeKind {
@@ -65,9 +66,40 @@ pub(crate) enum NodeKind {
 }
 
 pub(crate) struct ImageNode {
+    /// As the view gave it.
+    image: Image,
+    picked: Picked,
+    /// What shows until the one picked is read.
+    before: Option<Picked>,
+    pub(crate) placing: Placing,
+}
+
+/// An image without variants.
+#[derive(Clone)]
+pub(crate) struct Picked {
     pub(crate) image: Image,
     pub(crate) entry: Rc<Entry>,
-    pub(crate) placing: Placing,
+}
+
+impl ImageNode {
+    pub(crate) fn shown(&self) -> &Picked {
+        self.before.as_ref().unwrap_or(&self.picked)
+    }
+
+    /// Has `picked` show once it is read, and what shows now until then.
+    fn pick(&mut self, picked: Picked) {
+        if picked.image != self.picked.image {
+            let before = self.shown().clone();
+            self.picked = picked;
+            self.before = before.entry.size().map(|_| before);
+            self.settle();
+        }
+    }
+
+    fn settle(&mut self) {
+        let is_read = self.picked.entry.progress().get() != Progress::Loading;
+        self.before.take_if(|_| is_read);
+    }
 }
 
 pub(crate) struct TextNode {
@@ -434,6 +466,8 @@ pub(crate) struct Tree {
     pub(crate) unshown: bool,
     pub(crate) keymap: Rc<Keymap>,
     pub(crate) app_name: Rc<str>,
+    /// What a view titled the window, until the window has it.
+    pub(crate) title: Option<String>,
     /// What the system does when asked.
     pub(crate) performs: Vec<SystemAction>,
     /// The menu bar in the window, and what holds the menus of the one outside.
@@ -446,6 +480,7 @@ pub(crate) struct Tree {
     pub(crate) images: Images,
     /// As of the last frame.
     images_seen: Changes,
+    pub(crate) surroundings: State<Surroundings>,
 }
 
 impl Tree {
@@ -502,6 +537,7 @@ impl Tree {
             unshown: true,
             keymap: Rc::default(),
             app_name: "".into(),
+            title: None,
             performs: Vec::new(),
             window_bar: None,
             system_bar: None,
@@ -510,6 +546,11 @@ impl Tree {
             alt_held: false,
             images: Images::default(),
             images_seen: Changes::default(),
+            surroundings: state(Surroundings {
+                scale: 1.0,
+                appearance: Appearance::default(),
+                language: language(),
+            }),
         }
     }
 
@@ -544,8 +585,58 @@ impl Tree {
     pub(crate) fn see_images(&mut self) {
         let now = self.images.changes();
         let before = std::mem::replace(&mut self.images_seen, now);
-        self.layout_dirty |= before.sizes != now.sizes;
+        if before.sizes != now.sizes {
+            self.layout_dirty = true;
+            for node in self.nodes.iter_mut().flatten() {
+                if let NodeKind::Image(image) = &mut node.kind {
+                    image.settle();
+                }
+            }
+        }
         self.paint_dirty |= before.looks != now.looks;
+    }
+
+    fn picked(&self, image: &Image) -> Picked {
+        let image = image.pick(self.surroundings.get());
+        Picked {
+            entry: self.images.entry(&image),
+            image,
+        }
+    }
+
+    /// Has images show the variants for `surroundings`.
+    pub(crate) fn surround(&mut self, surroundings: Surroundings) {
+        if self.surroundings.get() == surroundings {
+            return;
+        }
+        self.surroundings.set(surroundings);
+        for index in 0..self.nodes.len() {
+            let Some(node) = &self.nodes[index] else {
+                continue;
+            };
+            if let NodeKind::Image(image) = &node.kind
+                && image.image.has_variants()
+            {
+                let picked = self.picked(&image.image);
+                if let NodeKind::Image(image) = &mut self.node_mut(index).kind {
+                    image.pick(picked);
+                }
+                self.layout_dirty = true;
+            }
+        }
+        self.paint_dirty = true;
+    }
+
+    /// Has everything say what it does in the language the app is in now.
+    pub(crate) fn translate(&mut self) {
+        self.surround(Surroundings {
+            language: language(),
+            ..self.surroundings.get()
+        });
+        for &id in self.components.keys() {
+            self.dirty.add(id);
+        }
+        self.menus_dirty = true;
     }
 
     pub(crate) fn drain_inboxes(&mut self) {
@@ -829,8 +920,9 @@ impl Tree {
             Kind::Icon(icon) => (NodeKind::Icon(icon), Vec::new()),
             Kind::Image(image, placing) => {
                 let node = ImageNode {
-                    entry: self.images.entry(&image),
+                    picked: self.picked(&image),
                     image,
+                    before: None,
                     placing,
                 };
                 (NodeKind::Image(node), Vec::new())
@@ -1450,7 +1542,12 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
         }
         (NodeKind::Image(old), NodeKind::Image(new)) => {
             let same = old.image == new.image;
-            *old = new;
+            if same {
+                old.pick(new.picked);
+                old.placing = new.placing;
+            } else {
+                *old = new;
+            }
             !same
         }
         (NodeKind::Popover(old), NodeKind::Popover(new)) => {

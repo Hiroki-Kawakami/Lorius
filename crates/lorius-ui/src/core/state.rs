@@ -23,6 +23,10 @@ impl Dirty {
         self.ids.borrow().iter().copied().collect()
     }
 
+    pub(crate) fn add(&self, id: ComponentId) {
+        self.ids.borrow_mut().insert(id);
+    }
+
     pub(crate) fn contains(&self, id: ComponentId) -> bool {
         self.ids.borrow().contains(&id)
     }

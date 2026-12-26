@@ -432,6 +432,41 @@ fn the_decoder_registered_last_goes_first_and_alone() {
     assert_eq!(shown, [BLUE, RED, RED, WHITE, WHITE]);
 }
 
+#[test]
+fn windows_change_to_the_variant_for_them() {
+    let one = |color| squares(&[[color]], 40);
+    let all = [
+        Variant::new(one([255, 0, 0])),
+        Variant::new(one([0, 255, 0])).scale(2.0),
+        Variant::new(one([0, 0, 255])).appearance(Appearance::Dark),
+        Variant::new(Image::file("there/is/no/such.png")).language("ja"),
+    ];
+    let picture = Image::variants(all);
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let told = Rc::clone(&sizes);
+    let mut app = show(move |cx| {
+        told.borrow_mut().push(cx.image_status(&picture));
+        image(picture.clone())
+    });
+    let ready = |side| {
+        let own = Size {
+            width: side,
+            height: side,
+        };
+        Some(ImageStatus::Ready(own))
+    };
+    app.change(|metrics| metrics.scale = 1.0);
+    assert_eq!(app.colors([(5.0, 5.0)]), [RED]);
+    assert_eq!(sizes.borrow().last().cloned(), ready(40.0));
+    app.change(|metrics| metrics.scale = 2.0);
+    assert_eq!(app.colors([(5.0, 5.0)]), [GREEN]);
+    assert_eq!(sizes.borrow().last().cloned(), ready(20.0));
+    app.set_appearance(Appearance::Dark);
+    assert_eq!(app.colors([(5.0, 5.0)]), [BLUE]);
+    app.set_appearance(Appearance::Light);
+    assert_eq!(app.colors([(5.0, 5.0)]), [GREEN]);
+}
+
 const SVG: &str = r##"<?xml version="1.0"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
   <rect width="20" height="20" fill="#f00"/>

@@ -258,7 +258,8 @@ impl<'p> Pass<'p> {
                 }
             }
             NodeKind::Image(node) => {
-                let own = node.entry.size().map(|size| node.image.points(size));
+                let shown = node.shown();
+                let own = shown.entry.size().map(|size| shown.image.points(size));
                 own.map_or_else(Size::default, |own| image_size(own, &layout, padding))
             }
             NodeKind::Field(_) => self.measure_field(index, room.width),

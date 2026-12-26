@@ -19,6 +19,7 @@ use lorius_gfx::{Chroma, Device, Result as GpuResult, Texture, YuvTextures};
 use super::decode::{Decoder, Decoders, Encoded, Picture, guarded};
 use super::pixels::{ChromaLevels, Levels, Pixels, Raster};
 use super::{Extent, Image, ImageStatus, Key, Origin};
+use crate::core::assets::AssetFile;
 use crate::core::state::{State, state};
 use crate::platform::Waker;
 
@@ -146,6 +147,8 @@ impl Entry {
             Origin::File(path) => path.display().to_string(),
             Origin::Encoded(data) => format!("of {} bytes", data.len()),
             Origin::Pixels(pixels) => format!("of {}x{} pixels", pixels.width, pixels.height),
+            Origin::Embedded(name, _) | Origin::Bundled(name) => (*name).into(),
+            Origin::Variants(_) => unreachable!("a variant was picked"),
         };
         eprintln!("[lorius] image {name}: {why}");
         self.source.take();
@@ -461,7 +464,12 @@ fn open(origin: &Origin, decoders: &Decoders) -> Result<(Source, Extent), String
             (Arc::new(data.into()), Some(path))
         }
         Origin::Encoded(data) => (Arc::clone(data), None),
-        Origin::Pixels(_) => unreachable!("opened without a thread"),
+        Origin::Embedded(name, data) => (Arc::new((*data).into()), Some(Path::new(name))),
+        Origin::Bundled(path) => {
+            let data = AssetFile::bundled(path).read().map_err(|e| e.to_string())?;
+            (Arc::new(data), Some(Path::new(path)))
+        }
+        Origin::Pixels(_) | Origin::Variants(_) => unreachable!("opened without a thread"),
     };
     let picture = decoders.open(&Encoded::new(data, path))?;
     let size = guarded(|| Ok(picture.size()))?;

@@ -14,6 +14,7 @@ use lorius_gfx::Result;
 use crate::core::component::{AnyComponent, Component};
 use crate::core::events::CloseRequest;
 use crate::core::keymap::Keymap;
+use crate::core::language;
 use crate::core::window::{Drawing, Shared, Window};
 use crate::image::decode::Decoder;
 use crate::platform::{self, Event, Platform, WindowEvent, WindowId, WindowOptions};
@@ -25,6 +26,7 @@ enum Request {
     Open(WindowOptions, Rc<dyn AnyComponent>, Slot),
     Activate(Slot),
     Close(Slot),
+    Language(Option<String>),
     Quit { ask: bool },
 }
 
@@ -38,6 +40,10 @@ fn request(request: Request) {
 
 pub(crate) fn request_quit(ask: bool) {
     request(Request::Quit { ask });
+}
+
+pub(crate) fn request_language(language: Option<&str>) {
+    request(Request::Language(language.map(Into::into)));
 }
 
 pub(crate) fn request_open(
@@ -74,6 +80,9 @@ pub(crate) struct Runtime {
     pub(crate) drawing: Drawing,
     keymap: Rc<Keymap>,
     reopen: Option<Box<dyn FnMut()>>,
+    languages: &'static [&'static str],
+    /// What the app says it is to be in.
+    language: Option<String>,
     #[cfg(feature = "automation")]
     pub(crate) server: Option<crate::automation::server::Server>,
     /// The window that got input from outside last.
@@ -108,6 +117,31 @@ impl App<'_> {
         self.runtime.drawing.images.register(decoder);
     }
 
+    /// Tells which languages the app has, as BCP 47 has them, such as "en" or "zh-Hant". It is in
+    /// the one the user prefers in the settings of the system, or in the first if there is none.
+    /// [`language`](crate::language()) tells which.
+    pub fn set_languages(&mut self, languages: &'static [&'static str]) {
+        self.runtime.languages = languages;
+        self.runtime.choose_language(self.platform);
+    }
+
+    /// Has the app be in `language`, such as one the user chose in it before, or for `None` in the
+    /// one the user has the system in.
+    pub fn set_language(&mut self, language: Option<&str>) {
+        self.runtime.language = language.map(Into::into);
+        self.runtime.choose_language(self.platform);
+    }
+
+    /// Has menus and other things that Lorius says itself be so in `language`, by the keys they
+    /// have in `docs/assets.md`. Those left out are in English.
+    pub fn add_lorius_strings(
+        &mut self,
+        language: &'static str,
+        strings: &'static [(&'static str, &'static str)],
+    ) {
+        language::add(language, strings);
+    }
+
     /// Runs `reopen` when the user asks for the app again while it runs, as from where the
     /// system lists running apps.
     pub fn on_reopen(&mut self, reopen: impl FnMut() + 'static) {
@@ -135,12 +169,15 @@ pub fn run<R>(start: impl FnOnce(&mut App) -> R + 'static) -> Result<()> {
 
 impl Runtime {
     pub(crate) fn new(start: Start) -> Self {
+        language::reset();
         Self {
             start: Some(start),
             windows: BTreeMap::new(),
             drawing: Drawing::new(),
             keymap: Rc::new(Keymap::defaults()),
             reopen: None,
+            languages: &[],
+            language: None,
             #[cfg(feature = "automation")]
             server: None,
             #[cfg(feature = "automation")]
@@ -213,6 +250,20 @@ impl Runtime {
         }
     }
 
+    fn choose_language(&mut self, platform: &dyn Platform) {
+        let preferred = match &self.language {
+            Some(language) => vec![language.clone()],
+            None => platform.languages(),
+        };
+        let chosen = language::choose(self.languages, &preferred);
+        if chosen != language::language() {
+            language::set(chosen);
+            for window in self.windows.values_mut() {
+                window.tree.translate();
+            }
+        }
+    }
+
     fn open(
         &mut self,
         platform: &dyn Platform,
@@ -253,6 +304,10 @@ impl Runtime {
                         if let Some(id) = slot.get() {
                             self.close(platform, id);
                         }
+                    }
+                    Request::Language(language) => {
+                        self.language = language;
+                        self.choose_language(platform);
                     }
                     Request::Quit { ask } => {
                         if self.quit(platform, ask) {

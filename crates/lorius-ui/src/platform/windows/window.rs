@@ -120,10 +120,13 @@ impl OpenWindow {
 }
 
 pub(super) fn register_class() {
+    let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default().into();
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
         lpfnWndProc: Some(proc::window_proc),
-        hInstance: unsafe { GetModuleHandleW(None) }.unwrap_or_default().into(),
+        hInstance: instance,
+        // The icon with the number 1, where the executable has one.
+        hIcon: unsafe { LoadIconW(Some(instance), PCWSTR(1 as _)) }.unwrap_or_default(),
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
         lpszClassName: CLASS,
         ..WNDCLASSEXW::default()

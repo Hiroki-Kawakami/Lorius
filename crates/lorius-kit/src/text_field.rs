@@ -3,6 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
     Align, Built, Common, Condition, Copy, Cut, Element, ElementExt, EventCx, Flyout, Interact,
     Interaction, Look, MenuItem, OpenExt, Paint, PaintExt, Paste, SelectAll, Style, TextInput,
@@ -124,9 +125,9 @@ impl Widget for TextField {
 
 pub(crate) fn edit_menu(cx: &mut ViewCx) -> Flyout {
     let items = vec![
-        item("Cut").disabled(!cx.can(Cut)).sends(Cut),
+        item(strings::cut()).disabled(!cx.can(Cut)).sends(Cut),
         copy(cx),
-        item("Paste").disabled(!cx.can(Paste)).sends(Paste),
+        item(strings::paste()).disabled(!cx.can(Paste)).sends(Paste),
         separator(),
         select_all(cx),
     ];
@@ -141,11 +142,11 @@ pub fn copy_menu(cx: &mut ViewCx) -> Flyout {
 }
 
 fn copy(cx: &ViewCx) -> MenuItem {
-    item("Copy").disabled(!cx.can(Copy)).sends(Copy)
+    item(strings::copy()).disabled(!cx.can(Copy)).sends(Copy)
 }
 
 fn select_all(cx: &ViewCx) -> MenuItem {
-    item("Select All")
+    item(strings::select_all())
         .disabled(!cx.can(SelectAll))
         .sends(SelectAll)
 }

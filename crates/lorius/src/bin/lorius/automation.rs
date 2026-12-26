@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use lorius::automation::{Client, Operation, Reply};
 
-const USAGE: &str = "\
-usage: lorius COMMAND
+pub(crate) const USAGE: &str = "  \
   outline                    list what every window shows
   find TARGET                tell of one element
   count TARGET               tell how many elements there are
@@ -42,12 +41,12 @@ The app is the one listening at the path in LORIUS_AUTOMATION.";
 /// How long an app may take to start.
 const START: Duration = Duration::from_secs(5);
 
-enum Command {
+pub(crate) enum Command {
     Run(Operation),
     Wait(String, Duration),
 }
 
-fn parse(args: &[String]) -> Option<Command> {
+pub(crate) fn parse(args: &[String]) -> Option<Command> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let click = |target: &str, secondary, count| Operation::Click {
         target: target.into(),
@@ -151,12 +150,7 @@ fn snapshot(path: &str, target: Option<String>) -> Option<Operation> {
     Some(Operation::Snapshot { path, target })
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(command) = parse(&args) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    };
+pub(crate) fn run(command: Command) -> ExitCode {
     let Some(path) = std::env::var_os("LORIUS_AUTOMATION").map(PathBuf::from) else {
         eprintln!("lorius: LORIUS_AUTOMATION is not set");
         return ExitCode::from(2);

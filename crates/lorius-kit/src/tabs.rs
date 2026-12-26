@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use lorius_gfx::Color;
+use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
     Align, Animated, Built, Button, Common, Condition, Edges, Element, ElementExt, EventCx, Icon,
     Insets, Interact, InteractExt, Interaction, Justify, Look, Paint, PaintExt, PointerKind, Style,
@@ -340,7 +341,7 @@ fn close_button(theme: &Theme, close: Handler, choose: Option<Handler>) -> Eleme
     row([icon(theme.icons.close).size(11.0, 11.0)])
         .style(look)
         .role("button")
-        .label("Close")
+        .label(strings::close())
         .inherit_state(Condition::HOVER_WITHIN | Condition::SELECTED)
         .on_click(move |click, cx| match &choose {
             Some(choose) if click.pointer == PointerKind::Touch => choose(cx),

@@ -194,10 +194,21 @@ impl ViewCx<'_> {
     /// How far `image` has come, which is read now if it was not yet; the view runs again when
     /// that changes.
     pub fn image_status(&mut self, image: &Image) -> ImageStatus {
+        let image = if image.has_variants() {
+            let surroundings = self.tree.surroundings.clone();
+            &image.pick(self.read(&surroundings))
+        } else {
+            image
+        };
         let entry = self.tree.images.entry(image);
         let status = self.read(entry.progress()).status(image);
         self.tree.add_read(self.id, Box::new(move || drop(entry)));
         status
+    }
+
+    /// Titles the window, in place of the title it was opened with.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.tree.title = Some(title.into());
     }
 
     /// Whether the element `handle` names has the focus; the view runs again when that changes.
@@ -275,6 +286,12 @@ impl EventCx {
     /// Closes every window and ends the app once the handler returns, without asking them.
     pub fn quit(&mut self) {
         app::request_quit(false);
+    }
+
+    /// Has the app be in `language`, or for `None` in the one the user has the system in, once the
+    /// handler returns. See [`App::set_languages`](crate::App::set_languages).
+    pub fn set_language(&mut self, language: Option<&str>) {
+        app::request_language(language);
     }
 
     /// Opens a window showing `component` once the handler returns.

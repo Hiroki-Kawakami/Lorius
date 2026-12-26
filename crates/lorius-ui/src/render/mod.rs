@@ -18,7 +18,7 @@ use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::core::animation::Drawn;
 use crate::core::geometry::RectExt;
 use crate::core::style::{Condition, Direction, Visual};
-use crate::core::tree::{ImageNode, NodeKind, Tree};
+use crate::core::tree::{ImageNode, NodeKind, Picked, Tree};
 use crate::platform::Appearance;
 use crate::text::TextSystem;
 use crate::text::lines::Lines;
@@ -136,6 +136,7 @@ impl Drawer<'_> {
             text: self.text,
             device: self.device,
             images: &self.tree.images,
+            surroundings: self.tree.surroundings.get(),
             showing: &showing,
             origin,
             opacity: 1.0,
@@ -412,11 +413,8 @@ fn draw_content(
             }
         }
         &NodeKind::Icon(icon) => painter.icon(icon, view, foreground),
-        NodeKind::Image(ImageNode {
-            image,
-            entry,
-            placing,
-        }) => {
+        NodeKind::Image(image_node @ ImageNode { placing, .. }) => {
+            let Picked { image, entry } = image_node.shown();
             let view = frame.inset(node.padding);
             if visual.border.is_some() || visual.radius.is_some() {
                 let (inside, radius) = visual.inside_border(frame);

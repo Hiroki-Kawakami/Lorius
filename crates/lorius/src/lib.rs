@@ -10,3 +10,16 @@ pub use lorius_gfx as gfx;
 pub use lorius_kit as kit;
 pub use lorius_ui as ui;
 pub use lorius_ui::*;
+
+/// Adds the module `assets`, which `lorius_build::build()` makes in the build script. See
+/// `docs/assets.md`.
+#[macro_export]
+macro_rules! assets {
+    () => {
+        #[allow(clippy::all, dead_code, unused_imports, unused_variables)]
+        pub(crate) mod assets {
+            use $crate as lorius;
+            include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+        }
+    };
+}

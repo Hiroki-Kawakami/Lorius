@@ -612,6 +612,8 @@ pub(crate) trait Platform {
 
     fn open_window(&self, options: &WindowOptions) -> WindowId;
 
+    fn set_title(&self, window: WindowId, title: &str);
+
     /// A window over `parent`, moving with it, at `frame` in the parent's coordinates. Its
     /// events come as its own, in its coordinates.
     fn open_panel(&self, parent: WindowId, frame: Rect, pose: PanelPose, panel: Panel) -> WindowId;
@@ -674,6 +676,9 @@ pub(crate) trait Platform {
 
     /// Does what a double click on a title bar does on this system.
     fn title_bar_double_click(&self, window: WindowId);
+
+    /// The languages the user has the system in, the most preferred first, as BCP 47 has them.
+    fn languages(&self) -> Vec<String>;
 
     /// What the user calls the app.
     fn app_name(&self) -> String;

@@ -21,10 +21,12 @@ use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::flyout::{Opens, Resting};
 use crate::core::geometry::RectExt;
 use crate::core::keymap::Keymap;
+use crate::core::language::language;
 use crate::core::popover::{Form, PopoverNode};
 use crate::core::style::Condition;
 use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
+use crate::image::Surroundings;
 use crate::image::store::Images;
 use crate::platform::{
     Button, Frame, Key, KeyEvent, MenuEntry, Metrics, Over, Panel, PanelPose, Platform, Pointer,
@@ -117,7 +119,6 @@ pub(super) struct Press {
 
 pub(crate) struct Window {
     pub(crate) id: WindowId,
-    #[cfg(feature = "automation")]
     pub(crate) title: String,
     pub(crate) tree: Tree,
     /// By popover.
@@ -181,11 +182,14 @@ impl Window {
             .filter(|action| options.resizable || !sizes.contains(action))
             .collect();
         tree.show(component);
-        let id = platform.open_window(options);
+        let mut options = options.clone();
+        if let Some(title) = tree.title.take() {
+            options.title = title;
+        }
+        let id = platform.open_window(&options);
         Self {
             id,
-            #[cfg(feature = "automation")]
-            title: options.title.clone(),
+            title: options.title,
             tree,
             overlays: BTreeMap::new(),
             stale: true,
@@ -430,6 +434,11 @@ impl Window {
             self.tree.reveal = self.tree.focused_field().or(self.tree.reveal);
         }
         self.tree.metrics = metrics;
+        self.tree.surround(Surroundings {
+            scale: metrics.scale,
+            appearance: metrics.appearance,
+            language: language(),
+        });
         self.tree.settle_looks();
         self.tree.layout_dirty = true;
         self.frame(true, shared)
@@ -933,6 +942,12 @@ impl Window {
         self.tree.see_images();
         self.tree.run_intervals();
         self.tree.rebuild_dirty();
+        if let Some(title) = self.tree.title.take()
+            && title != self.title
+        {
+            platform.set_title(self.id, &title);
+            self.title = title;
+        }
         // Handles may name items a collection builds only in layout, below.
         self.tree.apply_focus_request(true);
         if !self.tree.apply_action_requests(true) {

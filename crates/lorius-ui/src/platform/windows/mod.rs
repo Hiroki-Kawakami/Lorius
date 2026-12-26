@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use lorius_gfx::{Canvas, Color, Device, Rect, Result};
 use window::{OpenWindow, native, window_changed};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Console::{
@@ -45,7 +46,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, HSTRING, PWSTR, w};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
@@ -131,6 +132,14 @@ impl Platform for System {
         // By then the first picture is on it.
         after_handler(move || show(id));
         id
+    }
+
+    fn set_title(&self, window: WindowId, title: &str) {
+        if let Some(hwnd) = native(window)
+            && let Err(e) = unsafe { SetWindowTextW(hwnd, &HSTRING::from(title)) }
+        {
+            eprintln!("[lorius] SetWindowText: {e}");
+        }
     }
 
     fn open_panel(&self, parent: WindowId, frame: Rect, pose: PanelPose, panel: Panel) -> WindowId {
@@ -308,6 +317,26 @@ impl Platform for System {
             };
             let _ = ShowWindow(hwnd, to);
         });
+    }
+
+    fn languages(&self) -> Vec<String> {
+        let (mut count, mut length) = (0, 0);
+        let flags = MUI_LANGUAGE_NAME;
+        let mut names = Vec::new();
+        let found = unsafe { GetUserPreferredUILanguages(flags, &mut count, None, &mut length) }
+            .and_then(|()| {
+                names.resize(length as usize, 0u16);
+                let names = Some(PWSTR(names.as_mut_ptr()));
+                unsafe { GetUserPreferredUILanguages(flags, &mut count, names, &mut length) }
+            });
+        if let Err(e) = found {
+            eprintln!("[lorius] GetUserPreferredUILanguages: {e}");
+        }
+        let names = names.split(|&unit| unit == 0);
+        names
+            .filter(|name| !name.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect()
     }
 
     fn app_name(&self) -> String {

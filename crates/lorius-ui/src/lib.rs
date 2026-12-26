@@ -11,6 +11,9 @@ pub mod automation;
 mod behavior;
 mod core;
 mod image;
+#[doc(hidden)]
+#[path = "generated/strings.rs"]
+pub mod lorius_strings;
 mod platform;
 mod render;
 mod text;
@@ -35,6 +38,7 @@ pub use core::animation::{
 };
 pub use core::app::{App, WindowHandle, run};
 pub use core::arrange::{Arrange, Arranged, Children, arranged};
+pub use core::assets::{AssetFile, assets_dir};
 pub use core::collection::{
     Collection, CollectionLayout, GridLayout, ListLayout, Toward, collection,
 };
@@ -61,6 +65,7 @@ pub use core::keymap::{
     OpenMenu, OpenSubmenu, Paste, PreviousMenu, PreviousTab, Print, Quit, Redo, Save, SaveAs,
     SelectAll, Settings, ShowAll, ToMaximum, ToMinimum, ToggleFullScreen, Undo, Zoom, keymap,
 };
+pub use core::language::language;
 pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};
 pub use core::scrollbar::Scrollbars;
@@ -71,7 +76,7 @@ pub use core::style::{
 };
 pub use image::decode::{Decoder, Encoded, Picture};
 pub use image::pixels::{PixelFormat, Pixels, Plane};
-pub use image::{Fit, Image, ImageStatus};
+pub use image::{Fit, Image, ImageStatus, Variant};
 pub use platform::{
     Appearance, Button, Controls, Key, Modifiers, PointerKind, WindowOptions, window,
 };
