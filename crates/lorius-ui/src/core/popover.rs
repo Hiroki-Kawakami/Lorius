@@ -146,7 +146,7 @@ pub struct Dialog {
 /// neither the pointer nor the keyboard.
 ///
 /// The focus moves to its first text field, or to the dialog itself. Wherever it is in there,
-/// Enter sends [`Confirm`](crate::Confirm), which presses what
+/// Enter sends [`Confirm`](crate::action::Confirm), which presses what
 /// [`confirms`](crate::InteractExt::confirms); Space presses what has the focus. Escape asks
 /// [`on_dismiss`](Dialog::on_dismiss) to take it away. It is as large as its content, unless
 /// `width`, `min_width` or `max_width` is set on it.

@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use lorius_gfx::{Point, Rect};
 
+use crate::core::action::{Copy, SelectAll};
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{Element, IntoElement, Widget};
 use crate::core::focus::Focusable;
-use crate::core::keymap::{Action, AnyAction, Copy, SelectAll};
+use crate::core::keymap::{Action, AnyAction};
 use crate::core::popover::{Anchor, Placement, Popover};
 use crate::core::style::Condition;
 use crate::core::tree::Tree;

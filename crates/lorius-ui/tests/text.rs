@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use lorius_ui::action::{Confirm, Copy, NewLine, NextTab, SelectAll};
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
 

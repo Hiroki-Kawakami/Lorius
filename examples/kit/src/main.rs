@@ -197,12 +197,12 @@ impl KitState {
                 .submenu([choose("9600"), choose("115200")]),
         ]);
         standard_menus()
-            .with(New)
-            .with(Save)
-            .with(Print)
-            .after(Save, [choose("Export…").access_key('e')])
+            .with(action::New)
+            .with(action::Save)
+            .with(action::Print)
+            .after(action::Save, [choose("Export…").access_key('e')])
             .before(
-                ToggleFullScreen,
+                action::ToggleFullScreen,
                 [item("Roomy")
                     .access_key('r')
                     .checked(cx.read(&self.roomy))
@@ -292,11 +292,11 @@ impl Component for Kit {
         .background(theme.colors.surface)
         .foreground(theme.colors.ink)
         .selection(theme.colors.selection())
-        .on_action(move |_: &NextTab, _| next.step(1))
-        .on_action(move |_: &PreviousTab, _| previous.step(-1))
-        .on_action(move |_: &New, _| new.add())
-        .on_action(move |_: &Save, _| saved.set("Save was chosen".into()))
-        .on_action(move |_: &About, _| about.set("About was chosen".into()))
+        .on_action(move |_: &action::NextTab, _| next.step(1))
+        .on_action(move |_: &action::PreviousTab, _| previous.step(-1))
+        .on_action(move |_: &action::New, _| new.add())
+        .on_action(move |_: &action::Save, _| saved.set("Save was chosen".into()))
+        .on_action(move |_: &action::About, _| about.set("About was chosen".into()))
     }
 }
 

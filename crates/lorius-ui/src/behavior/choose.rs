@@ -5,10 +5,10 @@
 
 use std::rc::Rc;
 
+use crate::core::action::{Activate, ChooseFirst, ChooseLast, ChooseNext, ChoosePrevious};
 use crate::core::component::EventCx;
 use crate::core::element::{Interact, InteractExt};
 use crate::core::focus::Focusable;
-use crate::core::keymap::{Activate, ChooseFirst, ChooseLast, ChooseNext, ChoosePrevious};
 
 /// Choices in a line, of which one is chosen.
 #[derive(Debug, Clone, Default, PartialEq)]

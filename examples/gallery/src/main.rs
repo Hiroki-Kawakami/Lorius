@@ -325,7 +325,7 @@ impl Gallery {
         .safe_area()
         .background(colors.ground)
         .foreground(colors.text)
-        .on_action(move |_: &Confirm, _| confirmed());
+        .on_action(move |_: &action::Confirm, _| confirmed());
         dialog("Your name", content)
             .closable()
             .scrim(Color::rgb(0x000000).alpha(0.25))

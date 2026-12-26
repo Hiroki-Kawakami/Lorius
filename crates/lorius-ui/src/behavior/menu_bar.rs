@@ -10,17 +10,18 @@ use std::rc::Rc;
 
 use crate::behavior::menu::{FilledMenu, MenuItem, item, separator};
 use crate::behavior::press::PressExt;
+use crate::core::action::{
+    About, BringAllToFront, CloseWindow, Copy, Cut, Find, Hide, HideOthers, Minimize, New, Open,
+    Paste, Print, Quit, Redo, Save, SaveAs, SelectAll, Settings, ShowAll, ToggleFullScreen, Undo,
+    Zoom,
+};
 use crate::core::component::ViewCx;
 use crate::core::element::{
     Built, Common, Element, ElementExt, Interact, InteractExt, Interaction, IntoElement, Kind,
     Widget, impl_widget, row,
 };
 use crate::core::flyout::{Flyout, Make, Opens, make};
-use crate::core::keymap::{
-    About, Action, BringAllToFront, CloseWindow, Copy, Cut, Find, Hide, HideOthers, Minimize, New,
-    Open, Paste, Print, Quit, Redo, Save, SaveAs, SelectAll, Settings, ShowAll, ToggleFullScreen,
-    Undo, Zoom,
-};
+use crate::core::keymap::Action;
 use crate::core::menus::{OpenMenuBar, ShownWhile};
 use crate::core::style::{Align, Look, PaintExt};
 use crate::lorius_strings as strings;
@@ -596,7 +597,7 @@ fn opens(items: Rc<[MenuItem]>, menu: &MakeMenu) -> Make {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::keymap::Activate;
+    use crate::core::action::Activate;
 
     /// The items of each menu, `-` for lines.
     fn shown(menus: StandardMenus, outside: bool) -> Vec<(String, String)> {

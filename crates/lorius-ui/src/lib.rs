@@ -32,6 +32,7 @@ pub use behavior::tabs::{StripTab, TabStrip, strip_tab, tab_strip};
 pub use behavior::text_area::{TextArea, text_area};
 pub use behavior::text_input::{TextInput, text_input};
 pub use behavior::toggle::{Toggle, ToggleExt};
+pub use core::action;
 pub use core::animation::{
     Animated, Animation, Appear, Disappear, Easing, Keyframes, Motion, Pose, StateAnimation,
     Transition, appear, disappear, keyframes, transition,
@@ -56,15 +57,7 @@ pub use core::flyout::Flyout;
 pub use core::focus::{Focusable, ItemHash, NodeHandle, ScrollTarget};
 pub use core::geometry::{Insets, SafeArea, Sides};
 pub use core::items::{Items, Keyed, KeyedBy, KeyedItems, Position, keyed};
-pub use core::keymap::{
-    About, Action, Activate, Blur, BringAllToFront, Cancel, ChooseFirst, ChooseLast, ChooseNext,
-    ChoosePrevious, CloseSubmenu, CloseWindow, Confirm, Copy, Cut, Decrease, Dismiss, ExtendDown,
-    ExtendLeft, ExtendRight, ExtendUp, Find, FocusDown, FocusFirst, FocusLast, FocusLeft,
-    FocusMenuBar, FocusNext, FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp, Hide,
-    HideOthers, Increase, Keymap, Minimize, New, NewLine, NextMenu, NextTab, Open, OpenItem,
-    OpenMenu, OpenSubmenu, Paste, PreviousMenu, PreviousTab, Print, Quit, Redo, Save, SaveAs,
-    SelectAll, Settings, ShowAll, ToMaximum, ToMinimum, ToggleFullScreen, Undo, Zoom, keymap,
-};
+pub use core::keymap::{Action, Keymap, keymap};
 pub use core::language::language;
 pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};

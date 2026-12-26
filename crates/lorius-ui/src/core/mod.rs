@@ -3,6 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+pub mod action;
 pub(crate) mod animation;
 pub(crate) mod app;
 pub(crate) mod arrange;

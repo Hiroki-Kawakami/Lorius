@@ -7,12 +7,12 @@ use std::rc::Rc;
 
 use lorius_gfx::Rect;
 
+use crate::core::action::Activate;
 use crate::core::component::{EventCx, Held};
 use crate::core::element::{Interact, InteractExt};
 use crate::core::events::{Drag, DragPhase};
 use crate::core::focus::Focusable;
 use crate::core::geometry::RectExt;
-use crate::core::keymap::Activate;
 use crate::core::style::Direction;
 use crate::core::tree::touch_area;
 use crate::platform::{Button, PointerKind};

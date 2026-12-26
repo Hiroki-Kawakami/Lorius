@@ -173,11 +173,11 @@ A window with a [title bar](#title-bars) of its own gives the menus to that. Any
 
 ```rust
 column([
-    menu_bar(standard_menus().with(Save).with(Settings)),
+    menu_bar(standard_menus().with(action::Save).with(action::Settings)),
     page,
 ])
-.on_action(move |_: &Save, _| save())
-.on_action(move |_: &Settings, cx| show_settings(cx))
+.on_action(move |_: &action::Save, _| save())
+.on_action(move |_: &action::Settings, cx| show_settings(cx))
 ```
 
 On macOS, the system shows the menus at the top of the screen, and the element takes no room. On Windows, they show where the element is. The app writes them once: what `standard_menus` has and how to change it is in [ui.md](ui.md#menu-bars), and so is what keys do.
@@ -191,7 +191,7 @@ For a menu bar that looks different on Windows, choose with `cfg`: `window_menu_
 ```rust
 column([
     title_bar("Notes")
-        .menu(standard_menus().with(Save))
+        .menu(standard_menus().with(action::Save))
         .trailing([button("Share").on_press(|cx| share(cx))])
         .background(theme.colors.surface),
     divider(),

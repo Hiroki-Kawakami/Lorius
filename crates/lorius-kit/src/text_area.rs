@@ -59,8 +59,8 @@ impl TextArea {
         self
     }
 
-    /// Runs on [`Confirm`](lorius_ui::Confirm), which is `mod-enter`. Without it, that goes to
-    /// what is around the field.
+    /// Runs on [`Confirm`](lorius_ui::action::Confirm), which is `mod-enter`. Without it, that
+    /// goes to what is around the field.
     pub fn on_submit(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
         self.input = self.input.on_submit(handler);
         self

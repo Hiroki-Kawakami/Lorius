@@ -372,7 +372,7 @@ fn toggle_app(on: State<bool>, thumb: f32) -> TestApp {
         .align(Align::Start)
         .padding(20.0)
         .key_context("Popover")
-        .on_action(move |_: &Confirm, _| confirmed.update(|n| *n += 1));
+        .on_action(move |_: &action::Confirm, _| confirmed.update(|n| *n += 1));
         scroll(Direction::Column, content)
     })
 }

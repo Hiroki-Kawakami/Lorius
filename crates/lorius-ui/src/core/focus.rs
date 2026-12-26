@@ -13,18 +13,19 @@ use std::rc::{Rc, Weak};
 use lorius_gfx::Point;
 
 use crate::behavior::select::Pick;
+use crate::core::action::{
+    Activate, Blur, CloseSubmenu, CloseWindow, Confirm, Copy, Dismiss, ExtendDown, ExtendLeft,
+    ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusMenuBar, FocusNext,
+    FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp, NextMenu, OpenItem, OpenMenu,
+    OpenSubmenu, PreviousMenu, Quit, SelectAll,
+};
 use crate::core::app::request_quit;
 use crate::core::collection::{Toward, Travel};
 use crate::core::component::EventCx;
 use crate::core::element::hash_of;
 use crate::core::events::CloseRequest;
 use crate::core::flyout::{How, Opens};
-use crate::core::keymap::{
-    Action, Activate, AnyAction, Blur, CloseSubmenu, CloseWindow, Confirm, Copy, Dismiss,
-    ExtendDown, ExtendLeft, ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft,
-    FocusMenuBar, FocusNext, FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp,
-    NextMenu, OpenItem, OpenMenu, OpenSubmenu, PreviousMenu, Quit, SelectAll,
-};
+use crate::core::keymap::{Action, AnyAction};
 use crate::core::menus::{BarUse, OpenMenuBar};
 use crate::core::state::{State, state};
 use crate::core::style::Condition;

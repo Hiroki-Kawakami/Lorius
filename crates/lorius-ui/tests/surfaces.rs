@@ -203,7 +203,7 @@ fn dialogs_keep_input_from_what_is_under_them() {
                 column([text_input("").placeholder("Name"), button("OK", |_| {})])
                     .width(120.0)
                     .safe_area()
-                    .on_action(move |_: &Confirm, _| confirming.set(7));
+                    .on_action(move |_: &action::Confirm, _| confirming.set(7));
             dialog("Rename", inside)
                 .closable()
                 .on_dismiss(move |_| closing.set(0))

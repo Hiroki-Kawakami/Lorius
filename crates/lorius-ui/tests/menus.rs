@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use lorius_ui::action::{Find, New, Print, Save};
 use lorius_ui::automation::{Operation, TestApp, open};
 use lorius_ui::*;
 

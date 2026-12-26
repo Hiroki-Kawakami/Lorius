@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use lorius_ui::action::{Copy, Paste, SelectAll};
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
 

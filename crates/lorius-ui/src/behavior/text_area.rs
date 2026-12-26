@@ -72,8 +72,8 @@ impl TextArea {
         self
     }
 
-    /// Runs on [`Confirm`](crate::Confirm), which is `mod-enter`. Without it, that goes to what
-    /// is around the field.
+    /// Runs on [`Confirm`](crate::action::Confirm), which is `mod-enter`. Without it, that goes
+    /// to what is around the field.
     pub fn on_submit(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
         self.spec.on_submit = Some(Rc::new(handler));
         self

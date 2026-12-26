@@ -12,10 +12,11 @@ use lorius_gfx::Point;
 
 use crate::behavior::menu::{MenuItem, Shortcut};
 use crate::behavior::menu_bar::BarMenus;
+use crate::core::action::Activate;
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::ActionHandler;
 use crate::core::flyout::{How, Opens};
-use crate::core::keymap::{Action, Activate, AnyAction};
+use crate::core::keymap::{Action, AnyAction};
 use crate::core::tree::{NodeKind, Tree};
 use crate::core::window::Window;
 use crate::platform::{Key, KeyEvent, MenuEntry, Platform, SystemAction};
@@ -499,12 +500,14 @@ mod tests {
                 .on_change(move |text, _| typed.set(text.into()))
                 .height(20.0)]);
             if self.menus {
-                let shown = item("Find").sends(Find).shortcut("mod-k");
-                let menus = standard_menus().with(Save).replace(Find, shown);
+                let shown = item("Find").sends(action::Find).shortcut("mod-k");
+                let menus = standard_menus()
+                    .with(action::Save)
+                    .replace(action::Find, shown);
                 page = column([page, system_menu_bar(menus)]);
             }
             if let Some(zooms) = self.zooms.clone() {
-                page = page.on_action(move |_: &Zoom, _| zooms.update(|n| *n += 1));
+                page = page.on_action(move |_: &action::Zoom, _| zooms.update(|n| *n += 1));
             }
             page
         }

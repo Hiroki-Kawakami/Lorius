@@ -13,10 +13,10 @@ use std::time::Duration;
 use lorius_gfx::{Point, Rect, Size};
 
 use crate::behavior::edit::{EditCommand, Motion, Sight, TextEdit};
+use crate::core::action::{Cancel, Confirm, Copy, Cut, NewLine, Paste, Redo, SelectAll, Undo};
 use crate::core::component::EventCx;
 use crate::core::element::{Element, EventHandler, empty};
 use crate::core::geometry::{Insets, RectExt};
-use crate::core::keymap::{Cancel, Confirm, Copy, Cut, NewLine, Paste, Redo, SelectAll, Undo};
 use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
 use crate::core::scrollbar::runs_past;

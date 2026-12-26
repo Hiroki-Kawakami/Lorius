@@ -5,9 +5,9 @@
 
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
-    Align, Built, Common, Condition, Copy, Cut, Element, ElementExt, EventCx, Flyout, Interact,
-    Interaction, Look, MenuItem, OpenExt, Paint, PaintExt, Paste, SelectAll, Style, TextInput,
-    ViewCx, Widget, item, row, separator, style, text_input,
+    Align, Built, Common, Condition, Element, ElementExt, EventCx, Flyout, Interact, Interaction,
+    Look, MenuItem, OpenExt, Paint, PaintExt, Style, TextInput, ViewCx, Widget, action, item, row,
+    separator, style, text_input,
 };
 
 use crate::menu::menu;
@@ -125,9 +125,13 @@ impl Widget for TextField {
 
 pub(crate) fn edit_menu(cx: &mut ViewCx) -> Flyout {
     let items = vec![
-        item(strings::cut()).disabled(!cx.can(Cut)).sends(Cut),
+        item(strings::cut())
+            .disabled(!cx.can(action::Cut))
+            .sends(action::Cut),
         copy(cx),
-        item(strings::paste()).disabled(!cx.can(Paste)).sends(Paste),
+        item(strings::paste())
+            .disabled(!cx.can(action::Paste))
+            .sends(action::Paste),
         separator(),
         select_all(cx),
     ];
@@ -142,13 +146,15 @@ pub fn copy_menu(cx: &mut ViewCx) -> Flyout {
 }
 
 fn copy(cx: &ViewCx) -> MenuItem {
-    item(strings::copy()).disabled(!cx.can(Copy)).sends(Copy)
+    item(strings::copy())
+        .disabled(!cx.can(action::Copy))
+        .sends(action::Copy)
 }
 
 fn select_all(cx: &ViewCx) -> MenuItem {
     item(strings::select_all())
-        .disabled(!cx.can(SelectAll))
-        .sends(SelectAll)
+        .disabled(!cx.can(action::SelectAll))
+        .sends(action::SelectAll)
 }
 
 pub(crate) fn field(theme: &Theme) -> Style {

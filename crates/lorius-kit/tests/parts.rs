@@ -1043,13 +1043,16 @@ impl Component for Barred {
         let device = item("Device")
             .access_key('v')
             .submenu([item("Pair").shortcut("mod-shift-p")]);
-        let menus = standard_menus().with(Save).with(Settings).menu(device);
+        let menus = standard_menus()
+            .with(action::Save)
+            .with(action::Settings)
+            .menu(device);
         column([menu_bar(menus), text_field("words").label("field")])
             .align(Align::Start)
             .text_style(theme.text)
             .background(theme.colors.surface)
             .foreground(theme.colors.ink)
-            .on_action(|_: &Save, _| {})
+            .on_action(|_: &action::Save, _| {})
     }
 }
 

@@ -5,10 +5,10 @@
 
 use std::rc::Rc;
 
+use crate::core::action::Activate;
 use crate::core::component::EventCx;
 use crate::core::element::{Interact, InteractExt};
 use crate::core::focus::Focusable;
-use crate::core::keymap::Activate;
 use crate::platform::Button;
 
 /// The behavior of a button.

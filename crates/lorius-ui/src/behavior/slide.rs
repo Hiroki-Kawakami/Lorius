@@ -5,11 +5,11 @@
 
 use std::rc::Rc;
 
+use crate::core::action::{Decrease, Increase, ToMaximum, ToMinimum};
 use crate::core::component::{EventCx, Held};
 use crate::core::element::{Interact, InteractExt};
 use crate::core::events::{Drag, DragPhase};
 use crate::core::focus::Focusable;
-use crate::core::keymap::{Decrease, Increase, ToMaximum, ToMinimum};
 use crate::core::style::Direction;
 use crate::platform::PointerKind;
 

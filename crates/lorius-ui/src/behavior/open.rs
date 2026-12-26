@@ -14,7 +14,7 @@ use crate::core::focus::Focusable;
 pub trait OpenExt: Sized {
     /// Opens at the pointer on a click of the secondary button or a long press, in place of
     /// [`on_secondary_click`](InteractExt::on_secondary_click), and below what has the focus on
-    /// [`OpenMenu`](crate::OpenMenu).
+    /// [`OpenMenu`](crate::action::OpenMenu).
     fn context_menu<F: Into<Flyout>>(self, content: impl Fn(&mut ViewCx) -> F + 'static) -> Self;
 
     /// Opens below the element, at least as wide, when it is pressed, or with Space, Enter or an

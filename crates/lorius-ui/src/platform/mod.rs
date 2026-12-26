@@ -30,9 +30,9 @@ use lorius_gfx::{Canvas, Color, Corners, Device, Point, Rect, Result, Size, Text
 
 use crate::behavior::edit::EditCommand;
 use crate::behavior::menu::FilledMenu;
+use crate::core::action;
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{RectExt, SafeArea};
-use crate::core::keymap;
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::Icon;
 use crate::text::lines::{Lines, Spot};
@@ -156,36 +156,36 @@ pub(crate) enum SystemAction {
 }
 
 impl SystemAction {
-    pub(crate) fn of(action: &dyn Any) -> Option<Self> {
-        Some(if action.is::<keymap::About>() {
+    pub(crate) fn of(asked: &dyn Any) -> Option<Self> {
+        Some(if asked.is::<action::About>() {
             Self::About
-        } else if action.is::<keymap::Hide>() {
+        } else if asked.is::<action::Hide>() {
             Self::Hide
-        } else if action.is::<keymap::HideOthers>() {
+        } else if asked.is::<action::HideOthers>() {
             Self::HideOthers
-        } else if action.is::<keymap::ShowAll>() {
+        } else if asked.is::<action::ShowAll>() {
             Self::ShowAll
-        } else if action.is::<keymap::BringAllToFront>() {
+        } else if asked.is::<action::BringAllToFront>() {
             Self::BringAllToFront
-        } else if action.is::<keymap::CloseWindow>() {
+        } else if asked.is::<action::CloseWindow>() {
             Self::CloseWindow
-        } else if action.is::<keymap::Minimize>() {
+        } else if asked.is::<action::Minimize>() {
             Self::Minimize
-        } else if action.is::<keymap::Zoom>() {
+        } else if asked.is::<action::Zoom>() {
             Self::Zoom
-        } else if action.is::<keymap::ToggleFullScreen>() {
+        } else if asked.is::<action::ToggleFullScreen>() {
             Self::ToggleFullScreen
-        } else if action.is::<keymap::Undo>() {
+        } else if asked.is::<action::Undo>() {
             Self::Undo
-        } else if action.is::<keymap::Redo>() {
+        } else if asked.is::<action::Redo>() {
             Self::Redo
-        } else if action.is::<keymap::Cut>() {
+        } else if asked.is::<action::Cut>() {
             Self::Cut
-        } else if action.is::<keymap::Copy>() {
+        } else if asked.is::<action::Copy>() {
             Self::Copy
-        } else if action.is::<keymap::Paste>() {
+        } else if asked.is::<action::Paste>() {
             Self::Paste
-        } else if action.is::<keymap::SelectAll>() {
+        } else if asked.is::<action::SelectAll>() {
             Self::SelectAll
         } else {
             return None;

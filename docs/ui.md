@@ -306,10 +306,16 @@ Whether a finger taps, slides or is held, and how scrolling slows down after it,
 Keys send actions, and elements handle actions with `on_action`:
 
 ```rust
-actions![Save, Rename];
+actions![Rename];
 
-app.set_keymap(keymap().bind("mod-s", Save, "").bind("enter", Rename, "FileList && !TextInput"));
+app.set_keymap(
+    keymap()
+        .bind("mod-e", action::Save, "")
+        .bind("enter", Rename, "FileList && !TextInput"),
+);
 ```
+
+`actions!` declares those of an app. The ones the library knows are in the module `action`.
 
 `mod` is Command on macOS and Control elsewhere. The last argument is the context: names given with `key_context` on the way to the focus, or by the library (`TextInput` for all text fields, `TextArea` for those of many lines, `Button`, `Slider`, `Toggle`, `Choice`, `Tabs`, `DropDown`, `MenuBar`, `Collection`, `Popover`, `Dialog`), with `&&`, `||`, `!` and parentheses. The binding in the deepest context is tried first, then the one bound later. An action goes to the innermost element around the focus that handles it.
 
@@ -328,8 +334,8 @@ Enter starts a new line in it, and `mod-enter` is `on_submit`, or without that w
 ```rust
 app.set_keymap(
     keymap()
-        .bind("enter", Confirm, "TextArea")
-        .bind("shift-enter", NewLine, "TextArea"),
+        .bind("enter", action::Confirm, "TextArea")
+        .bind("shift-enter", action::NewLine, "TextArea"),
 );
 ```
 
@@ -392,7 +398,7 @@ What is `focusable(Focusable::TabAndHover)` in them is an item: the focus follow
     item("Rename").shortcut("enter").on_choose(move |cx| rename(cx)),
     item("Pinned").checked(pinned).on_choose(move |_| pin()),
     separator(),
-    item("Copy").disabled(!cx.can(Copy)).sends(Copy),
+    item("Copy").disabled(!cx.can(action::Copy)).sends(action::Copy),
     item("Sort by").submenu([item("Name"), item("Date")]),
 ]
 ```
@@ -409,11 +415,11 @@ A component library draws them, as [lorius-kit](kit.md#menus) does. `Flyout::out
 
 ```rust
 standard_menus()
-    .with(Settings)
-    .with(Save)
-    .after(Save, [item("Export…").on_choose(move |cx| export(cx))])
-    .replace(Undo, item("Take Back").sends(Undo))
-    .without(ToggleFullScreen)
+    .with(action::Settings)
+    .with(action::Save)
+    .after(action::Save, [item("Export…").on_choose(move |cx| export(cx))])
+    .replace(action::Undo, item("Take Back").sends(action::Undo))
+    .without(action::ToggleFullScreen)
     .menu(item("Device").access_key('d').submenu([item("Pair").sends(Pair)]))
 ```
 
