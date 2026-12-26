@@ -17,6 +17,7 @@ use crate::core::geometry::SafeArea;
 use crate::core::keymap::AnyAction;
 use crate::core::state::{ComponentId, State};
 use crate::core::tree::Tree;
+use crate::image::{Image, ImageStatus};
 use crate::platform::{Appearance, Controls, WindowOptions};
 
 /// A part of a window with state of its own. Its fields are what its parent gives it; place it
@@ -188,6 +189,15 @@ impl ViewCx<'_> {
         let end = state.subscribe(self.tree.subscriber(self.id));
         self.tree.add_read(self.id, end);
         state.get()
+    }
+
+    /// How far `image` has come, which is read now if it was not yet; the view runs again when
+    /// that changes.
+    pub fn image_status(&mut self, image: &Image) -> ImageStatus {
+        let entry = self.tree.images.entry(image);
+        let status = self.read(entry.progress()).status(image);
+        self.tree.add_read(self.id, Box::new(move || drop(entry)));
+        status
     }
 
     /// Whether the element `handle` names has the focus; the view runs again when that changes.

@@ -13,6 +13,18 @@ static const uint INNER_SHADOW = 2;
 static const uint MASK = 0;
 static const uint STRAIGHT = 1;
 static const uint PREMULTIPLIED = 2;
+static const uint OPAQUE = 3;
+
+// What a sprite of YUV has for its kind, joined.
+static const uint BT601 = 0;
+static const uint BT709 = 1;
+static const uint MATRIX_BITS = 3;
+static const uint FULL_RANGE = 4;
+static const uint WIDE = 8;
+static const uint CR_FIRST = 16;
+static const uint CR_APART = 32;
+static const uint LEFT = 64;
+static const uint TOP = 128;
 
 struct Target
 {
@@ -65,7 +77,8 @@ struct Sprite
     float4 radii;
     uint clip;
     uint kind;
-    uint nearest;
+    // Of the texture, between two for one in between; below 0 to not filter at all.
+    float level;
     // Clockwise around the middle of the rect, in radians.
     float turn;
 };
@@ -76,6 +89,8 @@ struct Sprite
 [[vk::binding(3)]] StructuredBuffer<Gradient> gradients : register(t3);
 [[vk::binding(4)]] StructuredBuffer<Sprite> sprites : register(t4);
 [[vk::binding(8)]] Texture2D<float4> image : register(t8);
+[[vk::binding(9)]] Texture2D<float4> chroma : register(t9);
+[[vk::binding(10)]] Texture2D<float4> chroma_apart : register(t10);
 [[vk::binding(16)]] SamplerState linear_sampler : register(s0);
 [[vk::binding(17)]] SamplerState nearest_sampler : register(s1);
 
@@ -258,15 +273,29 @@ SpriteVertex sprite_vertex(uint vertex : SV_VertexID, uint instance : SV_Instanc
     return result;
 }
 
+float sprite_coverage(Sprite s, SpriteVertex v)
+{
+    float2 half_size = s.rect.zw * 0.5;
+    return clip_coverage(v.position.xy, s.clip) * coverage(v.local - half_size, half_size, s.radii);
+}
+
+float4 texel_at(Texture2D<float4> of, float2 uv, float level)
+{
+    return level < 0.0
+        ? of.SampleLevel(nearest_sampler, uv, 0.0)
+        : of.SampleLevel(linear_sampler, uv, level);
+}
+
 [shader("fragment")]
 float4 sprite_fragment(SpriteVertex v) : SV_Target
 {
     Sprite s = sprites[v.index];
-    float2 half_size = s.rect.zw * 0.5;
-    float covered = clip_coverage(v.position.xy, s.clip) * coverage(v.local - half_size, half_size, s.radii);
-    float4 texel = s.nearest != 0
-        ? image.SampleLevel(nearest_sampler, v.uv, 0.0)
-        : image.SampleLevel(linear_sampler, v.uv, 0.0);
+    float covered = sprite_coverage(s, v);
+    float4 texel = texel_at(image, v.uv, s.level);
+    if (s.kind == OPAQUE)
+    {
+        texel.a = 1.0;
+    }
     if (s.kind == MASK)
     {
         texel = float4(texel.r);
@@ -276,4 +305,70 @@ float4 sprite_fragment(SpriteVertex v) : SV_Target
         texel.rgb *= texel.a;
     }
     return texel * s.color * covered;
+}
+
+float3 rgb_of(float y, float cb, float cr, uint kind)
+{
+    uint coefficients = kind & MATRIX_BITS;
+    float2 red_blue = coefficients == BT601 ? float2(0.299, 0.114)
+        : coefficients == BT709 ? float2(0.2126, 0.0722)
+        : float2(0.2627, 0.0593);
+    float r = y + 2.0 * (1.0 - red_blue.x) * cr;
+    float b = y + 2.0 * (1.0 - red_blue.y) * cb;
+    float g = (y - red_blue.x * r - red_blue.y * b) / (1.0 - red_blue.x - red_blue.y);
+    return saturate(float3(r, g, b));
+}
+
+[shader("fragment")]
+float4 yuv_fragment(SpriteVertex v) : SV_Target
+{
+    Sprite s = sprites[v.index];
+    float2 luma_size;
+    float2 chroma_size;
+    image.GetDimensions(luma_size.x, luma_size.y);
+    chroma.GetDimensions(chroma_size.x, chroma_size.y);
+    // How many pixels one of chroma is for. With an odd number of them, the last is for fewer.
+    float2 share = round(luma_size / chroma_size);
+    float2 at = v.uv * luma_size;
+    if ((s.kind & LEFT) != 0)
+    {
+        at.x += (share.x - 1.0) * 0.5;
+    }
+    if ((s.kind & TOP) != 0)
+    {
+        at.y += (share.y - 1.0) * 0.5;
+    }
+    float2 chroma_uv = at / (share * chroma_size);
+    float chroma_level = s.level < 0.0 ? s.level : max(s.level - log2(min(share.x, share.y)), 0.0);
+
+    float y = texel_at(image, v.uv, s.level).r;
+    float2 c = texel_at(chroma, chroma_uv, chroma_level).rg;
+    if ((s.kind & CR_APART) != 0)
+    {
+        c.y = texel_at(chroma_apart, chroma_uv, chroma_level).r;
+    }
+    else if ((s.kind & CR_FIRST) != 0)
+    {
+        c = c.yx;
+    }
+
+    // As if of 8 bits: what is 16 there is 16 << 8 in the wide ones, whose low bits are finer.
+    bool wide = (s.kind & WIDE) != 0;
+    float unit = wide ? 65535.0 / 256.0 : 255.0;
+    y *= unit;
+    c = c * unit - 128.0;
+    if ((s.kind & FULL_RANGE) != 0)
+    {
+        // The highest of 10 bits.
+        float highest = wide ? 1023.0 / 4.0 : 255.0;
+        y /= highest;
+        c /= highest;
+    }
+    else
+    {
+        y = (y - 16.0) / 219.0;
+        c /= 224.0;
+    }
+    float covered = sprite_coverage(s, v);
+    return float4(rgb_of(y, c.x, c.y, s.kind), 1.0) * s.color * covered;
 }

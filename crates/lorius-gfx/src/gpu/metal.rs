@@ -18,11 +18,11 @@ use objc2_metal::{
     MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
     MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSamplerDescriptor,
-    MTLSamplerMinMagFilter, MTLSamplerState, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLSize, MTLStorageMode,
+    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
-use super::{ShaderSource, TextureFormat};
+use super::{ShaderSource, TextureFormat, level_size};
 use crate::{Color, Error, Result};
 
 /// The bindings do not mark Metal objects as thread-safe, but Metal allows using them from any
@@ -52,18 +52,22 @@ impl Device {
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| Error::Failed("newCommandQueue failed".into()))?;
-        let sampler = |filter: MTLSamplerMinMagFilter| {
+        let sampler = |filter: MTLSamplerMinMagFilter, between_levels: MTLSamplerMipFilter| {
             let descriptor = MTLSamplerDescriptor::new();
             descriptor.setMinFilter(filter);
             descriptor.setMagFilter(filter);
+            descriptor.setMipFilter(between_levels);
             device
                 .newSamplerStateWithDescriptor(&descriptor)
                 .map(Shared)
                 .ok_or_else(|| Error::Failed("newSamplerState failed".into()))
         };
         let samplers = [
-            sampler(MTLSamplerMinMagFilter::Linear)?,
-            sampler(MTLSamplerMinMagFilter::Nearest)?,
+            sampler(MTLSamplerMinMagFilter::Linear, MTLSamplerMipFilter::Linear)?,
+            sampler(
+                MTLSamplerMinMagFilter::Nearest,
+                MTLSamplerMipFilter::Nearest,
+            )?,
         ];
         Ok(Self {
             device: Shared(device),
@@ -150,10 +154,22 @@ impl Device {
 
     /// A texture with undefined contents until written or drawn into.
     pub fn texture(&self, width: u32, height: u32, format: TextureFormat) -> Result<Texture> {
+        self.texture_with_levels(width, height, format, 1)
+    }
+
+    /// A texture that also holds itself at smaller sizes, for drawing it small. There are
+    /// `levels` with the first, each of the size [`level_size`] tells.
+    pub fn texture_with_levels(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        levels: u32,
+    ) -> Result<Texture> {
         let texture = self
             .device
             .0
-            .newTextureWithDescriptor(&texture_descriptor(width, height, format))
+            .newTextureWithDescriptor(&texture_descriptor(width, height, format, levels))
             .ok_or_else(|| Error::Failed(format!("{width}x{height} texture failed")))?;
         Ok(Texture {
             texture: Shared(texture),
@@ -171,7 +187,7 @@ impl Device {
             .device
             .0
             .newTextureWithDescriptor_iosurface_plane(
-                &texture_descriptor(width, height, format),
+                &texture_descriptor(width, height, format, 1),
                 surface,
                 0,
             )
@@ -201,9 +217,13 @@ fn texture_descriptor(
     width: u32,
     height: u32,
     format: TextureFormat,
+    levels: u32,
 ) -> Retained<MTLTextureDescriptor> {
     let (pixel_format, usage) = match format {
         TextureFormat::R8 => (MTLPixelFormat::R8Unorm, MTLTextureUsage::ShaderRead),
+        TextureFormat::Rg8 => (MTLPixelFormat::RG8Unorm, MTLTextureUsage::ShaderRead),
+        TextureFormat::R16 => (MTLPixelFormat::R16Unorm, MTLTextureUsage::ShaderRead),
+        TextureFormat::Rg16 => (MTLPixelFormat::RG16Unorm, MTLTextureUsage::ShaderRead),
         TextureFormat::Rgba8 => (MTLPixelFormat::RGBA8Unorm, MTLTextureUsage::ShaderRead),
         TextureFormat::Target => (
             MTLPixelFormat::BGRA8Unorm,
@@ -218,6 +238,7 @@ fn texture_descriptor(
             false,
         )
     };
+    unsafe { descriptor.setMipmapLevelCount(levels as usize) };
     descriptor.setUsage(usage);
     descriptor.setStorageMode(MTLStorageMode::Shared);
     descriptor
@@ -243,6 +264,10 @@ impl Texture {
         self.format
     }
 
+    pub fn levels(&self) -> u32 {
+        self.texture.0.mipmapLevelCount() as u32
+    }
+
     pub fn is_same(&self, other: &Texture) -> bool {
         Retained::as_ptr(&self.texture.0) == Retained::as_ptr(&other.texture.0)
     }
@@ -259,15 +284,28 @@ impl Texture {
         bytes_per_row: usize,
     ) {
         assert!(x + width <= self.width() && y + height <= self.height());
-        assert!(bytes_per_row >= width as usize * self.format.bytes_per_pixel());
-        assert!(bytes.len() >= bytes_per_row * height as usize);
+        self.replace(0, region(x, y, width, height), bytes, bytes_per_row);
+    }
+
+    /// Copies rows of pixels into all of level `level`, which has the size [`level_size`]
+    /// tells. Must not race with GPU work using it.
+    pub fn write_level(&self, level: u32, bytes: &[u8], bytes_per_row: usize) {
+        assert!(level < self.levels());
+        let (width, height) = level_size(self.width(), self.height(), level);
+        self.replace(level, region(0, 0, width, height), bytes, bytes_per_row);
+    }
+
+    fn replace(&self, level: u32, region: MTLRegion, bytes: &[u8], bytes_per_row: usize) {
+        let length = region.size.width * self.format.bytes_per_pixel();
+        assert!(bytes_per_row >= length);
+        assert!(bytes.len() >= bytes_per_row * region.size.height);
         let pointer = NonNull::new(bytes.as_ptr() as *mut c_void).expect("slice pointer");
         unsafe {
             self.texture
                 .0
                 .replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                    region(x, y, width, height),
-                    0,
+                    region,
+                    level as usize,
                     pointer,
                     bytes_per_row,
                 )

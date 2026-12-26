@@ -6,10 +6,10 @@
 use std::ops::{BitAnd, BitOr};
 use std::rc::Rc;
 
-use lorius_gfx::{Border, Color, Corners, Fill, Point, Shadow};
+use lorius_gfx::{Border, Color, Corners, Fill, Point, Rect, Shadow};
 
 use crate::core::animation::{Animation, Entrance, Keyframes, Motion, StateAnimation};
-use crate::core::geometry::{Insets, SafeArea, Sides};
+use crate::core::geometry::{Insets, RectExt, SafeArea, Sides};
 use crate::core::scrollbar::Scrollbars;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -232,6 +232,22 @@ visual_methods! {
     fn selection(color: Color) => |v| v.selection = Some(color);
     /// The color of the placeholder of a [`text_input`](crate::text_input).
     fn placeholder_color(color: Color) => |v| v.placeholder = Some(color);
+}
+
+impl Visual {
+    /// What of a box at `frame` is inside its border, and the radius there.
+    pub(crate) fn inside_border(&self, frame: Rect) -> (Rect, Corners) {
+        let border = self.border.map_or(0.0, |border| border.width);
+        let radius = self.radius.unwrap_or_default();
+        let inside = |radius: f32| (radius - border).max(0.0);
+        let radius = Corners {
+            top_left: inside(radius.top_left),
+            top_right: inside(radius.top_right),
+            bottom_right: inside(radius.bottom_right),
+            bottom_left: inside(radius.bottom_left),
+        };
+        (frame.inset(Insets::all(border)), radius)
+    }
 }
 
 /// What was asked of an element's look.

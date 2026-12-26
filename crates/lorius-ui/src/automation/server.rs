@@ -109,8 +109,11 @@ pub(crate) fn answer(runtime: &mut Runtime, platform: &dyn Platform) {
         .and_then(|s| s.asked.try_recv().ok())
     {
         let mut operator = Operator { runtime, platform };
-        let waits = matches!(asked.operation, Operation::Snapshot { .. }) && operator.is_moving();
+        let snapshot = matches!(asked.operation, Operation::Snapshot { .. });
+        let waits = snapshot && (operator.is_moving() || operator.is_loading());
         let reply = (!waits).then(|| operator.run(&asked.operation));
+        // Images are drawn for the size they show at only once they show.
+        let reply = reply.filter(|_| !(snapshot && operator.is_loading()));
         // The one who asked may have gone.
         let _ = asked.reply.send(reply);
     }

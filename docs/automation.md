@@ -62,7 +62,7 @@ window "Counter" 480x320
 
 Each line is an element: its role, its name, its value after `=`, and which of `focusable`, `focused`, `selected`, `open` and `disabled` it is. Elements that say nothing are left out, and what is in them moves up.
 
-- The role is what `role` sets. Without it, it is `text`, `text-input`, `text-area`, `list`, `popover`, `dialog` or `window`, or `element` for something else that has a label or responds to the user.
+- The role is what `role` sets. Without it, it is `text`, `image`, `text-input`, `text-area`, `list`, `popover`, `dialog` or `window`, or `element` for something else that has a label or responds to the user.
 - The name is what `label` sets, else the text in it. A text field is named after its placeholder.
 - The value is what `value` sets, or the text of a field.
 
@@ -108,3 +108,5 @@ What is different for fingers is in [ui.md](ui.md#fingers). What simulated finge
 `snapshot` draws the window with its popovers and dialogs once more, and needs no permission. It shows what the app draws, not what the system adds, such as window buttons and the shadow of a dialog.
 
 Everything else tells how things are once [motions](ui.md#motion) have ended. From outside, `snapshot` waits for that too, but not for what repeats without an end. In a test, it shows what is amid a motion; `advance` goes on to its end.
+
+It waits for [images](ui.md#images) that are still read, too. In a test there is nothing to wait for: they are read at once, on the thread of the test.

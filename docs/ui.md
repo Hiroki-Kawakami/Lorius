@@ -53,6 +53,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `text_input` | a line of text to edit |
 | `text_area` | many lines of text to edit |
 | `icon` | an `Icon`: a character of a font made of pictures, in the color of text. It is a square a little larger than the text, unless a size is set |
+| `image` | [a picture](#images) from a file or from memory |
 | `canvas` | a box to draw in with a `Painter` |
 | `scroll` | scrolls one element |
 | `collection` | scrolls [many items](#collections), building only those near the view |
@@ -438,9 +439,39 @@ What the menus are is one thing, and where they show another. macOS shows menus 
 
 A window has one menu bar of each kind.
 
+## Images
+
+```rust
+image(Image::file("photos/cat.jpg")).width(240.0)
+image(Image::encoded(include_bytes!("logo.svg"))).height(32.0)
+image(avatar.clone()).fit(Fit::Cover).size(40.0, 40.0).radius(20.0)
+```
+
+An `Image` tells where a picture comes from: a file, what a file holds, or pixels. The system decodes the formats it knows, such as PNG, JPEG, GIF and TIFF, turned as the file says and with its colors in sRGB. WebP and SVG work everywhere. Of an animation, the first frame shows.
+
+Without a size, a picture shows at its own, a pixel for each point. `density(2.0)` is for one made for displays with twice the pixels. Set the width or the height alone and the other follows; `max_width` and `max_height` shrink it in its shape. In a row or column it does not stretch unless `align_self` says so. In a box of another shape, `fit` tells how it fills that, and `anchor` where it lies. Rounded corners and a border cut it off. `pixelated` shows pixels as squares.
+
+Pictures are read on other threads. Until then an image takes no room, so set its size where what is around it should not move. `ViewCx::image_status` tells how far one is, and why it failed, which is also logged.
+
+The same picture is read once for all windows, and let go some time after nothing shows it. A file is not watched for changes. Data in memory is known by where it is: keep an `Image` of pixels or of a `Vec` in the state of a component, as one made in a view is another picture each time. Data that is `'static` can be named in a view.
+
+Only what is needed for the size a picture shows at goes to the GPU, and it stays smooth when it is small. SVG is drawn for the pixels it covers, so it is sharp at any size; while that changes, the last drawing is stretched. Text in it takes the fonts of the system. Files it refers to are not read, but pictures inside it show.
+
+### Pixels
+
+`Image::pixels` takes a `Pixels`, with a `PixelFormat` and a plane of bytes for each part of it. Those with alpha tell by `Alpha` whether colors are multiplied by it.
+
+Formats with chroma, such as `Nv12`, are what cameras and videos have. They go to the GPU as they are. Each has a `Yuv`, which tells what the numbers mean. There is no default: a wrong guess shows as slightly wrong colors. `Yuv::JPEG` is what JPEG files have, and video in HD is mostly `Bt709`, `Limited` and `Left`. HDR is not supported, and colors of BT.2020 are not converted from its wider primaries.
+
+### Decoders of one's own
+
+`App::register_decoder` adds a `Decoder` for another format, or in place of one there is. The one registered last is asked first, and those there always are come after all of them. The first that accepts a file is the only one to try it. It runs on other threads, and one that panics fails the picture, not the app.
+
+`Decoder::open` returns a `Picture`, which tells its size at once and makes `Pixels` when asked. It is told how large the picture shows, to decode less for a small one or to draw at just that size.
+
 ## Drawing
 
-`canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text, and `Painter::icon` icons.
+`canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text, `Painter::icon` icons, and `Painter::picture` [images](#images).
 
 Windows draw only when something changed or moves.
 
@@ -451,6 +482,7 @@ crates/lorius-ui/src/
   core/        elements, the tree, state, layout, focus and keys
   behavior/    pressing, sliding, menus and text fields, without a look
   text/        shaping and rasterizing with the system's fonts
+  image/       reading, decoding and keeping pictures
   render/      from the tree to a gfx canvas
   platform/    the boundary to the system, and one without a screen
   automation/  see automation.md

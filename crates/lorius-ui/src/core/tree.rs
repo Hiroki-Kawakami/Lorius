@@ -7,6 +7,7 @@
 //! and only what differs is laid out or painted again.
 
 use std::any::{Any, TypeId};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -38,6 +39,8 @@ use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
 use crate::core::state::{ComponentId, Dirty, Subscriber, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
+use crate::image::store::{Changes, Entry, Images, Showing};
+use crate::image::{Image, Placing};
 use crate::platform::{Controls, Metrics, SystemAction};
 use crate::text::lines::Lines;
 
@@ -49,6 +52,7 @@ pub(crate) enum NodeKind {
     },
     Text(TextNode),
     Icon(Icon),
+    Image(ImageNode),
     Canvas(DrawFn),
     Arranged(Rc<dyn Arrange>),
     /// Holds the root of the component's view as its only child, and lays out as that child.
@@ -58,6 +62,12 @@ pub(crate) enum NodeKind {
     Scroll(Way),
     Collection(Box<CollectionNode>),
     Field(Box<Field>),
+}
+
+pub(crate) struct ImageNode {
+    pub(crate) image: Image,
+    pub(crate) entry: Rc<Entry>,
+    pub(crate) placing: Placing,
 }
 
 pub(crate) struct TextNode {
@@ -110,6 +120,8 @@ pub(crate) struct Node {
     /// How much of it there was before it was made; `None` once it has shown.
     pub(crate) new_from: Option<f32>,
     pub(crate) moving: Option<Box<Moving>>,
+    /// The images it was last drawn with, which stay for as long as it may show them.
+    pub(crate) images: RefCell<Vec<Showing>>,
     /// Pictures of nodes that were in it.
     pub(crate) leaving: Vec<Leaving>,
     /// No view places it any more, and it is only a picture.
@@ -127,6 +139,7 @@ impl Node {
             marks: None,
             new_from: Some(0.0),
             moving: None,
+            images: RefCell::default(),
             leaving: Vec::new(),
             gone: false,
             opened_by: None,
@@ -159,6 +172,11 @@ impl Node {
             NodeKind::Field(field) => field.is_area(),
             _ => false,
         }
+    }
+
+    /// Whether it stays as large as it is where others stretch: a picture has a shape.
+    pub(crate) fn keeps_size(&self) -> bool {
+        matches!(self.kind, NodeKind::Image(_)) && self.layout.align_self.is_none()
     }
 
     /// The lines of its text as of the last layout, and where in the window they start.
@@ -223,20 +241,9 @@ impl Node {
         visual: &Visual,
         frame: Rect,
     ) -> Option<(Rect, lorius_gfx::Corners)> {
-        if !visual.clip.unwrap_or(false) && !self.scrolls() {
-            return None;
-        }
-        // Inside the border, which what is clipped would cover.
-        let border = visual.border.map_or(0.0, |border| border.width);
-        let radius = visual.radius.unwrap_or_default();
-        let inside = |radius: f32| (radius - border).max(0.0);
-        let radius = lorius_gfx::Corners {
-            top_left: inside(radius.top_left),
-            top_right: inside(radius.top_right),
-            bottom_right: inside(radius.bottom_right),
-            bottom_left: inside(radius.bottom_left),
-        };
-        Some((frame.inset(Insets::all(border)), radius))
+        let clips = visual.clip.unwrap_or(false) || self.scrolls();
+        // What is clipped would cover the border.
+        clips.then(|| visual.inside_border(frame))
     }
 
     fn clips_out(&self, point: Point) -> bool {
@@ -436,6 +443,9 @@ pub(crate) struct Tree {
     pub(crate) menus_dirty: bool,
     pub(crate) bar: Option<BarUse>,
     pub(crate) alt_held: bool,
+    pub(crate) images: Images,
+    /// As of the last frame.
+    images_seen: Changes,
 }
 
 impl Tree {
@@ -498,6 +508,8 @@ impl Tree {
             menus_dirty: true,
             bar: None,
             alt_held: false,
+            images: Images::default(),
+            images_seen: Changes::default(),
         }
     }
 
@@ -526,6 +538,14 @@ impl Tree {
         let root = self.reconcile_spec(spec, self.root, TextStyle::default(), None);
         self.root = Some(root);
         self.check_focus();
+    }
+
+    /// Has what changed about pictures show.
+    pub(crate) fn see_images(&mut self) {
+        let now = self.images.changes();
+        let before = std::mem::replace(&mut self.images_seen, now);
+        self.layout_dirty |= before.sizes != now.sizes;
+        self.paint_dirty |= before.looks != now.looks;
     }
 
     pub(crate) fn drain_inboxes(&mut self) {
@@ -807,6 +827,14 @@ impl Tree {
                 (NodeKind::Text(node), Vec::new())
             }
             Kind::Icon(icon) => (NodeKind::Icon(icon), Vec::new()),
+            Kind::Image(image, placing) => {
+                let node = ImageNode {
+                    entry: self.images.entry(&image),
+                    image,
+                    placing,
+                };
+                (NodeKind::Image(node), Vec::new())
+            }
             Kind::Canvas(draw) => (NodeKind::Canvas(draw), Vec::new()),
             Kind::Arranged { arrange, children } => (NodeKind::Arranged(arrange), children),
             Kind::Popover(spec) => {
@@ -843,6 +871,7 @@ impl Tree {
                 // Laying out paints too.
                 let repaint = match (&node.kind, &kind) {
                     (NodeKind::Icon(old), NodeKind::Icon(new)) => old != new,
+                    (NodeKind::Image(old), NodeKind::Image(new)) => old.placing != new.placing,
                     // It may draw anything new.
                     (_, NodeKind::Canvas(_)) => true,
                     _ => false,
@@ -1417,6 +1446,11 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             if !same {
                 *old = new;
             }
+            !same
+        }
+        (NodeKind::Image(old), NodeKind::Image(new)) => {
+            let same = old.image == new.image;
+            *old = new;
             !same
         }
         (NodeKind::Popover(old), NodeKind::Popover(new)) => {

@@ -168,6 +168,11 @@ impl Operator<'_> {
         windows.any(|window| window.tree.moving)
     }
 
+    /// Whether an image is still read or drawn.
+    pub(super) fn is_loading(&self) -> bool {
+        self.runtime.drawing.images.is_loading()
+    }
+
     fn try_run(&mut self, operation: &Operation) -> Result<Reply, String> {
         match operation {
             Operation::Outline => return Ok(Reply::Outline(self.outline())),

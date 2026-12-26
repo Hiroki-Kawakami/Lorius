@@ -3,20 +3,37 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use lorius_gfx::{
-    Border, Canvas, Color, Corners, Device, ImageStyle, LayerStyle, Point, Rect, Shadow, Shape,
-    Size, Texture,
+    Alpha, Border, Canvas, Color, Corners, Device, Filter, ImageStyle, LayerStyle, Point, Rect,
+    Shadow, Shape, Size, Texture, YuvTextures,
 };
 
 use crate::core::style::{Icon, TextStyle};
+use crate::image::pixels::LONGEST;
+use crate::image::store::{Entry, Images, Showing, Textures};
+use crate::image::{Extent, Fit, Image, Placing};
 use crate::text::lines::{LineAt, Lines, Setting};
 use crate::text::{GlyphImage, TextSystem};
+
+/// How large to draw a picture for `rect` in physical pixels, in its shape: as large as that, but
+/// for the most a texture can be.
+fn extent(rect: Rect) -> Extent {
+    let by = (LONGEST as f32 / rect.width.max(rect.height)).min(1.0);
+    let side = |side: f32| (side * by).round().max(1.0) as u32;
+    (side(rect.width), side(rect.height))
+}
 
 /// Draws in an element, in points from its top left.
 pub struct Painter<'a> {
     pub(super) canvas: &'a mut Canvas,
     pub(super) text: &'a mut TextSystem,
     pub(super) device: &'a Device,
+    pub(super) images: &'a Images,
+    /// What was drawn of them since the node began.
+    pub(super) showing: &'a RefCell<Vec<Showing>>,
     /// Of what is drawn, in the picture.
     pub(super) origin: Point,
     pub(super) opacity: f32,
@@ -85,6 +102,101 @@ impl Painter<'_> {
         self.canvas.image(texture, src, self.moved(dst), &style);
     }
 
+    /// `image` in the middle of `rect`, cut off at its edge. Nothing shows until it is read, after
+    /// which it is drawn again.
+    pub fn picture(&mut self, image: &Image, rect: Rect, fit: Fit) {
+        let placing = Placing {
+            fit,
+            ..Placing::default()
+        };
+        let entry = self.images.entry(image);
+        self.picture_of(&entry, image, rect, &placing);
+    }
+
+    /// The own size of `image` in points, once it is read.
+    pub fn picture_size(&mut self, image: &Image) -> Option<Size> {
+        let entry = self.images.entry(image);
+        let size = entry.size();
+        self.showing.borrow_mut().push(Showing {
+            _entry: entry,
+            _drawn: None,
+        });
+        size.map(|size| image.points(size))
+    }
+
+    /// As [`picture`](Self::picture), of an image that `entry` is of.
+    pub(super) fn picture_of(
+        &mut self,
+        entry: &Rc<Entry>,
+        image: &Image,
+        rect: Rect,
+        placing: &Placing,
+    ) {
+        let mut drawn = None;
+        if let Some(size) = entry.size()
+            && self.canvas.shows(self.moved(rect))
+        {
+            let whole = placing.place(image.points(size), rect);
+            let (whole, rect) = (self.in_pixels(whole), self.in_pixels(rect));
+            if whole.width >= 1.0 && whole.height >= 1.0 {
+                drawn = self.images.drawn(entry, extent(whole), self.device);
+            }
+            if let Some(textures) = drawn.as_ref().and_then(|drawn| drawn.textures()) {
+                self.stretch(textures, whole, rect, placing.pixelated);
+            }
+        }
+        self.showing.borrow_mut().push(Showing {
+            _entry: Rc::clone(entry),
+            _drawn: drawn,
+        });
+    }
+
+    /// `rect` in the picture of the window, on whole physical pixels.
+    fn in_pixels(&self, rect: Rect) -> Rect {
+        let (rect, scale) = (self.moved(rect), self.scale());
+        let (left, top) = ((rect.x * scale).round(), (rect.y * scale).round());
+        let right = ((rect.x + rect.width) * scale).round();
+        let bottom = ((rect.y + rect.height) * scale).round();
+        Rect::new(left, top, right - left, bottom - top)
+    }
+
+    /// What `within` leaves of a picture stretched over `whole`, both in physical pixels.
+    fn stretch(&mut self, textures: &Textures, whole: Rect, within: Rect, pixelated: bool) {
+        let left = whole.x.max(within.x);
+        let top = whole.y.max(within.y);
+        let width = (whole.x + whole.width).min(within.x + within.width) - left;
+        let height = (whole.y + whole.height).min(within.y + within.height) - top;
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let (Textures::Color(texture) | Textures::Yuv(YuvTextures { luma: texture, .. })) =
+            textures;
+        let across = texture.width() as f32 / whole.width;
+        let down = texture.height() as f32 / whole.height;
+        let from = Rect::new(
+            (left - whole.x) * across,
+            (top - whole.y) * down,
+            width * across,
+            height * down,
+        );
+        let scale = self.scale();
+        let to = Rect::new(left / scale, top / scale, width / scale, height / scale);
+        let style = ImageStyle {
+            opacity: self.opacity,
+            alpha: Alpha::Premultiplied,
+            filter: if pixelated {
+                Filter::Nearest
+            } else {
+                Filter::Linear
+            },
+            ..ImageStyle::default()
+        };
+        match textures {
+            Textures::Color(texture) => self.canvas.image(texture, from, to, &style),
+            Textures::Yuv(textures) => self.canvas.yuv(textures, from, to, &style),
+        }
+    }
+
     /// `color` where the first channel of the part `src` of `texture`, in its pixels, is high,
     /// over `dst`.
     pub fn mask(&mut self, texture: &Texture, src: Rect, dst: Rect, color: Color) {
@@ -101,12 +213,15 @@ impl Painter<'_> {
     ) -> R {
         let rect = self.moved(rect);
         let (text, device) = (&mut *self.text, self.device);
+        let (images, showing) = (self.images, self.showing);
         let (origin, opacity) = (self.origin, self.opacity);
         self.canvas.clip(rect, radius, |canvas| {
             draw(&mut Painter {
                 canvas,
                 text,
                 device,
+                images,
+                showing,
                 origin,
                 opacity,
             })
@@ -122,12 +237,15 @@ impl Painter<'_> {
             ..*style
         };
         let (text, device) = (&mut *self.text, self.device);
+        let (images, showing) = (self.images, self.showing);
         let (origin, opacity) = (self.origin, self.opacity);
         self.canvas.layer(&style, |canvas| {
             draw(&mut Painter {
                 canvas,
                 text,
                 device,
+                images,
+                showing,
                 origin,
                 opacity,
             });

@@ -579,7 +579,6 @@ pub(crate) enum Event {
     #[cfg_attr(windows, allow(dead_code))]
     Reopen,
     /// A [`Waker`] was called.
-    #[cfg(feature = "automation")]
     Woken,
     Window {
         window: WindowId,
@@ -588,7 +587,6 @@ pub(crate) enum Event {
 }
 
 /// Has the handler get [`Event::Woken`] soon. Any thread may call it.
-#[cfg(feature = "automation")]
 pub(crate) type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// Draws over the content, in points, with the color of text in the title bar.
@@ -609,8 +607,8 @@ pub(crate) trait Platform {
     /// Since some moment before the app started. It never goes back.
     fn now(&self) -> Duration;
 
-    #[cfg(feature = "automation")]
-    fn waker(&self) -> Waker;
+    /// `None` where nothing is to happen but by what the handler is called for.
+    fn waker(&self) -> Option<Waker>;
 
     fn open_window(&self, options: &WindowOptions) -> WindowId;
 

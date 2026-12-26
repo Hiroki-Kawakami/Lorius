@@ -7,7 +7,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
 use std::time::Duration;
 
 use lorius_gfx::{Device, Rect, Result, Size};
@@ -127,8 +126,8 @@ impl Platform for Headless {
         self.now.get()
     }
 
-    fn waker(&self) -> Waker {
-        Arc::new(|| {})
+    fn waker(&self) -> Option<Waker> {
+        None
     }
 
     fn open_window(&self, options: &WindowOptions) -> WindowId {

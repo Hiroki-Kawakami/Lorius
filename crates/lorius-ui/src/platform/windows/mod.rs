@@ -118,9 +118,8 @@ impl Platform for System {
         STARTED.with(|started| started.get_or_init(Instant::now).elapsed())
     }
 
-    #[cfg(feature = "automation")]
-    fn waker(&self) -> super::Waker {
-        std::sync::Arc::new(|| on_main(|| dispatch(Event::Woken)))
+    fn waker(&self) -> Option<super::Waker> {
+        Some(std::sync::Arc::new(|| on_main(|| dispatch(Event::Woken))))
     }
 
     fn open_window(&self, options: &WindowOptions) -> WindowId {

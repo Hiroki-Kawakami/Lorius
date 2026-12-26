@@ -14,6 +14,20 @@ pub(super) const INNER_SHADOW: u32 = 2;
 pub(super) const MASK: u32 = 0;
 pub(super) const STRAIGHT: u32 = 1;
 pub(super) const PREMULTIPLIED: u32 = 2;
+pub(super) const OPAQUE: u32 = 3;
+
+pub(super) const BT601: u32 = 0;
+pub(super) const BT709: u32 = 1;
+pub(super) const BT2020: u32 = 2;
+pub(super) const FULL_RANGE: u32 = 4;
+pub(super) const WIDE: u32 = 8;
+pub(super) const CR_FIRST: u32 = 16;
+pub(super) const CR_APART: u32 = 32;
+pub(super) const LEFT: u32 = 64;
+pub(super) const TOP: u32 = 128;
+
+/// The level of a sprite that is not filtered.
+pub(super) const UNFILTERED: f32 = -1.0;
 
 /// Can be viewed as bytes.
 ///
@@ -84,6 +98,6 @@ pub(super) struct SpriteInstance {
     pub(super) radii: [f32; 4],
     pub(super) clip: u32,
     pub(super) kind: u32,
-    pub(super) nearest: u32,
+    pub(super) level: f32,
     pub(super) turn: f32,
 }

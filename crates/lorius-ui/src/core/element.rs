@@ -11,7 +11,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use lorius_gfx::Size;
+use lorius_gfx::{Point, Size};
 
 use crate::behavior::field::FieldSpec;
 use crate::behavior::menu::MenuItem;
@@ -30,6 +30,7 @@ use crate::core::popover::PopoverSpec;
 use crate::core::scroll::Way;
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::{Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style};
+use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
 
 pub type Element = Box<dyn Widget>;
@@ -144,6 +145,7 @@ pub(crate) enum Kind {
         access_key: Option<Range<usize>>,
     },
     Icon(Icon),
+    Image(Image, Placing),
     Canvas(DrawFn),
     Arranged {
         arrange: Rc<dyn Arrange>,
@@ -664,6 +666,62 @@ impl Widget for IconElement {
 
     fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
         Built::spec(Kind::Icon(self.icon), self.look, self.interaction)
+    }
+}
+
+pub struct ImageElement {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    image: Image,
+    placing: Placing,
+}
+
+impl_widget!(ImageElement);
+
+/// A picture, of its own size unless the width or height is set; of one alone, the other follows.
+/// It takes no room and shows nothing until it is read, which
+/// [`image_status`](ViewCx::image_status) tells.
+pub fn image(image: Image) -> Box<ImageElement> {
+    Box::new(ImageElement {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        image,
+        placing: Placing::default(),
+    })
+}
+
+impl ImageElement {
+    /// How the picture fills a box of another shape. Without it, that is [`Fit::Contain`].
+    pub fn fit(mut self: Box<Self>, fit: Fit) -> Box<Self> {
+        self.placing.fit = fit;
+        self
+    }
+
+    /// Where the picture lies in a box it does not fill, or what of it shows where it goes beyond:
+    /// from 0 at the left and the top to 1 at the right and the bottom. Without it, that is the
+    /// middle.
+    pub fn anchor(mut self: Box<Self>, x: f32, y: f32) -> Box<Self> {
+        self.placing.anchor = Point { x, y };
+        self
+    }
+
+    /// Shows the pixels as squares where the picture is enlarged.
+    pub fn pixelated(mut self: Box<Self>) -> Box<Self> {
+        self.placing.pixelated = true;
+        self
+    }
+}
+
+impl Widget for ImageElement {
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+        let kind = Kind::Image(self.image, self.placing);
+        Built::spec(kind, self.look, self.interaction)
     }
 }
 

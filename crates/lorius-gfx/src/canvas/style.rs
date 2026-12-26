@@ -192,6 +192,8 @@ pub enum Alpha {
     Straight,
     /// As in what a [`Renderer`](crate::Renderer) draws.
     Premultiplied,
+    /// There is none, whatever the channel holds.
+    Opaque,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

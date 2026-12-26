@@ -27,7 +27,7 @@ struct Sprite_0
     float4 radii_0;
     uint clip_0;
     uint kind_0;
-    uint nearest_0;
+    float level_0;
     float turn_0;
 };
 

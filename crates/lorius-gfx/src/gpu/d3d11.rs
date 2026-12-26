@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{Interface, PCSTR};
 
-use super::{ShaderSource, TextureFormat};
+use super::{ShaderSource, TextureFormat, level_size};
 use crate::{Color, Error, Result};
 
 const CONSTANTS_MAX: usize = 4096;
@@ -290,14 +290,27 @@ impl Device {
 
     /// A texture with undefined contents until written or drawn into.
     pub fn texture(&self, width: u32, height: u32, format: TextureFormat) -> Result<Texture> {
+        self.texture_with_levels(width, height, format, 1)
+    }
+
+    /// A texture that also holds itself at smaller sizes, for drawing it small. There are
+    /// `levels` with the first, each of the size [`level_size`] tells.
+    pub fn texture_with_levels(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        levels: u32,
+    ) -> Result<Texture> {
         let drawn = match format {
             TextureFormat::Target => D3D11_BIND_RENDER_TARGET.0,
-            TextureFormat::R8 | TextureFormat::Rgba8 => 0,
+            _ => 0,
         };
         let descriptor = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
-            MipLevels: 1,
+            // 0 would stand for all there can be.
+            MipLevels: levels.max(1),
             ArraySize: 1,
             Format: dxgi_format(format),
             SampleDesc: DXGI_SAMPLE_DESC {
@@ -320,6 +333,9 @@ impl Device {
         unsafe { texture.GetDesc(&mut descriptor) };
         let format = [
             TextureFormat::R8,
+            TextureFormat::Rg8,
+            TextureFormat::R16,
+            TextureFormat::Rg16,
             TextureFormat::Rgba8,
             TextureFormat::Target,
         ]
@@ -349,6 +365,7 @@ impl Device {
             drawn: Shared(drawn),
             width: descriptor.Width,
             height: descriptor.Height,
+            levels: descriptor.MipLevels,
             format,
         })))
     }
@@ -422,6 +439,9 @@ fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
 fn dxgi_format(format: TextureFormat) -> DXGI_FORMAT {
     match format {
         TextureFormat::R8 => DXGI_FORMAT_R8_UNORM,
+        TextureFormat::Rg8 => DXGI_FORMAT_R8G8_UNORM,
+        TextureFormat::R16 => DXGI_FORMAT_R16_UNORM,
+        TextureFormat::Rg16 => DXGI_FORMAT_R16G16_UNORM,
         TextureFormat::Rgba8 => DXGI_FORMAT_R8G8B8A8_UNORM,
         TextureFormat::Target => DXGI_FORMAT_B8G8R8A8_UNORM,
     }
@@ -434,6 +454,7 @@ struct TextureInner {
     drawn: Shared<Option<ID3D11RenderTargetView>>,
     width: u32,
     height: u32,
+    levels: u32,
     format: TextureFormat,
 }
 
@@ -454,6 +475,10 @@ impl Texture {
         self.0.format
     }
 
+    pub fn levels(&self) -> u32 {
+        self.0.levels
+    }
+
     pub fn is_same(&self, other: &Texture) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -470,8 +495,6 @@ impl Texture {
         bytes_per_row: usize,
     ) {
         assert!(x + width <= self.width() && y + height <= self.height());
-        assert!(bytes_per_row >= width as usize * self.format().bytes_per_pixel());
-        assert!(bytes.len() >= bytes_per_row * height as usize);
         let region = D3D11_BOX {
             left: x,
             top: y,
@@ -480,10 +503,31 @@ impl Texture {
             bottom: y + height,
             back: 1,
         };
+        self.replace(0, region, bytes, bytes_per_row);
+    }
+
+    /// Copies rows of pixels into all of level `level`, which has the size [`level_size`]
+    /// tells. Must not race with GPU work using it.
+    pub fn write_level(&self, level: u32, bytes: &[u8], bytes_per_row: usize) {
+        assert!(level < self.levels());
+        let (width, height) = level_size(self.width(), self.height(), level);
+        let region = D3D11_BOX {
+            right: width,
+            bottom: height,
+            back: 1,
+            ..D3D11_BOX::default()
+        };
+        self.replace(level, region, bytes, bytes_per_row);
+    }
+
+    fn replace(&self, level: u32, region: D3D11_BOX, bytes: &[u8], bytes_per_row: usize) {
+        let (width, height) = (region.right - region.left, region.bottom - region.top);
+        assert!(bytes_per_row >= width as usize * self.format().bytes_per_pixel());
+        assert!(bytes.len() >= bytes_per_row * height as usize);
         unsafe {
             self.0.device.0.immediate.0.UpdateSubresource(
                 &self.0.texture.0,
-                0,
+                level,
                 Some(&region),
                 bytes.as_ptr().cast::<c_void>(),
                 bytes_per_row as u32,

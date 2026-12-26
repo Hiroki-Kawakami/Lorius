@@ -18,6 +18,7 @@ automation = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
 lorius-gfx.workspace = true
+resvg.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
@@ -29,10 +30,12 @@ objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-core-text.workspace = true
 objc2-foundation.workspace = true
+objc2-image-io.workspace = true
 objc2-io-surface.workspace = true
 objc2-quartz-core.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+image-webp.workspace = true
 windows = { workspace = true, features = [
     "UI_ViewManagement",
     "Win32_Foundation",
@@ -44,10 +47,12 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_DataExchange",
     "Win32_System_IO",

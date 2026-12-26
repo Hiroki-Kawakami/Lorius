@@ -7,6 +7,7 @@
 
 mod painter;
 
+use std::cell::RefCell;
 use std::ops::Range;
 
 use lorius_gfx::{Border, Canvas, Color, Corners, Device, LayerStyle, Point, Rect, Shape};
@@ -17,7 +18,7 @@ use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::core::animation::Drawn;
 use crate::core::geometry::RectExt;
 use crate::core::style::{Condition, Direction, Visual};
-use crate::core::tree::{NodeKind, Tree};
+use crate::core::tree::{ImageNode, NodeKind, Tree};
 use crate::platform::Appearance;
 use crate::text::TextSystem;
 use crate::text::lines::Lines;
@@ -129,10 +130,13 @@ impl Drawer<'_> {
     }
 
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, index: usize, origin: Point) {
+        let showing = RefCell::default();
         let mut painter = Painter {
             canvas,
             text: self.text,
             device: self.device,
+            images: &self.tree.images,
+            showing: &showing,
             origin,
             opacity: 1.0,
         };
@@ -293,7 +297,7 @@ fn draw_node(
     draw_box(frame, visual, painter);
 
     let inside = |painter: &mut Painter| {
-        draw_content(tree, index, visual, inherited, painter);
+        draw_content(tree, index, frame, visual, inherited, painter);
         for (gone, by) in tree.leaving_in(index) {
             let origin = painter.origin;
             painter.origin = Point {
@@ -375,9 +379,11 @@ fn fill(painter: &mut Painter, rect: Rect, color: Color) {
     painter.shape(rect, &shape);
 }
 
+/// What is in node `index` itself, whose box is at `frame` now.
 fn draw_content(
     tree: &Tree,
     index: usize,
+    frame: Rect,
     visual: &Visual,
     from: Inherited,
     painter: &mut Painter,
@@ -406,6 +412,22 @@ fn draw_content(
             }
         }
         &NodeKind::Icon(icon) => painter.icon(icon, view, foreground),
+        NodeKind::Image(ImageNode {
+            image,
+            entry,
+            placing,
+        }) => {
+            let view = frame.inset(node.padding);
+            if visual.border.is_some() || visual.radius.is_some() {
+                let (inside, radius) = visual.inside_border(frame);
+                painter.clip(inside, radius, |painter| {
+                    painter.picture_of(entry, image, view, placing);
+                });
+            } else {
+                painter.picture_of(entry, image, view, placing);
+            }
+            node.images.replace(painter.showing.take());
+        }
         NodeKind::Canvas(draw) => {
             let origin = painter.origin;
             painter.origin = Point {
@@ -414,6 +436,7 @@ fn draw_content(
             };
             draw(painter, view.size());
             painter.origin = origin;
+            node.images.replace(painter.showing.take());
         }
         // What scrolls is clipped already.
         NodeKind::Field(field) if field.is_area() => {

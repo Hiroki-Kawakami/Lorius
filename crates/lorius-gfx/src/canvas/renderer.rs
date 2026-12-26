@@ -4,7 +4,7 @@
  */
 
 use super::instance::{Plain, TargetConstants, bytes};
-use super::{BatchKind, Canvas};
+use super::{BatchKind, Canvas, Chroma};
 use crate::gpu::{Buffer, Commands, Device, Pipeline, ShaderSource, Texture, TextureFormat};
 use crate::{Color, Result};
 
@@ -13,6 +13,8 @@ const SHAPES: usize = 2;
 const GRADIENTS: usize = 3;
 const SPRITES: usize = 4;
 const IMAGE: usize = 8;
+const CHROMA: usize = 9;
+const CHROMA_APART: usize = 10;
 
 const SHADER: ShaderSource = ShaderSource::new()
     .metal(include_str!("../generated/canvas.metal"))
@@ -33,6 +35,10 @@ const SHADER: ShaderSource = ShaderSource::new()
             "sprite_fragment",
             include_str!("../generated/sprite_fragment.hlsl"),
         ),
+        (
+            "yuv_fragment",
+            include_str!("../generated/yuv_fragment.hlsl"),
+        ),
     ]);
 
 /// Draws canvases. Making one compiles its shaders, so keep it.
@@ -40,6 +46,7 @@ pub struct Renderer {
     device: Device,
     shapes: Pipeline,
     sprites: Pipeline,
+    yuv: Pipeline,
 }
 
 impl Renderer {
@@ -48,6 +55,7 @@ impl Renderer {
             device: device.clone(),
             shapes: device.pipeline(&SHADER, "shape_vertex", "shape_fragment")?,
             sprites: device.pipeline(&SHADER, "sprite_vertex", "sprite_fragment")?,
+            yuv: device.pipeline(&SHADER, "sprite_vertex", "yuv_fragment")?,
         })
     }
 
@@ -88,6 +96,16 @@ impl Renderer {
                 BatchKind::Sprites(texture) => {
                     pass.set_pipeline(&self.sprites);
                     pass.set_texture(IMAGE, texture);
+                }
+                BatchKind::Yuv(textures) => {
+                    let (chroma, apart) = match &textures.chroma {
+                        Chroma::CbCr(both) | Chroma::CrCb(both) => (both, both),
+                        Chroma::Apart(cb, cr) => (cb, cr),
+                    };
+                    pass.set_pipeline(&self.yuv);
+                    pass.set_texture(IMAGE, &textures.luma);
+                    pass.set_texture(CHROMA, chroma);
+                    pass.set_texture(CHROMA_APART, apart);
                 }
                 BatchKind::Layer(..) => {
                     pass.set_pipeline(&self.sprites);

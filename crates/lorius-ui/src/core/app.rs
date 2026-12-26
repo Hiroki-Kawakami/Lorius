@@ -15,6 +15,7 @@ use crate::core::component::{AnyComponent, Component};
 use crate::core::events::CloseRequest;
 use crate::core::keymap::Keymap;
 use crate::core::window::{Drawing, Shared, Window};
+use crate::image::decode::Decoder;
 use crate::platform::{self, Event, Platform, WindowEvent, WindowId, WindowOptions};
 
 type Slot = Rc<Cell<Option<WindowId>>>;
@@ -100,6 +101,13 @@ impl App<'_> {
         self.runtime.drawing.text.register_font(data)
     }
 
+    /// Has `decoder` read the pictures it accepts, before those registered earlier and those
+    /// there always are are asked. Register it before opening windows: a picture that was read
+    /// stays as it is.
+    pub fn register_decoder(&mut self, decoder: impl Decoder) {
+        self.runtime.drawing.images.register(decoder);
+    }
+
     /// Runs `reopen` when the user asks for the app again while it runs, as from where the
     /// system lists running apps.
     pub fn on_reopen(&mut self, reopen: impl FnMut() + 'static) {
@@ -143,9 +151,13 @@ impl Runtime {
     pub(crate) fn handle(&mut self, platform: &dyn Platform, event: Event) {
         match event {
             Event::Started => {
-                #[cfg(feature = "automation")]
-                {
-                    self.server = crate::automation::server::Server::from_env(platform.waker());
+                if let Some(waker) = platform.waker() {
+                    #[cfg(feature = "automation")]
+                    {
+                        let waker = waker.clone();
+                        self.server = crate::automation::server::Server::from_env(waker);
+                    }
+                    self.drawing.images.start(waker);
                 }
                 if let Some(start) = self.start.take() {
                     start(&mut App {
@@ -160,8 +172,11 @@ impl Runtime {
                     reopen();
                 }
             }
-            #[cfg(feature = "automation")]
-            Event::Woken => crate::automation::server::answer(self, platform),
+            Event::Woken => {
+                self.drawing.images.receive();
+                #[cfg(feature = "automation")]
+                crate::automation::server::answer(self, platform);
+            }
             Event::PressOutsideContent => {
                 let closing: Vec<WindowId> = self
                     .windows
@@ -204,7 +219,8 @@ impl Runtime {
         options: &WindowOptions,
         component: Rc<dyn AnyComponent>,
     ) -> WindowId {
-        let window = Window::open(platform, options, component);
+        let images = self.drawing.images.clone();
+        let window = Window::open(platform, options, component, images);
         let id = window.id;
         self.windows.insert(id, window);
         id

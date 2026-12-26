@@ -24,6 +24,12 @@ pub use metal::{Buffer, Commands, Device, Pipeline, RenderPass, Texture};
 pub enum TextureFormat {
     /// One 8-bit channel, such as coverage.
     R8,
+    /// Two 8-bit channels.
+    Rg8,
+    /// One 16-bit channel.
+    R16,
+    /// Two 16-bit channels.
+    Rg16,
     Rgba8,
     /// 8-bit BGRA that can also be drawn into: what pipelines draw to.
     Target,
@@ -33,9 +39,17 @@ impl TextureFormat {
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
             Self::R8 => 1,
-            Self::Rgba8 | Self::Target => 4,
+            Self::Rg8 | Self::R16 => 2,
+            Self::Rg16 | Self::Rgba8 | Self::Target => 4,
         }
     }
+}
+
+/// The width and height of a level of a texture: each is half as large as the one before,
+/// rounded down, but at least a pixel.
+pub fn level_size(width: u32, height: u32, level: u32) -> (u32, u32) {
+    let side = |side: u32| side.checked_shr(level).unwrap_or(0).max(1);
+    (side(width), side(height))
 }
 
 /// A shader in the language of each graphics API it is for.

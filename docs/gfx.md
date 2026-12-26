@@ -65,6 +65,16 @@ A border, or a side of a box, thinner than a pixel is drawn a whole pixel wide, 
 
 `Canvas::layer` takes a function too, and draws what it draws as one picture: faded, scaled and turned as a whole, by a `LayerStyle`. Parts that overlap do not show through each other as the layer fades. What is drawn before the layer is scaled is at the pixels it would have without it, so a layer that is scaled or turned is filtered. Each layer takes a texture as large as what shows of it while it is drawn, so only what needs one is to be in one.
 
+### Images
+
+`Canvas::image` stretches a part of a texture over a box. `Alpha` tells how the colors of the texture relate to its alpha.
+
+A texture drawn at less than half its size skips pixels, and flickers as it moves. `Device::texture_with_levels` makes one with smaller copies of the picture, each half as large as the one before, which `write_level` fills. The canvas takes from the two nearest to the size drawn at.
+
+`Canvas::yuv` draws a picture whose luma and chroma are in textures of their own, as videos and cameras have them. Chroma can have half the width and height, rounded up. A `Yuv` tells the matrix, the range and where chroma lies. Channels can have 8 bits, or up to 16 with the value at the top. The colors come out in sRGB as they are, so those of BT.2020 are not brought into its smaller gamut.
+
+`Canvas::shows` tells whether a box is outside the clips, to save making a texture for it.
+
 ### Masks
 
 `Canvas::mask` colors the first channel of a texture, such as an atlas of glyphs. At the size of its source, pixels are copied as they are. At any other size they are filtered, and neighbors in the atlas can bleed in unless there is a gap between them.

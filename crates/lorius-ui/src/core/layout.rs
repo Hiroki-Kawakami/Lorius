@@ -90,6 +90,29 @@ fn fixed(direction: Direction, layout: &Layout) -> (Option<f32>, Option<f32>) {
     }
 }
 
+/// The room for a picture of size `own` in its shape: as `layout` sets it, or else its own but
+/// for the most `layout` allows.
+fn image_size(own: Size, layout: &Layout, padding: Insets) -> Size {
+    let inside = |side: Option<f32>, padding: f32| side.map(|side| (side - padding).max(0.0));
+    let width = inside(layout.width, padding.horizontal());
+    let height = inside(layout.height, padding.vertical());
+    let most_width = inside(layout.max_width, padding.horizontal());
+    let most_height = inside(layout.max_height, padding.vertical());
+    let scale = match (width, height) {
+        (Some(width), _) => width / own.width,
+        (None, Some(height)) => height / own.height,
+        (None, None) => 1.0,
+    };
+    let within = |most: Option<f32>, side: f32| most.map_or(f32::INFINITY, |most| most / side);
+    let scale = scale
+        .min(within(most_width, own.width))
+        .min(within(most_height, own.height));
+    Size {
+        width: own.width * scale,
+        height: own.height * scale,
+    }
+}
+
 pub(crate) struct Pass<'a> {
     pub(crate) tree: &'a mut Tree,
     pub(crate) shaper: &'a mut dyn Shaper,
@@ -233,6 +256,10 @@ impl<'p> Pass<'p> {
                     width: side,
                     height: side,
                 }
+            }
+            NodeKind::Image(node) => {
+                let own = node.entry.size().map(|size| node.image.points(size));
+                own.map_or_else(Size::default, |own| image_size(own, &layout, padding))
             }
             NodeKind::Field(_) => self.measure_field(index, room.width),
             &NodeKind::Flex {
@@ -521,7 +548,11 @@ impl<'p> Pass<'p> {
                 self.place_children(index, direction, content, inner);
                 self.place_mark(index);
             }
-            NodeKind::Empty | NodeKind::Icon(_) | NodeKind::Canvas(_) | NodeKind::Popover(_) => {}
+            NodeKind::Empty
+            | NodeKind::Icon(_)
+            | NodeKind::Image(_)
+            | NodeKind::Canvas(_)
+            | NodeKind::Popover(_) => {}
         }
     }
 
@@ -560,10 +591,12 @@ impl<'p> Pass<'p> {
         let (mut mains, mut free) = self.main_sizes(&line, &children, &reaches, true);
         let mut crosses = Vec::with_capacity(children.len());
         for ((&child, &reach), main) in children.iter().zip(&reaches).zip(mains.iter_mut()) {
-            let layout = &self.tree.node(child).layout;
+            let node = self.tree.node(child);
+            let layout = &node.layout;
             let (fixed_main, fixed_cross) = fixed(direction, layout);
-            let sized =
-                fixed_cross.is_some() || (layout.aspect_ratio.is_some() && fixed_main.is_none());
+            let sized = fixed_cross.is_some()
+                || (layout.aspect_ratio.is_some() && fixed_main.is_none())
+                || node.keeps_size();
             let align = layout.align_self.unwrap_or(align);
             let (min, max) = match direction {
                 Direction::Row => (layout.min_height, layout.max_height),

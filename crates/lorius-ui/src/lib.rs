@@ -10,6 +10,7 @@
 pub mod automation;
 mod behavior;
 mod core;
+mod image;
 mod platform;
 mod render;
 mod text;
@@ -42,9 +43,9 @@ pub use core::component::{
 };
 pub use core::cursor::{Cursor, Grip};
 pub use core::element::{
-    Built, Canvas, Common, Element, ElementExt, Empty, Flex, IconElement, Interact, InteractExt,
-    Interaction, IntoElement, Paint, Text, Widget, canvas, column, empty, icon, row, spacer, text,
-    title_bar,
+    Built, Canvas, Common, Element, ElementExt, Empty, Flex, IconElement, ImageElement, Interact,
+    InteractExt, Interaction, IntoElement, Paint, Text, Widget, canvas, column, empty, icon, image,
+    row, spacer, text, title_bar,
 };
 pub use core::events::{Click, CloseRequest, Drag, DragPhase};
 pub use core::flyout::Flyout;
@@ -68,6 +69,9 @@ pub use core::style::{
     Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,
     Style, TextStyle, Visual, style,
 };
+pub use image::decode::{Decoder, Encoded, Picture};
+pub use image::pixels::{PixelFormat, Pixels, Plane};
+pub use image::{Fit, Image, ImageStatus};
 pub use platform::{
     Appearance, Button, Controls, Key, Modifiers, PointerKind, WindowOptions, window,
 };

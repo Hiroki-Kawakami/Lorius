@@ -5,10 +5,16 @@
 
 //! Everything lorius-ui offers in one window, with a plain look made here.
 
-use lorius::gfx::{Border, Color, Corners, LinearGradient, Point, Rect, Shape, Size};
+use lorius::gfx::{Alpha, Border, Color, Corners, LinearGradient, Point, Rect, Shape, Size};
 use lorius::*;
 
 const TITLE_BAR: f32 = 44.0;
+const PHOTO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/images/kit.png");
+const DRAWING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="11" fill="#5b87f0"/>
+  <path d="M7 12.5l3.5 3.5L17 9" fill="none" stroke="#fff" stroke-width="2.5"
+    stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
 
 #[derive(Clone, Copy)]
 struct Colors {
@@ -84,6 +90,23 @@ fn heading(title: &str, colors: Colors) -> Element {
         .foreground(colors.dim)
 }
 
+/// A few pixels, each of another color.
+fn swatches() -> Image {
+    const SIDE: u32 = 8;
+    let shade = |at: u32| (at * 255 / (SIDE - 1)) as u8;
+    let pixels = (0..SIDE * SIDE).flat_map(|i| [shade(i % SIDE), shade(i / SIDE), 160]);
+    Image::pixels(Pixels {
+        format: PixelFormat::Rgb8,
+        alpha: Alpha::Opaque,
+        width: SIDE,
+        height: SIDE,
+        planes: vec![Plane {
+            data: pixels.collect(),
+            bytes_per_row: SIDE as usize * 3,
+        }],
+    })
+}
+
 struct Gallery;
 
 struct GalleryState {
@@ -92,6 +115,7 @@ struct GalleryState {
     picked: State<Selection<usize>>,
     dialog: State<bool>,
     level: State<f32>,
+    swatches: Image,
     list: NodeHandle,
 }
 
@@ -105,6 +129,7 @@ impl Component for Gallery {
             picked: state(Selection::multiple()),
             dialog: state(false),
             level: state(0.4),
+            swatches: swatches(),
             list: cx.node_handle(),
         }
     }
@@ -207,6 +232,24 @@ impl Gallery {
                 .radius(6.0)
                 .border(1.0, colors.line)
                 .clip(),
+            heading("Images", colors),
+            row([
+                image(Image::file(PHOTO)).height(72.0).label("whole"),
+                image(Image::file(PHOTO))
+                    .fit(Fit::Cover)
+                    .size(72.0, 72.0)
+                    .radius(12.0)
+                    .border(1.0, colors.line)
+                    .label("covering"),
+                image(Image::encoded(DRAWING.as_bytes()))
+                    .size(72.0, 72.0)
+                    .label("drawing"),
+                image(s.swatches.clone())
+                    .pixelated()
+                    .size(72.0, 72.0)
+                    .label("swatches"),
+            ])
+            .gap(8.0),
             heading("Context menu", colors),
             row([text("Click here with the secondary button")])
                 .label("ground")

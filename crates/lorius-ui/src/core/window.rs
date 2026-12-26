@@ -25,6 +25,7 @@ use crate::core::popover::{Form, PopoverNode};
 use crate::core::style::Condition;
 use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
+use crate::image::store::Images;
 use crate::platform::{
     Button, Frame, Key, KeyEvent, MenuEntry, Metrics, Over, Panel, PanelPose, Platform, Pointer,
     PointerButton, SystemAction, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
@@ -43,6 +44,7 @@ pub(crate) struct Gpu {
 pub(crate) struct Drawing {
     gpu: Option<Gpu>,
     pub(crate) text: TextSystem,
+    pub(crate) images: Images,
     /// How many times the GPU was lost.
     losses: u64,
 }
@@ -52,6 +54,7 @@ impl Drawing {
         Self {
             gpu: None,
             text: TextSystem::new(),
+            images: Images::default(),
             losses: 0,
         }
     }
@@ -63,6 +66,7 @@ impl Drawing {
             eprintln!("[lorius] {e}; drawing anew");
             self.gpu = None;
             self.text.forget_device();
+            self.images.forget_device();
             self.losses += 1;
         }
         self.losses
@@ -153,8 +157,10 @@ impl Window {
         platform: &dyn Platform,
         options: &WindowOptions,
         component: Rc<dyn AnyComponent>,
+        images: Images,
     ) -> Self {
         let mut tree = Tree::new();
+        tree.images = images;
         tree.now = platform.now();
         tree.dialog_title_bar = platform.dialog_title_bar();
         tree.app_name = platform.app_name().into();
@@ -924,6 +930,7 @@ impl Window {
     pub(crate) fn frame(&mut self, with_window: bool, shared: &mut Shared) -> bool {
         let platform = shared.platform;
         self.tree.drain_inboxes();
+        self.tree.see_images();
         self.tree.run_intervals();
         self.tree.rebuild_dirty();
         // Handles may name items a collection builds only in layout, below.
@@ -1010,6 +1017,7 @@ impl Window {
         let scale = self.tree.metrics.scale;
         let mut put = |surface, with_window, clear, make: &dyn Fn(&mut Drawer) -> Canvas| {
             let finished = text.begin_frame();
+            self.tree.images.begin_frame();
             let mut drawer = Drawer {
                 tree: &self.tree,
                 text: &mut *text,

@@ -9,9 +9,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use common::{Gpu, assert_golden};
+use lorius_gfx::gpu::level_size;
 use lorius_gfx::{
-    Alpha, Border, Canvas, Color, Corners, Fill, Filter, ImageStyle, LayerStyle, LinearGradient,
-    Point, Rect, Shadow, Shape, Texture, TextureFormat,
+    Alpha, Border, Canvas, Chroma, ChromaSiting, Color, Corners, Fill, Filter, ImageStyle,
+    LayerStyle, LinearGradient, Point, Rect, Shadow, Shape, Texture, TextureFormat, Yuv, YuvMatrix,
+    YuvRange, YuvTextures,
 };
 
 const DARK: Color = Color::rgb(0x1b1d1f);
@@ -247,6 +249,176 @@ fn images() {
                 ..nearest
             },
         );
+    });
+}
+
+#[test]
+fn levels_show_where_a_texture_is_drawn_small() {
+    let gpu = Gpu::new();
+    let levels = 5;
+    let texture = gpu
+        .device
+        .texture_with_levels(16, 9, TextureFormat::Rgba8, levels)
+        .unwrap();
+    assert_eq!(texture.levels(), levels);
+    for level in 0..levels {
+        let (width, height) = level_size(16, 9, level);
+        let gray = [level as u8 * 50, level as u8 * 50, level as u8 * 50, 255];
+        texture.write_level(
+            level,
+            &gray.repeat((width * height) as usize),
+            width as usize * 4,
+        );
+    }
+    assert_eq!(level_size(16, 9, 4), (1, 1));
+    let draw = |side: f32, filter: Filter| {
+        let mut canvas = Canvas::new(1.0);
+        let style = ImageStyle {
+            filter,
+            ..ImageStyle::default()
+        };
+        let src = Rect::new(0.0, 0.0, 8.0, 8.0);
+        canvas.image(&texture, src, Rect::new(0.0, 0.0, side, side), &style);
+        gpu.draw(32, 32, WHITE, &canvas).at(0, 0)[0]
+    };
+    assert_eq!(draw(16.0, Filter::Linear), 0);
+    assert_eq!(draw(8.0, Filter::Linear), 0);
+    assert_eq!(draw(4.0, Filter::Linear), 50);
+    assert_eq!(draw(2.0, Filter::Linear), 100);
+    assert!((60..90).contains(&draw(3.0, Filter::Linear)));
+    assert_eq!(draw(2.0, Filter::Nearest), 0);
+}
+
+const MATRICES: [(YuvMatrix, f32, f32); 3] = [
+    (YuvMatrix::Bt601, 0.299, 0.114),
+    (YuvMatrix::Bt709, 0.2126, 0.0722),
+    (YuvMatrix::Bt2020, 0.2627, 0.0593),
+];
+
+/// The Y, Cb and Cr of `color`, in `bits` bits.
+fn encoded(color: [u8; 3], (red, blue): (f32, f32), range: YuvRange, bits: u32) -> [u16; 3] {
+    let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
+    let y = red * r + (1.0 - red - blue) * g + blue * b;
+    let (cb, cr) = ((b - y) / (2.0 - 2.0 * blue), (r - y) / (2.0 - 2.0 * red));
+    let finer = (1 << (bits - 8)) as f32;
+    let highest = ((1 << bits) - 1) as f32;
+    match range {
+        YuvRange::Limited => [
+            (16.0 + 219.0 * y) * finer,
+            (128.0 + 224.0 * cb) * finer,
+            (128.0 + 224.0 * cr) * finer,
+        ],
+        YuvRange::Full => [
+            y * highest,
+            cb * highest + 128.0 * finer,
+            cr * highest + 128.0 * finer,
+        ],
+    }
+    .map(|value| value.round().clamp(0.0, highest) as u16)
+}
+
+#[test]
+fn yuv_shows_the_color_it_stands_for() {
+    let gpu = Gpu::new();
+    let texture = |side: u32, format: TextureFormat, pixel: &[u8]| {
+        let texture = gpu.device.texture(side, side, format).unwrap();
+        let pixels = pixel.repeat((side * side) as usize);
+        texture.write(0, 0, side, side, &pixels, side as usize * pixel.len());
+        texture
+    };
+    let colors = [
+        [255, 255, 255],
+        [0, 0, 0],
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [200, 120, 40],
+    ];
+    for (matrix, red, blue) in MATRICES {
+        for range in [YuvRange::Limited, YuvRange::Full] {
+            for color in colors {
+                let [y, cb, cr] = encoded(color, (red, blue), range, 8).map(|v| v as u8);
+                let wide = encoded(color, (red, blue), range, 10).map(|v| (v << 6).to_le_bytes());
+                let luma = texture(4, TextureFormat::R8, &[y]);
+                let joined = |pixel| texture(2, TextureFormat::Rg8, pixel);
+                let single = |pixel| texture(2, TextureFormat::R8, &[pixel]);
+                let shown = [
+                    (luma.clone(), Chroma::CbCr(joined(&[cb, cr]))),
+                    (luma.clone(), Chroma::CrCb(joined(&[cr, cb]))),
+                    (luma, Chroma::Apart(single(cb), single(cr))),
+                    (
+                        texture(4, TextureFormat::R16, &wide[0]),
+                        Chroma::CbCr(texture(
+                            2,
+                            TextureFormat::Rg16,
+                            &[wide[1], wide[2]].concat(),
+                        )),
+                    ),
+                ];
+                for (at, (luma, chroma)) in shown.into_iter().enumerate() {
+                    let siting = ChromaSiting::Left;
+                    let textures = YuvTextures {
+                        luma,
+                        chroma,
+                        yuv: Yuv {
+                            matrix,
+                            range,
+                            siting,
+                        },
+                    };
+                    let mut canvas = Canvas::new(1.0);
+                    let all = Rect::new(0.0, 0.0, 4.0, 4.0);
+                    canvas.yuv(&textures, all, all, &ImageStyle::default());
+                    let drawn = gpu.draw(4, 4, BLACK, &canvas).at(1, 2);
+                    let near = (0..3).all(|i| drawn[i].abs_diff(color[i]) <= 3);
+                    assert!(
+                        near && drawn[3] == 255,
+                        "{matrix:?} {range:?} {at}: {drawn:?} for {color:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn yuv() {
+    golden_at_scales("yuv", 120.0, 40.0, DARK, |gpu, canvas| {
+        // An odd number of pixels, whose colors change with each pixel of chroma.
+        let luma = gpu.device.texture(5, 7, TextureFormat::R8).unwrap();
+        let gray: Vec<u8> = (0..35).map(|i| 90 + i % 5 * 20 + i / 5 * 5).collect();
+        luma.write(0, 0, 5, 7, &gray, 5);
+        let chroma = gpu.device.texture(3, 4, TextureFormat::Rg8).unwrap();
+        let colors: Vec<u8> = (0..12)
+            .flat_map(|i| match (i % 3 + i / 3) % 3 {
+                0 => [90, 200],
+                1 => [200, 100],
+                _ => [80, 80],
+            })
+            .collect();
+        chroma.write(0, 0, 3, 4, &colors, 6);
+        let mut show = |x: f32, siting, style: ImageStyle| {
+            let textures = YuvTextures {
+                luma: luma.clone(),
+                chroma: Chroma::CbCr(chroma.clone()),
+                yuv: Yuv {
+                    siting,
+                    ..Yuv::JPEG
+                },
+            };
+            let src = Rect::new(0.0, 0.0, 5.0, 7.0);
+            canvas.yuv(&textures, src, Rect::new(x, 4.0, 24.0, 32.0), &style);
+        };
+        show(4.0, ChromaSiting::Center, ImageStyle::default());
+        show(32.0, ChromaSiting::Left, ImageStyle::default());
+        show(60.0, ChromaSiting::TopLeft, ImageStyle::default());
+        let style = ImageStyle {
+            opacity: 0.5,
+            radius: Corners::all(8.0),
+            filter: Filter::Nearest,
+            ..ImageStyle::default()
+        };
+        show(88.0, ChromaSiting::Center, style);
     });
 }
 

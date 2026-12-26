@@ -7,18 +7,21 @@ mod instance;
 mod pixels;
 mod renderer;
 mod style;
+mod yuv;
 
 use instance::{
-    ClipInstance, DROP_SHADOW, GradientInstance, INNER_SHADOW, MASK, NONE, PREMULTIPLIED, SHAPE,
-    STRAIGHT, ShapeInstance, SpriteInstance,
+    BT601, BT709, BT2020, CR_APART, CR_FIRST, ClipInstance, DROP_SHADOW, FULL_RANGE,
+    GradientInstance, INNER_SHADOW, LEFT, MASK, NONE, OPAQUE, PREMULTIPLIED, SHAPE, STRAIGHT,
+    ShapeInstance, SpriteInstance, TOP, UNFILTERED, WIDE,
 };
 use pixels::{around_turned, intersection, is_empty, radii, snap, thinned, union};
 pub use renderer::Renderer;
 pub use style::{
     Alpha, Border, Fill, Filter, ImageStyle, LayerStyle, LinearGradient, Shadow, Shape,
 };
+pub use yuv::{Chroma, ChromaSiting, Yuv, YuvMatrix, YuvRange, YuvTextures};
 
-use crate::{Color, Corners, Point, Rect, Texture};
+use crate::{Color, Corners, Point, Rect, Texture, TextureFormat};
 
 /// What to draw, back to front, in points. Edges are moved to the nearest physical pixel.
 pub struct Canvas {
@@ -49,6 +52,7 @@ struct Batch {
 enum BatchKind {
     Shapes,
     Sprites(Texture),
+    Yuv(YuvTextures),
     /// Drawn first, into a texture of so many pixels.
     Layer(Box<Canvas>, (u32, u32)),
 }
@@ -77,6 +81,11 @@ impl Canvas {
 
     pub fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// Whether what is drawn in `rect` now can show, by the clips around it.
+    pub fn shows(&self, rect: Rect) -> bool {
+        !self.hidden(snap(rect, self.scale).rect)
     }
 
     /// A box. One thinner than a pixel is drawn a pixel wide and fainter.
@@ -143,7 +152,8 @@ impl Canvas {
         });
     }
 
-    /// The part `src` of `texture`, in its pixels, stretched over `dst`.
+    /// The part `src` of `texture`, in its pixels, stretched over `dst`. Where that is smaller,
+    /// the texture's [levels](crate::Device::texture_with_levels) keep it smooth.
     pub fn image(&mut self, texture: &Texture, src: Rect, dst: Rect, style: &ImageStyle) {
         let rect = snap(dst, self.scale).rect;
         if self.hidden(rect) {
@@ -160,8 +170,59 @@ impl Canvas {
                 kind: match style.alpha {
                     Alpha::Straight => STRAIGHT,
                     Alpha::Premultiplied => PREMULTIPLIED,
+                    Alpha::Opaque => OPAQUE,
                 },
-                nearest: (style.filter == Filter::Nearest).into(),
+                level: level(src, rect, style.filter),
+                turn: 0.0,
+            },
+        );
+    }
+
+    /// As [`image`](Self::image), with `src` in pixels of the luma. The alpha of `style` has no
+    /// effect: the picture is opaque.
+    pub fn yuv(&mut self, textures: &YuvTextures, src: Rect, dst: Rect, style: &ImageStyle) {
+        let rect = snap(dst, self.scale).rect;
+        if self.hidden(rect) {
+            return;
+        }
+        let Yuv {
+            matrix,
+            range,
+            siting,
+        } = textures.yuv;
+        let matrix = match matrix {
+            YuvMatrix::Bt601 => BT601,
+            YuvMatrix::Bt709 => BT709,
+            YuvMatrix::Bt2020 => BT2020,
+        };
+        let range = match range {
+            YuvRange::Limited => 0,
+            YuvRange::Full => FULL_RANGE,
+        };
+        let siting = match siting {
+            ChromaSiting::Center => 0,
+            ChromaSiting::Left => LEFT,
+            ChromaSiting::TopLeft => LEFT | TOP,
+        };
+        let order = match textures.chroma {
+            Chroma::CbCr(_) => 0,
+            Chroma::CrCb(_) => CR_FIRST,
+            Chroma::Apart(..) => CR_APART,
+        };
+        let depth = match textures.luma.format() {
+            TextureFormat::R16 => WIDE,
+            _ => 0,
+        };
+        self.push(
+            BatchKind::Yuv(textures.clone()),
+            SpriteInstance {
+                rect,
+                uv: uv(&textures.luma, src),
+                color: [style.opacity; 4],
+                radii: radii(style.radius, self.scale, rect),
+                clip: self.clip.index,
+                kind: matrix | range | siting | order | depth,
+                level: level(src, rect, style.filter),
                 turn: 0.0,
             },
         );
@@ -183,7 +244,11 @@ impl Canvas {
                 radii: [0.0; 4],
                 clip: self.clip.index,
                 kind: MASK,
-                nearest: (rect[2] == src.width && rect[3] == src.height).into(),
+                level: if rect[2] == src.width && rect[3] == src.height {
+                    UNFILTERED
+                } else {
+                    0.0
+                },
                 turn: 0.0,
             },
         );
@@ -255,7 +320,11 @@ impl Canvas {
             radii: [0.0; 4],
             clip: self.clip.index,
             kind: PREMULTIPLIED,
-            nearest: (turn == 0.0 && style.scale == 1.0).into(),
+            level: if turn == 0.0 && style.scale == 1.0 {
+                UNFILTERED
+            } else {
+                0.0
+            },
             turn,
         };
         self.reaches(around_turned(rect, turn));
@@ -362,20 +431,42 @@ impl Canvas {
     }
 
     fn push_sprite(&mut self, texture: &Texture, instance: SpriteInstance) {
-        self.reaches(instance.rect);
-        self.sprites.push(instance);
-        match self.batches.last_mut() {
-            Some(Batch {
-                kind: BatchKind::Sprites(last),
-                count,
-                ..
-            }) if last.is_same(texture) => *count += 1,
-            _ => self.batches.push(Batch {
-                kind: BatchKind::Sprites(texture.clone()),
-                first: self.sprites.len() - 1,
-                count: 1,
-            }),
+        if let Some(Batch {
+            kind: BatchKind::Sprites(last),
+            count,
+            ..
+        }) = self.batches.last_mut()
+            && last.is_same(texture)
+        {
+            *count += 1;
+            self.reaches(instance.rect);
+            self.sprites.push(instance);
+        } else {
+            self.push(BatchKind::Sprites(texture.clone()), instance);
         }
+    }
+
+    /// Adds a sprite in a batch of its own.
+    fn push(&mut self, kind: BatchKind, instance: SpriteInstance) {
+        self.reaches(instance.rect);
+        self.batches.push(Batch {
+            kind,
+            first: self.sprites.len(),
+            count: 1,
+        });
+        self.sprites.push(instance);
+    }
+}
+
+/// The level of a texture whose pixels are about as large as those of `rect`, where `src` of it
+/// is drawn.
+fn level(src: Rect, rect: [f32; 4], filter: Filter) -> f32 {
+    match filter {
+        Filter::Linear => (src.width / rect[2])
+            .max(src.height / rect[3])
+            .log2()
+            .max(0.0),
+        Filter::Nearest => UNFILTERED,
     }
 }
 

@@ -116,6 +116,7 @@ impl Tree {
         let role = match (&node.role, &node.kind) {
             (Some(role), _) => role,
             (None, NodeKind::Text(_)) => "text",
+            (None, NodeKind::Image(_)) => "image",
             (None, NodeKind::Collection(_)) => "list",
             // What is set on a component is on the root of its view too.
             (None, NodeKind::Component(_)) => {
