@@ -29,7 +29,7 @@ impl Component for Counter {
 }
 
 fn main() -> lorius::gfx::Result<()> {
-    run(|app| app.open(window("Counter").size(480.0, 320.0), Counter { step: 1 }))
+    run(|app| app.open(window("Counter", Counter { step: 1 }).size(480.0, 320.0)))
 }
 ```
 
@@ -57,7 +57,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `canvas` | a box to draw in with a `Painter` |
 | `scroll` | scrolls one element |
 | `collection` | scrolls [many items](#collections), building only those near the view |
-| `popover`, `popover_at`, `dialog` | over the window |
+| `popover`, `popover_at` | over the window |
 | `arranged` | children placed by an `Arrange` of one's own |
 | `title_bar` | stands for the title bar of a window |
 | `component` | another component |
@@ -348,7 +348,7 @@ column([text(&device.name), text(&device.address)]).selectable()
 ```
 
 - A window has one such selection. A drag goes from one text to the next, wherever they are in the window, and leaves out those that are not selectable. Text in a button or anything else that is pressed is not.
-- It has nothing to do with the focus. `mod-a` and `mod-c` go to what has the focus first. If that does not use them, they select all selectable text in the window, or in the dialog that is open, and copy what is selected.
+- It has nothing to do with the focus. `mod-a` and `mod-c` go to what has the focus first. If that does not use them, they select all selectable text in the window, or in the dialog that has the keyboard, and copy what is selected.
 - Copied texts that are beside each other have a tab between them, and others a line break. Of a text that ends in "…", all is copied.
 - The selection goes when something else is pressed, when a field gets the focus and when one of its texts changes.
 - In a collection, what is selected stays in one item, and `mod-a` from outside leaves items out. The selection goes when its item is scrolled so far away that the collection drops it.
@@ -356,19 +356,53 @@ column([text(&device.name), text(&device.address)]).selectable()
 
 ## Popovers and dialogs
 
-A dialog is shown by a handler:
+`cx.open` opens what is over the window or beside it:
 
 ```rust
 .on_press(|cx| {
-    cx.show_dialog(|cx| dialog("Rename", rename_form(cx)));
+    cx.open(alert(|cx| question(cx)));
+    cx.open(dialog("Export", |cx| export_form(cx)));
+    cx.open(window("Settings", Settings).size(480.0, 320.0));
 })
 ```
 
-The library keeps whether it shows. The closure runs again with each view, so the dialog follows the states it reads. `EventCx::close_popover` and Escape close it; with `on_dismiss` on the dialog, Escape runs that instead. It goes, too, when the component that showed it does.
+| | `alert` | `dialog` |
+|---|---|---|
+| title and close button | none | the system's close button, over the top of the content; a `title_bar` there shows the title |
+| place | the middle of the window | the middle at first, and the user can move it |
+| the window behind | takes no input, and `scrim` covers it with a color | goes on as before, or takes no input with `modal()` |
 
-In a dialog, Enter presses what `confirms`, wherever the focus is, and Space what has the focus. Where nothing `confirms`, Enter presses nothing. In a menu or a drop-down opened from a dialog, Enter chooses as usual. This is the same on all systems.
+What is in them is any element. The closure runs again with each view, so they follow the states they read. Both belong to their window: they stay over it and go with it, and also with the component that opened them. For one that stands alone, open a `window`.
 
-A view can place popovers and dialogs as well. They then show for as long as it does. `on_dismiss` asks for them to go, after Escape or a press outside, and the view decides.
+`cx.close()` closes the innermost thing around the handler: the menu it is in, else the dialog, else the window. `cx.window_handle()` names the window.
+
+A `WindowHandle` names a window, a dialog or an alert, to use from anywhere: `activate()` brings it to the front with the keyboard, and `close()` closes it. While it names nothing that is open, both do nothing. `cx.open` returns one, or `track` takes one made before:
+
+```rust
+let exporting = WindowHandle::new(); // kept in the state of the component
+
+.on_press(move |cx| {
+    cx.open(dialog("Export", |cx| export_form(cx)).track(&exporting));
+})
+```
+
+Where the handle names one that is open already, no second one opens. That one comes to the front and shows the new content, title and settings instead, without being asked. It stays where it is, a window also as large as it is, and components of the same type keep their state. With another `key`, they start anew. A dialog and an alert do not turn into each other, nor into a window: the one before closes and another opens, and so for a dialog over another window. Without `track`, each `cx.open` opens another, and a `dialog` steps aside so that the title bars of those before it stay in sight.
+
+Under an alert or a `modal()` dialog, `activate()` brings a dialog in front of the others, but the keyboard stays with what is over it.
+
+A state can say whether one is open:
+
+```rust
+column([…]).opens(&s.exporting, dialog("Export", |cx| export_form(cx)))
+```
+
+`opens` takes a `State<bool>`, which turns to `false` when the user, `cx.close()` or a handle closes the dialog. This changes nothing about the element it is on, but the dialog goes with it. `track` works here as well, to bring it to the front.
+
+Escape, the close button and the keys that close windows ask `on_close_request`, on the dialog or on anything in it. Returning `false` keeps it open. `cx.close()` and handles do not ask.
+
+In a dialog or an alert, Enter presses what `confirms`, wherever the focus is, and Space what has the focus. Where nothing `confirms`, Enter presses nothing. In a menu or a drop-down opened from a dialog, Enter chooses as usual. This is the same on all systems.
+
+A view can place popovers. They then show for as long as it does. `on_dismiss` asks for them to go, after Escape or a press outside, and the view decides.
 
 The focus moves into them and returns when they go.
 
@@ -387,7 +421,7 @@ row([...]).context_menu(move |cx| list_of_what_to_do(cx))
 - `submenu` opens beside an item of a menu, when the pointer rests on it or on an arrow to the right.
 - `hint` shows when a mouse rests on the element. It takes no input.
 
-Any element can be in them. The closure runs when they open, and again with each view while they show, so they follow the states they read. A press outside, Escape or `EventCx::close_popover` closes them, a menu with all its submenus.
+Any element can be in them. The closure runs when they open, and again with each view while they show, so they follow the states they read. A press outside, Escape or `cx.close()` closes them, a menu with all its submenus.
 
 What is `focusable(Focusable::TabAndHover)` in them is an item: the focus follows the mouse over it, arrows move between items, and typing the start of a name goes to it. A look for `FOCUSED` is all an item needs. If one is `selected`, the focus starts there.
 
@@ -429,7 +463,7 @@ standard_menus()
 - Windows has no "Window" menu, unless something is put `before` or `after` an item of it. Settings and Exit are under "File" there and About under "Help". The app handles `About` itself: without that, it is disabled.
 - An array of `item`s with submenus in place of `standard_menus()` is a menu bar with nothing else.
 
-What an item `sends` goes to what has the focus, and from there outward, as a key does. While nothing on that way handles the action, the item is disabled. While a dialog is open, so is all that belongs to the window behind it.
+What an item `sends` goes to what has the focus, and from there outward, as a key does. While nothing on that way handles the action, the item is disabled. While an alert or a modal dialog is open, so is all that belongs to the window behind it.
 
 What the menus are is one thing, and where they show another. macOS shows menus outside of windows, and `WindowInfo::has_system_menu_bar` tells so. There, `system_menu_bar` has it show them while the window is in front. It takes no room. A window without one gets the menus of the app, "Edit" and "Window". Icons and `danger` do not show there. The system adds what it adds to every app, such as dictation. On Windows, `system_menu_bar` does nothing.
 

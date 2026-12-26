@@ -216,8 +216,8 @@ mod tests {
 
     fn show() -> (TestApp, State<&'static str>) {
         let pressed = state("");
-        let options = window("Split").size(200.0, 200.0).hidden_title_bar(40.0);
-        let mut app = open_window(options, Split(pressed.clone()));
+        let split = window("Split", Split(pressed.clone())).size(200.0, 200.0);
+        let mut app = open_window(split.hidden_title_bar(40.0));
         app.set_controls(Controls {
             leading: 0.0,
             trailing: 30.0,

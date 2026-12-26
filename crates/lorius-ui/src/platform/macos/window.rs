@@ -3,15 +3,18 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::cell::RefCell;
+
 use lorius_gfx::{Corners, Rect, Size};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, available, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSBackingStoreType,
-    NSColor, NSScroller, NSScrollerStyle, NSViewLayoutRegion, NSViewLayoutRegionAdaptivityAxis,
-    NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowDelegate, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSButton, NSColor, NSScroller, NSScrollerStyle, NSViewLayoutRegion,
+    NSViewLayoutRegionAdaptivityAxis, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
+    NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
@@ -22,10 +25,11 @@ use objc2_quartz_core::{CAAutoresizingMask, CADisplayLink};
 use super::cover::Cover;
 use super::stage::Stage;
 use super::view::View;
-use super::{KEY_PANELS, WINDOWS, dispatch, menu};
+use super::{WINDOWS, dispatch, menu};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::core::scrollbar::Scrollbars;
+use crate::platform::queue::automated;
 use crate::platform::{
     Appearance, Controls, Event, Metrics, Panel, PanelPose, WindowEvent, WindowId, WindowOptions,
 };
@@ -35,6 +39,7 @@ pub(super) struct OpenWindow {
     pub(super) view: Retained<View>,
     pub(super) stage: Stage,
     _delegate: Retained<WindowDelegate>,
+    pub(super) panel_of: Option<WindowId>,
     /// Only of a window; it draws its panels too.
     display_link: Option<Retained<CADisplayLink>>,
     /// The height of the title bar where the content reaches under it.
@@ -84,12 +89,13 @@ impl OpenWindow {
     pub(super) fn new_panel(
         mtm: MainThreadMarker,
         id: WindowId,
-        parent: &NSWindow,
+        (parent, over): (WindowId, &NSWindow),
         size: Size,
         panel: Panel,
     ) -> Self {
+        let closable = matches!(panel, Panel::Dialog { .. });
         let mut open = match panel {
-            Panel::Popover => {
+            Panel::Popover { .. } => {
                 let style = NSWindowStyleMask::Borderless;
                 let open = Self::with_style(mtm, id, size, style, false);
                 open.window.setOpaque(false);
@@ -97,12 +103,14 @@ impl OpenWindow {
                 open.window.setHasShadow(false);
                 open
             }
-            Panel::Dialog { title, closable } => {
-                let style = NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::FullSizeContentView;
+            Panel::Dialog { title } | Panel::Alert { title } => {
+                let mut style = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView;
+                if closable {
+                    style |= NSWindowStyleMask::Closable;
+                }
                 let mut open = Self::with_style(mtm, id, size, style, true);
                 let window = &open.window;
+                window.setMovable(closable);
                 window.setAnimationBehavior(NSWindowAnimationBehavior::None);
                 window.setTitle(&NSString::from_str(&title));
                 window.setTitlebarAppearsTransparent(true);
@@ -120,9 +128,8 @@ impl OpenWindow {
                 open
             }
         };
-        open.stage
-            .layer
-            .setContentsScale(parent.backingScaleFactor());
+        open.stage.layer.setContentsScale(over.backingScaleFactor());
+        open.panel_of = Some(parent);
         open.title_bar = None;
         open.window.setExcludedFromWindowsMenu(true);
         open
@@ -152,15 +159,7 @@ impl OpenWindow {
             NSPoint::new(0.0, 0.0),
             NSSize::new(f64::from(size.width), f64::from(size.height)),
         );
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                rect,
-                style,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
+        let window = Window::new(mtm, rect, style).into_super();
         // Kept alive by `WINDOWS` instead, as there is no window controller.
         unsafe { window.setReleasedWhenClosed(false) };
         let view = View::new(mtm, id, rect);
@@ -180,6 +179,7 @@ impl OpenWindow {
             view,
             stage,
             _delegate: delegate,
+            panel_of: None,
             display_link: None,
             title_bar: None,
             cover: None,
@@ -413,15 +413,98 @@ pub(super) fn dialog_title_bar(mtm: MainThreadMarker) -> (f32, Controls) {
     ((size.height + 2.0 * CLOSE_MARGIN) as f32, controls)
 }
 
-/// The panel that should have the keyboard instead of `id`, when `id` is a window with panels
-/// that take it, or one of those under the topmost.
-fn key_panel_over(id: WindowId) -> Option<WindowId> {
-    KEY_PANELS.with_borrow(|panels| {
-        panels.iter().find_map(|(&parent, stack)| {
-            let top = *stack.last()?;
-            (top != id && (parent == id || stack.contains(&id))).then_some(top)
-        })
-    })
+define_class!(
+    // SAFETY: NSWindow allows subclasses that call up from what they override, and the class
+    // does not implement Drop.
+    #[unsafe(super = NSWindow)]
+    #[thread_kind = MainThreadOnly]
+    // While it takes no input, the buttons to enable once it does.
+    #[ivars = RefCell<Option<Vec<Retained<NSButton>>>>]
+    struct Window;
+
+    impl Window {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            !self.is_blocked() && unsafe { msg_send![super(self), canBecomeKeyWindow] }
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool {
+            !self.is_blocked() && unsafe { msg_send![super(self), canBecomeMainWindow] }
+        }
+    }
+);
+
+impl Window {
+    fn new(mtm: MainThreadMarker, rect: NSRect, style: NSWindowStyleMask) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::default());
+        unsafe {
+            msg_send![
+                super(this),
+                initWithContentRect: rect,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false,
+            ]
+        }
+    }
+
+    fn is_blocked(&self) -> bool {
+        self.ivars().borrow().is_some()
+    }
+
+    fn set_blocked(&self, blocked: bool) {
+        if blocked == self.is_blocked() {
+            return;
+        }
+        if blocked {
+            let buttons = [
+                NSWindowButton::CloseButton,
+                NSWindowButton::MiniaturizeButton,
+                NSWindowButton::ZoomButton,
+            ];
+            let buttons = buttons.iter().filter_map(|&b| self.standardWindowButton(b));
+            let enabled: Vec<_> = buttons.filter(|button| button.isEnabled()).collect();
+            for button in &enabled {
+                button.setEnabled(false);
+            }
+            self.ivars().replace(Some(enabled));
+        } else if let Some(buttons) = self.ivars().take() {
+            for button in &buttons {
+                button.setEnabled(true);
+            }
+        }
+    }
+}
+
+fn is_blocked(window: &NSWindow) -> bool {
+    window
+        .downcast_ref::<Window>()
+        .is_some_and(Window::is_blocked)
+}
+
+pub(super) fn set_blocked(window: &NSWindow, blocked: bool) {
+    if let Some(window) = window.downcast_ref::<Window>() {
+        window.set_blocked(blocked);
+    }
+}
+
+/// Has a press on `window` bring what blocks it to the front with the keyboard, unless a dialog
+/// has that already. Returns whether anything blocks it.
+pub(super) fn press_blocked(window: &NSWindow) -> bool {
+    if !is_blocked(window) {
+        return false;
+    }
+    let parent = window.parentWindow();
+    let whole = parent.as_deref().unwrap_or(window);
+    let dialogs = whole.childWindows().map_or(Vec::new(), |all| all.to_vec());
+    if !automated() && !dialogs.iter().any(|dialog| dialog.isKeyWindow()) {
+        whole.orderFront(None);
+        if let Some(dialog) = dialogs.iter().rfind(|dialog| dialog.canBecomeKeyWindow()) {
+            dialog.makeKeyAndOrderFront(None);
+        }
+    }
+    true
 }
 
 define_class!(
@@ -440,6 +523,16 @@ define_class!(
             false
         }
 
+        #[unsafe(method(windowWillResize:toSize:))]
+        fn window_will_resize(&self, window: &NSWindow, size: NSSize) -> NSSize {
+            // Only the user's: AppKit may ask as well when it goes in and out of full screen.
+            if window.inLiveResize() && is_blocked(window) {
+                window.frame().size
+            } else {
+                size
+            }
+        }
+
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _notification: &NSNotification) {
             window_changed(self.mtm(), *self.ivars());
@@ -450,14 +543,12 @@ define_class!(
             self.send(WindowEvent::Moved);
         }
 
-        // A click on a window under a panel that takes the keyboard makes it the key window;
-        // the panel takes it back.
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, _notification: &NSNotification) {
-            if let Some(panel) = key_panel_over(*self.ivars()).and_then(native) {
-                panel.makeKeyWindow();
-            }
             menu::show_for(self.mtm(), *self.ivars());
+            if !automated() {
+                self.send(WindowEvent::BecameKey);
+            }
         }
 
         #[unsafe(method(windowDidChangeBackingProperties:))]

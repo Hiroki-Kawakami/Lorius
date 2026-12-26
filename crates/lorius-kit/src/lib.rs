@@ -38,7 +38,7 @@ pub use button::{Button, button};
 pub use button_group::{ButtonGroup, GroupItem, button_group};
 pub use checkbox::{Checkbox, checkbox};
 pub use choice::{Choice, choice};
-pub use dialog::{Actions, Dialog, actions, dialog};
+pub use dialog::{Actions, Heading, actions, alert, dialog, heading};
 pub use divider::{Divider, divider};
 pub use float::{Float, float};
 pub use list_row::{ListRow, list_row};

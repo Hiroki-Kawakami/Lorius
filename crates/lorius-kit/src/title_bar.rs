@@ -31,7 +31,7 @@ pub struct TitleBar {
 }
 
 /// The title bar of a window opened with
-/// [`hidden_title_bar`](lorius_ui::WindowOptions::hidden_title_bar), at the top of its view.
+/// [`hidden_title_bar`](lorius_ui::NewWindow::hidden_title_bar), at the top of its view.
 /// It is as high as said there, and dragging it moves the window. It has no background of its
 /// own, but needs one in full screen; see [`lorius_ui::title_bar`].
 pub fn title_bar(title: impl Into<String>) -> Box<TitleBar> {

@@ -50,7 +50,7 @@ impl Component for Page {
                 .label("go")
                 .size(60.0, 20.0)
                 .on_press(|cx| {
-                    cx.show_dialog(|_| dialog("Sure?", column([text_input("")])));
+                    cx.open(alert(|_| column([text_input("")])));
                 }),
         ])
         .align(Align::Start)
@@ -234,7 +234,7 @@ fn a_bound_key_wins_over_an_access_key() {
     let shown = done.clone();
     let mut app = TestApp::start(move |app| {
         app.set_keymap(keymap().bind("alt-d", New, ""));
-        app.open(window("Test").size(300.0, 200.0), Bound(shown));
+        app.open(window("Test", Bound(shown)).size(300.0, 200.0));
     });
     app.set_has_system_menu_bar(false);
     app.key("alt-d");

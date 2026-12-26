@@ -11,9 +11,9 @@ use lorius_gfx::Point;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, GetKeyState, ReleaseCapture, SetActiveWindow, SetCapture, TME_LEAVE,
-    TME_NONCLIENT, TRACKMOUSEEVENT, TRACKMOUSEEVENT_FLAGS, TrackMouseEvent, VK_F4, VK_LBUTTON,
-    VK_MENU, VK_SHIFT, VK_SPACE,
+    GetDoubleClickTime, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT,
+    TRACKMOUSEEVENT, TRACKMOUSEEVENT_FLAGS, TrackMouseEvent, VK_F4, VK_LBUTTON, VK_MENU, VK_SHIFT,
+    VK_SPACE,
 };
 use windows::Win32::UI::Input::Pointer::{
     GetPointerInfo, POINTER_FLAG_CANCELED, POINTER_FLAG_SECONDBUTTON, POINTER_INFO,
@@ -23,11 +23,11 @@ use windows::core::PCWSTR;
 
 use super::buttons::Button as WindowButton;
 use super::window::{
-    Kind, appearance, content_of_frame, cover_screen, from_screen, key_panel_over, kind_of,
-    limit_size, native, part_at, pixels, scale_of, set_dark, take_panels_along, update,
-    window_changed,
+    Kind, appearance, content_of_frame, cover_screen, from_screen, kind_of, limit_size, native,
+    part_at, pixels, scale_of, set_dark, take_panels_along, update, window_changed,
 };
 use super::{KEY_DOWN, WINDOWS, cursor, dispatch, gesture, keys, on_main, text_store};
+use crate::platform::queue::automated;
 use crate::platform::{
     Button, Event, Pointer, PointerButton, PointerKind, TextEvent, WindowEvent, WindowId,
 };
@@ -199,21 +199,23 @@ fn handle(
         }
         WM_ACTIVATE => {
             let active = wparam.0 as u16 != WA_INACTIVE as u16;
-            update(id, |open| open.active = active);
-            send(id, WindowEvent::Redraw);
             if !active && ALT_ALONE.take().is_some() {
                 send(id, WindowEvent::AltHeld(false));
             }
-            if active && key_panel_over(id).is_some() {
+            if active && !automated() {
+                // It is not in the foreground yet.
                 on_main(move || {
-                    // Only while the app still has the keyboard.
-                    if unsafe { GetForegroundWindow() } == native(id).unwrap_or_default()
-                        && let Some(panel) = key_panel_over(id).and_then(native)
-                    {
-                        let _ = unsafe { SetActiveWindow(panel) };
+                    if native(id) == Some(unsafe { GetForegroundWindow() }) {
+                        send(id, WindowEvent::BecameKey);
                     }
                 });
             }
+            return None;
+        }
+        // Also as the system flashes a dialog, for a press on what it blocks.
+        WM_NCACTIVATE => {
+            update(id, |open| open.active = wparam.0 != 0);
+            send(id, WindowEvent::Redraw);
             return None;
         }
         WM_SETFOCUS => text_store::focus(id),

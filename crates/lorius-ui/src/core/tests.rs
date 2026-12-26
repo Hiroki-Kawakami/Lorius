@@ -42,10 +42,11 @@ impl Test {
         let state = state(0);
         let mut tree = Tree::new();
         tree.metrics.size = Size { width, height };
-        tree.show(Rc::new(Shown {
+        let shown = Shown {
             state: state.clone(),
             view,
-        }));
+        };
+        tree.show(Rc::new(shown), None);
         let mut test = Self { tree, state };
         test.settle();
         test

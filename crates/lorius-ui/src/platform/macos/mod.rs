@@ -26,7 +26,7 @@ use objc2::{ClassType, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventType, NSPasteboard, NSPasteboardTypeString,
-    NSPreferredScrollerStyleDidChangeNotification, NSWindow, NSWorkspace,
+    NSPreferredScrollerStyleDidChangeNotification, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
@@ -57,8 +57,6 @@ thread_local! {
     static TEXT_STATES: RefCell<BTreeMap<WindowId, TextState>> = const { RefCell::new(BTreeMap::new()) };
     /// An event of the system's text input is being handled.
     static TEXT_FROM_SYSTEM: Cell<bool> = const { Cell::new(false) };
-    /// By parent, the panels that take the keyboard, bottom to top.
-    static KEY_PANELS: RefCell<BTreeMap<WindowId, Vec<WindowId>>> = const { RefCell::new(BTreeMap::new()) };
     /// Set once the app itself ends, so that AppKit's question whether it may goes through.
     static TERMINATING: Cell<bool> = const { Cell::new(false) };
 }
@@ -85,24 +83,6 @@ fn dispatch(mtm: MainThreadMarker, event: Event) {
         CLOSED.with_borrow_mut(Vec::clear);
     }
     queue::dispatch(&System { mtm }, event);
-}
-
-/// Gives the keyboard of `panel` to what is under it.
-fn pass_key_on(panel: WindowId, window: &NSWindow) {
-    let next = KEY_PANELS.with_borrow_mut(|panels| {
-        let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&panel))?;
-        stack.retain(|&other| other != panel);
-        let next = stack.last().copied().unwrap_or(parent);
-        if stack.is_empty() {
-            panels.remove(&parent);
-        }
-        Some(next)
-    });
-    if window.isKeyWindow()
-        && let Some(next) = next.and_then(native)
-    {
-        next.makeKeyWindow();
-    }
 }
 
 struct System {
@@ -155,20 +135,16 @@ impl Platform for System {
         let Some(over) = native(parent) else {
             return id;
         };
-        let takes_keys = matches!(panel, Panel::Dialog { .. });
-        let mut open = OpenWindow::new_panel(self.mtm, id, &over, frame.size(), panel);
+        let under = match panel {
+            Panel::Popover { over } => native(over),
+            _ => None,
+        };
+        let mut open = OpenWindow::new_panel(self.mtm, id, (parent, &over), frame.size(), panel);
         open.set_scale(frame.size(), pose.scale);
         window::place_panel(&over, &open.window, frame, pose);
-        open.show_over(&over);
-        let window = open.window.clone();
+        open.show_over(under.as_deref().unwrap_or(&over));
         WINDOWS.with_borrow_mut(|windows| windows.insert(id, open));
         window_changed(self.mtm, id);
-        if takes_keys {
-            KEY_PANELS.with_borrow_mut(|panels| panels.entry(parent).or_default().push(id));
-            if !automated() {
-                window.makeKeyWindow();
-            }
-        }
         id
     }
 
@@ -193,7 +169,29 @@ impl Platform for System {
     fn retire_panel(&self, panel: WindowId) {
         if let Some(window) = native(panel) {
             window.setIgnoresMouseEvents(true);
-            pass_key_on(panel, &window);
+        }
+    }
+
+    fn set_blocked(&self, window: WindowId, blocked: bool) {
+        if let Some(window) = native(window) {
+            window::set_blocked(&window, blocked);
+        }
+    }
+
+    fn set_key(&self, window: WindowId) {
+        let Some(window) = native(window).filter(|_| !automated()) else {
+            return;
+        };
+        if window.parentWindow().is_some() {
+            window.makeKeyAndOrderFront(None);
+        } else {
+            window.makeKeyWindow();
+        }
+    }
+
+    fn raise_panel(&self, panel: WindowId) {
+        if let Some(window) = native(panel).filter(|_| !automated()) {
+            window.orderFront(None);
         }
     }
 
@@ -287,7 +285,6 @@ impl Platform for System {
         };
         TEXT_STATES.with_borrow_mut(|states| states.remove(&window));
         menu::forget(window);
-        pass_key_on(window, &open.window);
         open.close();
         CLOSED.with_borrow_mut(|closed| closed.push(open));
     }
@@ -296,9 +293,12 @@ impl Platform for System {
         let Some(window) = native(window).filter(|_| !automated()) else {
             return;
         };
-        if window.isMiniaturized() {
-            window.deminiaturize(None);
+        let parent = window.parentWindow();
+        let whole = parent.as_ref().unwrap_or(&window);
+        if whole.isMiniaturized() {
+            whole.deminiaturize(None);
         }
+        whole.orderFront(None);
         window.makeKeyAndOrderFront(None);
         self.activate();
     }
@@ -409,8 +409,16 @@ define_class!(
     impl Application {
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
-            if is_press(event) && !on_content(self.mtm(), event) {
-                dispatch(self.mtm(), Event::PressOutsideContent);
+            if is_press(event) {
+                let window = event.window(self.mtm());
+                let blocked = window.is_some_and(|window| window::press_blocked(&window));
+                if !on_content(self.mtm(), event) {
+                    dispatch(self.mtm(), Event::PressOutsideContent);
+                    // A double click on the title bar would zoom or minimize the window.
+                    if blocked && event.clickCount() > 1 {
+                        return;
+                    }
+                }
             }
             let send = || {
                 let _: () = unsafe { msg_send![super(self), sendEvent: event] };

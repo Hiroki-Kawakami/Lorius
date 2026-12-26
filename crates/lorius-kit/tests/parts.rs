@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use lorius_gfx::Rect;
 use lorius_kit::{
-    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
-    divider, float, icons, list_row, load_fonts, menu, menu_bar, meter, radio_group, segmented,
-    select, slider, switch, tab, tabs, text_area, text_field, title_bar,
+    Theme, TooltipExt, actions, alert, badge, button, button_group, checkbox, choice, copy_menu,
+    dialog, divider, float, heading, icons, list_row, load_fonts, menu, menu_bar, meter,
+    radio_group, segmented, select, slider, switch, tab, tabs, text_area, text_field, title_bar,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -167,7 +167,7 @@ fn icons_show_once_the_fonts_are_loaded() {
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let mut app = TestApp::start(move |app| {
             load_fonts(app).unwrap();
-            app.open(window("Test").size(200.0, 100.0), WithIcons { shown });
+            app.open(window("Test", WithIcons { shown }).size(200.0, 100.0));
         });
         app.snapshot(&path);
         std::fs::read(path).unwrap()
@@ -326,7 +326,7 @@ fn a_theme_changes_the_icons_of_parts() {
         };
         let mut app = TestApp::start(move |app| {
             load_fonts(app).unwrap();
-            app.open(window("Test").size(300.0, 100.0), of);
+            app.open(window("Test", of).size(300.0, 100.0));
         });
         app.snapshot(&path);
         std::fs::read(path).unwrap()
@@ -384,7 +384,7 @@ impl Component for Opening {
             row([text("Ground")]).role("ground").context_menu(|_| {
                 float(column([
                     text("Anything"),
-                    button("Done").on_press(|cx| cx.close_popover()),
+                    button("Done").on_press(|cx| cx.close()),
                 ]))
             }),
         ])
@@ -559,25 +559,56 @@ impl Component for Asking {
     fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
         cx.provide(self.theme.clone());
         let said = self.said.clone();
-        row([button("Ask").on_press(move |cx| {
-            let said = said.clone();
-            cx.show_dialog(move |_| {
-                let answer = |name: &'static str| {
-                    let said = said.clone();
-                    button(name).on_press(move |cx| {
-                        said.set(name.into());
-                        cx.close_popover();
-                    })
-                };
-                let content = column([
-                    select(1, [choice(1, "One"), choice(2, "Two")]),
-                    actions([answer("Cancel"), answer("Save").primary()])
-                        .leading(answer("Never").danger()),
-                ]);
-                dialog("Save?", content).width(320.0)
-            });
-        })])
+        let content = move |_: &mut ViewCx| {
+            let answer = |name: &'static str| {
+                let said = said.clone();
+                button(name).on_press(move |cx| {
+                    said.set(name.into());
+                    cx.close();
+                })
+            };
+            column([
+                select(1, [choice(1, "One"), choice(2, "Two")]),
+                actions([answer("Cancel"), answer("Save").primary()])
+                    .leading(answer("Never").danger()),
+            ])
+        };
+        let asking = content.clone();
+        row([
+            button("Ask").on_press(move |cx| {
+                cx.open(dialog("Save?", asking.clone()).width(320.0));
+            }),
+            button("Warn").on_press(move |cx| {
+                let content = content.clone();
+                let warning = move |cx: &mut ViewCx| column([heading("Sure?"), content(cx)]);
+                cx.open(alert(warning).width(320.0));
+            }),
+        ])
     }
+}
+
+#[test]
+fn a_dialog_has_its_title_beside_the_close_button_and_an_alert_a_heading() {
+    let asking = Asking {
+        theme: Theme::light(),
+        said: state(String::new()),
+    };
+    let mut app = open(asking, 400.0, 300.0);
+    app.find("button 'Ask'").click();
+    let whole = app.find("dialog").frame();
+    let title = app.find("dialog > text 'Save?'").frame();
+    let below = app.find("dialog > select").frame();
+    assert!(title.x > whole.x + 16.0, "clear of the close button");
+    assert!(below.y >= title.y + title.height);
+    assert_eq!(below.x - whole.x, 16.0);
+    app.key("escape");
+
+    app.find("button 'Warn'").click();
+    let whole = app.find("alert").frame();
+    let heading = app.find("alert > text 'Sure?'").frame();
+    assert_eq!((heading.x - whole.x, heading.y - whole.y), (16.0, 16.0));
+    app.key("enter");
+    assert_eq!(app.count("alert"), 0);
 }
 
 #[test]
@@ -1061,7 +1092,7 @@ fn show_barred() -> (TestApp, State<Theme>) {
     let shown = theme.clone();
     let app = TestApp::start(move |app| {
         load_fonts(app).unwrap();
-        app.open(window("Test").size(420.0, 260.0), Barred(shown));
+        app.open(window("Test", Barred(shown)).size(420.0, 260.0));
     });
     (app, theme)
 }
@@ -1119,8 +1150,8 @@ impl Component for Titled {
 fn show_titled(height: f32, menus: bool, controls: Controls) -> TestApp {
     let mut app = TestApp::start(move |app| {
         load_fonts(app).unwrap();
-        let options = window("Test").size(420.0, 260.0);
-        app.open(options.hidden_title_bar(height), Titled(menus));
+        let titled = window("Test", Titled(menus)).size(420.0, 260.0);
+        app.open(titled.hidden_title_bar(height));
     });
     app.set_has_system_menu_bar(false);
     app.set_controls(controls);
@@ -1199,6 +1230,6 @@ impl Component for Plain {
 fn fonts_load() {
     TestApp::start(|app| {
         load_fonts(app).unwrap();
-        app.open(window("Test"), Plain);
+        app.open(window("Test", Plain));
     });
 }

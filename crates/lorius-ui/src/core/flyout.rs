@@ -203,7 +203,7 @@ impl Tree {
                 };
                 cx.from = Some(index);
                 show(at, cx);
-                cx.close_popover = false;
+                cx.closes = false;
                 if let Some(action) = cx.sent.take() {
                     self.send(Some(index), &*action, cx);
                 }
@@ -269,53 +269,58 @@ impl Tree {
     /// Asks the topmost popover to go away, with the menus it came out of; a dialog stays.
     /// Returns false when a handler asked to close the window.
     pub(crate) fn dismiss_menus(&mut self) -> bool {
-        match self.takers().last() {
-            Some(&top) if !self.is_dialog(top) => {
-                let outermost = self.menus_from(top).pop().unwrap_or(top);
-                if self.how(outermost) == Some(How::BarMenu) {
-                    self.leave_bar();
-                    return true;
-                }
-                self.dismiss(outermost)
-            }
+        match self.top() {
+            Some(top) if !self.is_dialog(top) => self.dismiss_from(top),
             _ => true,
         }
     }
 
-    /// Does what a handler asked `cx` for about the popover it was in and dialogs to show.
+    /// Asks popover `index` to go away with the menus it came out of.
+    fn dismiss_from(&mut self, index: usize) -> bool {
+        let outermost = self.menus_from(index).pop().unwrap_or(index);
+        if self.how(outermost) == Some(How::BarMenu) {
+            self.leave_bar();
+            return true;
+        }
+        self.dismiss(outermost)
+    }
+
+    /// Does what a handler asked `cx` for about what it was in and dialogs to open.
     pub(crate) fn follow(&mut self, cx: &mut EventCx) {
         loop {
-            let close = std::mem::take(&mut cx.close_popover);
+            let closes = std::mem::take(&mut cx.closes);
             let sent = cx.sent.take();
             let dialogs = std::mem::take(&mut cx.dialogs);
-            if !close && sent.is_none() && dialogs.is_empty() {
+            if !closes && sent.is_none() && dialogs.is_empty() {
                 return;
             }
             let host = self.dialog_host(cx.from);
-            let top = self.takers().last().copied();
-            let behind = top.and_then(|top| self.node(top).parent);
-            let outermost = top.and_then(|top| self.menus_from(top).pop());
+            let from = match cx.from {
+                Some(from) => Some(from).filter(|&from| self.is_live(from)),
+                None => self.focus.or_else(|| self.key_dialog()).or(self.root),
+            };
+            let popover = match from {
+                Some(from) => self.popover_around(from),
+                None => self.top(),
+            };
+            let behind = popover.and_then(|popover| self.node(popover).parent);
+            let outermost = popover.and_then(|popover| self.menus_from(popover).pop());
             let opener = outermost
                 .filter(|&menu| matches!(self.how(menu), Some(How::Menu(_))))
                 .and_then(|menu| self.node(menu).parent);
-            let from = cx.from.filter(|&from| self.is_live(from));
-            let from = from.map(|from| self.path_to(from));
-            match top.filter(|&top| self.is_dialog(top)) {
-                Some(dialog) => {
-                    if close && from.is_none_or(|from| from.contains(&dialog)) {
-                        if self.is_from_handler(dialog) {
-                            self.close_dialog(dialog);
-                        } else if !self.dismiss(dialog) {
-                            cx.close_window();
-                        }
+            match popover {
+                Some(dialog) if self.is_dialog(dialog) => {
+                    if closes {
+                        self.close_dialog(dialog);
                     }
                 }
-                None => {
-                    let closes = close || sent.is_some();
-                    if closes && !self.dismiss_menus() {
-                        cx.close_window();
+                Some(popover) => {
+                    if (closes || sent.is_some()) && !self.dismiss_from(popover) {
+                        cx.close_window = true;
                     }
                 }
+                // Without `from`, what it was in is gone already.
+                None => cx.close_window |= closes && from.is_some(),
             }
             if let Some(action) = sent {
                 self.send(opener, &*action, cx);
@@ -550,7 +555,7 @@ impl Window {
                 let node = self.tree.node(item);
                 let opens = node.on.opens.as_ref().map(|(opens, _)| *opens);
                 if opens == Some(Opens::Submenu) && node.shown.is_none() {
-                    let mut cx = EventCx::default();
+                    let mut cx = self.tree.event_cx(None);
                     self.tree.open_flyout(item, How::Submenu, false, &mut cx);
                 }
             }
@@ -562,13 +567,14 @@ impl Window {
         let wait = if again { Duration::ZERO } else { HINT_AFTER };
         if self.pressed.is_none() && is_over(self.resting.hint_since, wait) {
             self.resting.hint_since = None;
+            let menu = self.tree.top().filter(|&top| !self.tree.is_dialog(top));
             let hint = self.resting.hint.filter(|&hint| {
                 self.tree.is_live(hint)
                     && self.tree.node(hint).shown.is_none()
-                    && self.tree.popover_around(hint) == self.tree.takers().last().copied()
+                    && (menu.is_none() || self.tree.popover_around(hint) == menu)
             });
             if let Some(hint) = hint {
-                let mut cx = EventCx::default();
+                let mut cx = self.tree.event_cx(None);
                 self.tree.open_flyout(hint, How::Hint, false, &mut cx);
                 self.resting.hinted = Some(hint);
             }
@@ -612,12 +618,12 @@ impl Window {
         enter: bool,
         platform: &dyn Platform,
     ) -> bool {
-        let mut cx = EventCx::default();
+        let mut cx = self.tree.event_cx(None);
         self.tree.open_flyout(index, how, enter, &mut cx);
         self.tree.follow(&mut cx);
         self.tree.exchange_clipboard(platform, &mut cx);
         self.sync_text(platform);
-        !cx.close
+        !cx.close_window
     }
 }
 
@@ -626,14 +632,5 @@ impl ViewCx<'_> {
     /// `action` now, such as copy when something is selected.
     pub fn can(&self, action: impl Action) -> bool {
         self.tree.opener_can(&action)
-    }
-}
-
-impl EventCx {
-    /// Takes away the popover or dialog the event came from once the handler returns, with the
-    /// menus it came out of. One that a view placed is asked with
-    /// [`on_dismiss`](crate::Popover::on_dismiss).
-    pub fn close_popover(&mut self) {
-        self.close_popover = true;
     }
 }

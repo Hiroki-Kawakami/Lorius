@@ -30,7 +30,7 @@ fn main() -> lorius::gfx::Result<()> {
         if let Err(e) = kit::load_fonts(app) {
             eprintln!("fonts: {e}");
         }
-        app.open(window("Settings"), Main)
+        app.open(window("Settings", Main))
     })
 }
 ```
@@ -56,8 +56,10 @@ What can be set on any element works on all of them too, with the same methods: 
 | `tabs` | what is open, of which one shows, as [tabs](#tabs) |
 | `select` | one of several, which show when it is pressed. `placeholder` shows while none is chosen |
 | `list_row` | a line of a [list](#lists), with anything in it. Alone, `on_press` makes it a button |
-| `dialog` | a [dialog](#dialogs) with a heading, around anything. `closable` shows the system's close button |
-| `actions` | the buttons at the end of a dialog |
+| `dialog` | a [dialog](#dialogs) to work in, with a title and the system's close button, around anything |
+| `alert` | a [question or a notice](#dialogs) over the dimmed window, around anything |
+| `heading` | what an alert asks or tells, above the rest of it |
+| `actions` | the buttons at the end of a dialog or an alert |
 | `menu` | what can be done, in a `context_menu` or a `drop_down` |
 | `menu_bar` | the [menu bar](#menu-bars) of the window, or of the app where the system shows it |
 | `title_bar` | the [title bar](#title-bars) of a window that has its content there, with a title and the menus |
@@ -127,27 +129,33 @@ How tabs are chosen, dragged and scrolled, and what the keys do, is in [ui.md](u
 ## Dialogs
 
 ```rust
-button("Rename…").on_press(move |cx| {
-    let (draft, name) = (draft.clone(), name.clone());
-    cx.show_dialog(move |cx| {
-        let (typed, done, name) = (draft.clone(), draft.clone(), name.clone());
-        dialog("Rename", column([
-            text_field(cx.read(&draft)).on_change(move |text, _| typed.set(text.into())),
+button("Delete…").on_press(move |cx| {
+    let files = files.clone();
+    cx.open(alert(move |_| {
+        let files = files.clone();
+        column([
+            heading("Delete all files?"),
+            text("This cannot be undone."),
             actions([
-                button("Cancel").on_press(|cx| cx.close_popover()),
-                button("Rename").primary().on_press(move |cx| {
-                    name.set(done.get());
-                    cx.close_popover();
+                button("Cancel").on_press(|cx| cx.close()),
+                button("Delete").danger().on_press(move |cx| {
+                    files.set(Vec::new());
+                    cx.close();
                 }),
             ]),
-        ]))
-    });
+        ])
+    }));
+})
+button("Export…").on_press(|cx| {
+    cx.open(dialog("Export", |cx| export_form(cx)));
 })
 ```
 
-`actions` lines the buttons up at the right, in the order given, on every system. `leading` puts one at the left, away from the others. Enter presses the `primary` one, wherever it stands and wherever the focus is; Space presses the one with the focus. A `danger` one is never pressed by Enter, so a dialog that asks before something is lost has no `primary`. What else keys do is in [ui.md](ui.md#popovers-and-dialogs).
+An `alert` is for what is small and has to be answered first: it stays in the middle of the dimmed window. A `dialog` is for what takes work, such as an export: it can be moved, and the window behind it still be used unless it is `modal()`. What is in them is up to the app. Both can be open for as long as a [state](ui.md#popovers-and-dialogs) says, too, and with `track`, pressing the button again brings the open one to the front instead of opening another.
 
-A dialog is as wide as what is in it, up to 440 points, unless `width` or `max_width` is set.
+`actions` lines the buttons up at the right, in the order given, on every system. `leading` puts one at the left, away from the others. Enter presses the `primary` one, wherever it stands and wherever the focus is; Space presses the one with the focus. A `danger` one is never pressed by Enter, so an alert that asks before something is lost has no `primary`. What else keys do is in [ui.md](ui.md#popovers-and-dialogs).
+
+Both are as wide as what is in them, up to 440 points, unless `width` or `max_width` is set.
 
 ## Menus
 
@@ -254,7 +262,7 @@ if cx.read(&reduced) {
 | `selected` | over `button` and `quiet`, while selected |
 | `button_group` | for `whole`, the box around the buttons, over `control`, whose padding it leaves out, and for each `item`, over `button`. With a larger radius for controls, the items want one too |
 | `list_row` | a `Style` |
-| `dialog` | for `whole`, for the `title`, and for the `actions`, whose padding keeps them off what is above |
+| `dialog` | also of an alert: for `whole`, for the `title` or `heading`, and for the `actions`, whose padding keeps them off what is above |
 | `slider` | a `Style` each for `whole`, `track`, `filled` and `thumb` |
 | `checkbox` | for `whole`, `square` and `mark` |
 | `radio` | for `whole`, and for the `item`, `circle` and `dot` of each choice |

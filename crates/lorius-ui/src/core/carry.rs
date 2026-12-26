@@ -282,14 +282,11 @@ impl Window {
             return true;
         };
         let before = before.and_then(|slot| self.tree.node(slot).on.slot.clone());
-        let mut cx = EventCx {
-            from: Some(target),
-            ..EventCx::default()
-        };
+        let mut cx = self.tree.event_cx(Some(target));
         (receives.on_drop)(&*carried.value, before.as_deref(), &mut cx);
         self.tree.follow(&mut cx);
         self.tree.apply_focus_request(true);
-        !cx.close
+        !cx.close_window
     }
 
     /// Scrolls what is under the pointer while it carries something near an end of that.

@@ -3,97 +3,102 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-use std::rc::Rc;
-
 use lorius_ui::{
-    Align, Built, Common, Element, ElementExt, EventCx, Insets, PaintExt, TextStyle, ViewCx,
-    Widget, appear, column, disappear, row, spacer, style, text,
+    Alert, Align, Built, Common, Dialog, Element, ElementExt, Insets, IntoElement, PaintExt, Style,
+    TextStyle, ViewCx, Widget, appear, column, disappear, row, spacer, style, text, title_bar,
 };
 
-use crate::theme::{face, theme};
+use crate::theme::{Theme, face, theme};
 
 const PADDING: f32 = 16.0;
+const MAX_WIDTH: f32 = 440.0;
 
-pub struct Dialog {
-    common: Common,
-    title: String,
-    content: Element,
-    closable: bool,
-    on_dismiss: Option<Handler>,
+/// What `content` makes under a bar with `title` and the close button, in a
+/// [`dialog`](lorius_ui::dialog()). At the end of the content, [`actions`] go. It is as wide as
+/// what is in it up to 440 points, unless `width` or `max_width` is set.
+pub fn dialog<E: IntoElement>(
+    title: impl Into<String>,
+    content: impl Fn(&mut ViewCx) -> E + 'static,
+) -> Dialog {
+    let title = title.into();
+    let shown = title.clone();
+    let inside = move |cx: &mut ViewCx| {
+        let theme = theme(cx);
+        let name = TextStyle {
+            weight: 650,
+            ..theme.text
+        };
+        let bar = title_bar([text(shown.clone())
+            .max_lines(1)
+            .trim()
+            .text_style(name)
+            .style(theme.dialog.title.clone())])
+        .padding_xy(PADDING, 0.0);
+        let below = Insets {
+            top: theme.gap,
+            ..Insets::all(PADDING)
+        };
+        let content = column([content(cx).into_element()]).padding_insets(below);
+        column([bar, content]).style(surface(&theme))
+    };
+    lorius_ui::dialog(title, inside).max_width(MAX_WIDTH)
 }
 
-type Handler = Rc<dyn Fn(&mut EventCx)>;
+/// What `content` makes in an [`alert`](lorius_ui::alert()), over a dimmed window. A [`heading`]
+/// goes at the start of the content and [`actions`] at the end. It is as wide as a [`dialog`].
+pub fn alert<E: IntoElement>(content: impl Fn(&mut ViewCx) -> E + 'static) -> Alert {
+    let inside = move |cx: &mut ViewCx| {
+        let theme = theme(cx);
+        column([content(cx).into_element()])
+            .padding(PADDING)
+            .style(surface(&theme))
+    };
+    lorius_ui::alert(inside)
+        .scrim(|cx| theme(cx).colors.scrim)
+        .max_width(MAX_WIDTH)
+}
 
-/// `content` under a heading that says `title`, in a [`dialog`](lorius_ui::dialog()): for
-/// [`show_dialog`](EventCx::show_dialog), or placed by a view for as long as it is to show. At
-/// the end of the content, [`actions`] go. It is as wide as what is in it up to 440 points,
-/// unless `width` or `max_width` is set.
-pub fn dialog(title: impl Into<String>, content: Element) -> Box<Dialog> {
-    Box::new(Dialog {
+fn surface(theme: &Theme) -> Style {
+    style()
+        .text_style(theme.text)
+        .foreground(theme.colors.ink)
+        .selection(theme.colors.selection())
+        .background(face(theme.colors.float, [0.012, 0.0, 0.0]))
+        .animate(appear(theme.motion.dialog, |f| f.opacity(0.0).scale(0.96)))
+        .animate(disappear(theme.motion.dialog, |f| f.opacity(0.0)))
+        .style(theme.dialog.whole.clone())
+}
+
+pub struct Heading {
+    common: Common,
+    text: String,
+}
+
+/// What an [`alert`] asks or tells, above the rest of it.
+pub fn heading(text: impl Into<String>) -> Box<Heading> {
+    Box::new(Heading {
         common: Common::default(),
-        title: title.into(),
-        content,
-        closable: false,
-        on_dismiss: None,
+        text: text.into(),
     })
 }
 
-impl Dialog {
-    /// Shows the system's close button at the top, which does what Escape does.
-    pub fn closable(mut self: Box<Self>) -> Box<Self> {
-        self.closable = true;
-        self
-    }
-
-    /// Runs on Escape, in place of closing a dialog that a handler showed.
-    pub fn on_dismiss(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
-        self.on_dismiss = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl Widget for Dialog {
+impl Widget for Heading {
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
     fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
-        let styles = &theme.dialog;
-        let heading = style().text_style(TextStyle {
+        let large = TextStyle {
             size: theme.text.size * 1.1,
             line_height: (theme.text.line_height * 1.1).round(),
             weight: 650,
             ..theme.text
-        });
-        let whole = style()
-            .padding(PADDING)
-            .gap(theme.gap + 2.0)
-            .text_style(theme.text)
-            .foreground(theme.colors.ink)
-            .selection(theme.colors.selection())
-            .background(face(theme.colors.float, [0.012, 0.0, 0.0]))
-            .animate(appear(theme.motion.dialog, |f| f.opacity(0.0).scale(0.96)))
-            .animate(disappear(theme.motion.dialog, |f| f.opacity(0.0)));
-        let inside = column([
-            text(self.title.clone())
-                .style(heading)
-                .style(styles.title.clone()),
-            self.content,
-        ])
-        .style(whole)
-        .style(styles.whole.clone())
-        .safe_area();
-        let mut dialog = lorius_ui::dialog(self.title, inside)
-            .scrim(theme.colors.scrim)
-            .max_width(440.0);
-        if self.closable {
-            dialog = dialog.closable();
-        }
-        if let Some(handler) = self.on_dismiss {
-            dialog = dialog.on_dismiss(move |cx| handler(cx));
-        }
-        dialog.into()
+        };
+        text(self.text)
+            .text_style(large)
+            .style(theme.dialog.title)
+            .into()
     }
 }
 
@@ -103,8 +108,8 @@ pub struct Actions {
     buttons: Vec<Element>,
 }
 
-/// The buttons at the end of a [`dialog`], from the left to the right as given, against the
-/// right side. Enter presses the [`primary`](crate::Button::primary) one.
+/// The buttons at the end of a [`dialog`] or an [`alert`], from the left to the right as given,
+/// against the right side. Enter presses the [`primary`](crate::Button::primary) one.
 pub fn actions<const N: usize>(buttons: [Element; N]) -> Box<Actions> {
     Box::new(Actions {
         common: Common::default(),

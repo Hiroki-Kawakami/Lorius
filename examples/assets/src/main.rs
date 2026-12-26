@@ -112,7 +112,7 @@ fn start(app: &mut App) {
     if let Err(e) = kit::load_fonts(app).and_then(|()| assets::load(app)) {
         eprintln!("assets: {e}");
     }
-    app.open(window(strings::title()).size(520.0, 480.0), Page);
+    app.open(window(strings::title(), Page).size(520.0, 480.0));
 }
 
 fn main() -> lorius::gfx::Result<()> {

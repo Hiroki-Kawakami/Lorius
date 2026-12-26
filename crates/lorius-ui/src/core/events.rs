@@ -41,9 +41,11 @@ pub struct Drag {
     pub modifiers: Modifiers,
 }
 
-/// Why a window is asked whether it may close.
+/// What the user asked to close, with all that is in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseRequest {
+    /// A dialog or an alert.
+    Dialog,
     Window,
     /// The user asked to quit the app.
     Quit,

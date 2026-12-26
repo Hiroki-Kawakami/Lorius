@@ -41,10 +41,45 @@ pub(crate) struct Headless {
     stopped_gliding: Cell<bool>,
     performed: RefCell<Vec<SystemAction>>,
     menu_bar: RefCell<Vec<MenuEntry>>,
+    blocked: RefCell<Vec<WindowId>>,
+    key: Cell<Option<WindowId>>,
+    raised: RefCell<Vec<WindowId>>,
+    activated: Cell<Option<WindowId>>,
+    dragged: Cell<Option<WindowId>>,
+    titled: RefCell<Option<(WindowId, String)>>,
 }
 
 #[cfg(test)]
 impl Headless {
+    pub(crate) fn blocked(&self) -> Vec<WindowId> {
+        self.blocked.borrow().clone()
+    }
+
+    /// Where the keyboard was last moved to.
+    pub(crate) fn key(&self) -> Option<WindowId> {
+        self.key.get()
+    }
+
+    /// The dialogs put over others since the last call.
+    pub(crate) fn raised(&self) -> Vec<WindowId> {
+        self.raised.take()
+    }
+
+    /// What was brought to the front since the last call.
+    pub(crate) fn activated(&self) -> Option<WindowId> {
+        self.activated.take()
+    }
+
+    /// What the user began to move since the last call.
+    pub(crate) fn dragged(&self) -> Option<WindowId> {
+        self.dragged.take()
+    }
+
+    /// The title set since the last call.
+    pub(crate) fn titled(&self) -> Option<(WindowId, String)> {
+        self.titled.take()
+    }
+
     /// What the system was asked to do since the last call.
     pub(crate) fn performed(&self) -> Vec<SystemAction> {
         self.performed.take()
@@ -160,7 +195,9 @@ impl Platform for Headless {
         id
     }
 
-    fn set_title(&self, _: WindowId, _: &str) {}
+    fn set_title(&self, window: WindowId, title: &str) {
+        self.titled.replace(Some((window, title.into())));
+    }
 
     fn open_panel(&self, _: WindowId, frame: Rect, pose: PanelPose, _: Panel) -> WindowId {
         self.add(pose.of(frame), None)
@@ -177,6 +214,21 @@ impl Platform for Headless {
     }
 
     fn retire_panel(&self, _: WindowId) {}
+
+    fn set_blocked(&self, window: WindowId, blocked: bool) {
+        self.blocked.borrow_mut().retain(|&other| other != window);
+        if blocked {
+            self.blocked.borrow_mut().push(window);
+        }
+    }
+
+    fn set_key(&self, window: WindowId) {
+        self.key.set(Some(window));
+    }
+
+    fn raise_panel(&self, panel: WindowId) {
+        self.raised.borrow_mut().push(panel);
+    }
 
     fn dialog_title_bar(&self) -> (f32, Controls) {
         let controls = Controls {
@@ -237,9 +289,13 @@ impl Platform for Headless {
         self.windows.borrow_mut().remove(&window);
     }
 
-    fn activate_window(&self, _: WindowId) {}
+    fn activate_window(&self, window: WindowId) {
+        self.activated.set(Some(window));
+    }
 
-    fn drag_window(&self, _: WindowId) {}
+    fn drag_window(&self, window: WindowId) {
+        self.dragged.set(Some(window));
+    }
 
     fn title_bar_double_click(&self, _: WindowId) {}
 

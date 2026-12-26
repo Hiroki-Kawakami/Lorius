@@ -7,11 +7,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::hash::Hash;
+use std::rc::{Rc, Weak};
 
-use lorius_gfx::Result;
+use lorius_gfx::{Result, Size};
 
-use crate::core::component::{AnyComponent, Component};
+use crate::core::component::{AnyComponent, Component, EventCx};
+use crate::core::dialogs::{Open, Sealed};
+use crate::core::element::hash_of;
 use crate::core::events::CloseRequest;
 use crate::core::keymap::Keymap;
 use crate::core::language;
@@ -19,13 +22,14 @@ use crate::core::window::{Drawing, Shared, Window};
 use crate::image::decode::Decoder;
 use crate::platform::{self, Event, Platform, WindowEvent, WindowId, WindowOptions};
 
-type Slot = Rc<Cell<Option<WindowId>>>;
+/// Stands for one window or dialog, from when a handler asks for it. Holds whether it has opened.
+pub(crate) type Token = Rc<Cell<bool>>;
 
 /// What handlers asked for, done once the event at hand has been handled.
 enum Request {
-    Open(WindowOptions, Rc<dyn AnyComponent>, Slot),
-    Activate(Slot),
-    Close(Slot),
+    Open(NewWindow, WindowHandle, Token),
+    Activate(Token),
+    Close(Token),
     Language(Option<String>),
     Quit { ask: bool },
 }
@@ -42,33 +46,142 @@ pub(crate) fn request_quit(ask: bool) {
     request(Request::Quit { ask });
 }
 
+pub(crate) fn request_close(token: Token) {
+    request(Request::Close(token));
+}
+
 pub(crate) fn request_language(language: Option<&str>) {
     request(Request::Language(language.map(Into::into)));
 }
 
-pub(crate) fn request_open(
-    options: WindowOptions,
-    component: Rc<dyn AnyComponent>,
-) -> WindowHandle {
-    let slot = Slot::default();
-    request(Request::Open(options, component, Rc::clone(&slot)));
-    WindowHandle(slot)
+/// A window to open; made by [`window`].
+pub struct NewWindow {
+    pub(crate) options: WindowOptions,
+    pub(crate) component: Rc<dyn AnyComponent>,
+    pub(crate) key: Option<u64>,
+    handle: WindowHandle,
 }
 
-/// A window that was opened. What it is asked happens once the handler has returned, and
-/// nothing does once the window has closed.
-#[derive(Clone)]
-pub struct WindowHandle(Slot);
+/// A window titled `title` showing `component`, to open with [`App::open`] or
+/// [`EventCx::open`].
+pub fn window(title: impl Into<String>, component: impl Component) -> NewWindow {
+    NewWindow {
+        options: WindowOptions {
+            title: title.into(),
+            size: Size {
+                width: 640.0,
+                height: 480.0,
+            },
+            min_size: Size::default(),
+            resizable: true,
+            title_bar: None,
+        },
+        component: Rc::new(component),
+        key: None,
+        handle: WindowHandle::new(),
+    }
+}
 
-impl WindowHandle {
-    /// Brings the window to the front with the keyboard.
-    pub fn activate(&self) {
-        request(Request::Activate(Rc::clone(&self.0)));
+impl NewWindow {
+    /// Makes `handle` name the window. If it names one that is open, that comes to the front and
+    /// shows this title and component instead of another window opening; all else about it
+    /// stays, and so does the state of a component of the same type.
+    pub fn track(mut self, handle: &WindowHandle) -> Self {
+        self.handle = handle.clone();
+        self
     }
 
-    /// Closes the window without asking it.
+    /// Has the component start anew where it takes the place of one with another key.
+    pub fn key(mut self, key: impl Hash) -> Self {
+        self.key = Some(hash_of(key));
+        self
+    }
+
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.options.size = Size { width, height };
+        self
+    }
+
+    pub fn min_size(mut self, width: f32, height: f32) -> Self {
+        self.options.min_size = Size { width, height };
+        self
+    }
+
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.options.resizable = resizable;
+        self
+    }
+
+    /// Does without the system's title bar: the content fills the window up to the top. The
+    /// system's buttons lie over it in a band of `height`, which counts to the safe area. See
+    /// [`title_bar`](crate::title_bar) for what to put there.
+    pub fn hidden_title_bar(mut self, height: f32) -> Self {
+        self.options.title_bar = Some(height);
+        self
+    }
+}
+
+impl Sealed for NewWindow {}
+
+impl Open for NewWindow {
+    fn open(self, _: &mut EventCx) -> WindowHandle {
+        let handle = self.handle.clone();
+        let token = handle.claim();
+        request(Request::Open(self, handle.clone(), token));
+        handle
+    }
+}
+
+/// Names a window, a dialog or an alert: what [`EventCx::open`] returned it for, or what was last
+/// opened with it, such as by [`Dialog::track`](crate::Dialog::track). What it is asked happens
+/// once the handler has returned, and nothing does while it names nothing that is open. Clones
+/// name the same.
+#[derive(Clone, Default)]
+pub struct WindowHandle(Rc<RefCell<Weak<Cell<bool>>>>);
+
+impl WindowHandle {
+    /// Names nothing until something is opened with it.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Brings it to the front with the keyboard, which goes to where it was in there. Under an
+    /// alert or a modal dialog, that keeps the keyboard.
+    pub fn activate(&self) {
+        if let Some(token) = self.0.borrow().upgrade() {
+            request(Request::Activate(token));
+        }
+    }
+
+    /// Closes it without asking it.
     pub fn close(&self) {
-        request(Request::Close(Rc::clone(&self.0)));
+        if let Some(token) = self.0.take().upgrade() {
+            request(Request::Close(token));
+        }
+    }
+
+    pub(crate) fn naming(token: &Token) -> Self {
+        let handle = Self::new();
+        handle.name(token);
+        handle
+    }
+
+    pub(crate) fn name(&self, token: &Token) {
+        self.0.replace(Rc::downgrade(token));
+    }
+
+    /// The token of what it names, or a new one that it names from now on.
+    pub(crate) fn claim(&self) -> Token {
+        let named = self.0.borrow().upgrade();
+        named.unwrap_or_else(|| {
+            let token = Token::default();
+            self.name(&token);
+            token
+        })
+    }
+
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -148,12 +261,12 @@ impl App<'_> {
         self.runtime.reopen = Some(Box::new(reopen));
     }
 
-    /// Opens a window showing `component`. The app ends once no window is open.
-    pub fn open(&mut self, options: WindowOptions, component: impl Component) -> WindowHandle {
-        let id = self
-            .runtime
-            .open(self.platform, &options, Rc::new(component));
-        WindowHandle(Rc::new(Cell::new(Some(id))))
+    /// Opens `window`. The app ends once no window is open.
+    pub fn open(&mut self, window: NewWindow) -> WindowHandle {
+        let handle = window.handle.clone();
+        let token = handle.claim();
+        self.runtime.open(self.platform, window, &handle, token);
+        handle
     }
 }
 
@@ -267,14 +380,61 @@ impl Runtime {
     fn open(
         &mut self,
         platform: &dyn Platform,
-        options: &WindowOptions,
-        component: Rc<dyn AnyComponent>,
-    ) -> WindowId {
+        window: NewWindow,
+        handle: &WindowHandle,
+        mut token: Token,
+    ) {
+        match self.named(&token) {
+            Some((id, None)) => {
+                if let Some(open) = self.windows.get_mut(&id) {
+                    open.show(window);
+                }
+                self.activate(platform, &token);
+                return;
+            }
+            Some((_, Some(_))) => {
+                self.close_named(platform, &token);
+                token = Token::default();
+                handle.name(&token);
+            }
+            None => {}
+        }
         let images = self.drawing.images.clone();
-        let window = Window::open(platform, options, component, images);
-        let id = window.id;
-        self.windows.insert(id, window);
-        id
+        let window = Window::open(platform, window, images, token);
+        self.windows.insert(window.id, window);
+    }
+
+    /// The window `token` stands for, or that of the dialog it stands for, with that.
+    fn named(&self, token: &Token) -> Option<(WindowId, Option<usize>)> {
+        self.windows.iter().find_map(|(&id, window)| {
+            if Rc::ptr_eq(&window.tree.token, token) {
+                return Some((id, None));
+            }
+            let dialog = window.tree.dialog_named(token)?;
+            Some((id, Some(dialog)))
+        })
+    }
+
+    fn activate(&mut self, platform: &dyn Platform, token: &Token) {
+        let Some((id, dialog)) = self.named(token) else {
+            return;
+        };
+        let window = self.windows.get_mut(&id);
+        if window.is_some_and(|window| !window.activate(dialog, platform)) {
+            self.close(platform, id);
+        }
+    }
+
+    fn close_named(&mut self, platform: &dyn Platform, token: &Token) {
+        match self.named(token) {
+            Some((id, Some(dialog))) => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.tree.close_dialog(dialog);
+                }
+            }
+            Some((id, None)) => self.close(platform, id),
+            None => {}
+        }
     }
 
     fn close(&mut self, platform: &dyn Platform, id: WindowId) {
@@ -292,19 +452,11 @@ impl Runtime {
             }
             for request in requests {
                 match request {
-                    Request::Open(options, component, slot) => {
-                        slot.set(Some(self.open(platform, &options, component)));
+                    Request::Open(window, handle, token) => {
+                        self.open(platform, window, &handle, token);
                     }
-                    Request::Activate(slot) => {
-                        if let Some(id) = slot.get().filter(|id| self.windows.contains_key(id)) {
-                            platform.activate_window(id);
-                        }
-                    }
-                    Request::Close(slot) => {
-                        if let Some(id) = slot.get() {
-                            self.close(platform, id);
-                        }
-                    }
+                    Request::Activate(token) => self.activate(platform, &token),
+                    Request::Close(token) => self.close_named(platform, &token),
                     Request::Language(language) => {
                         self.language = language;
                         self.choose_language(platform);
@@ -326,7 +478,7 @@ impl Runtime {
     fn quit(&mut self, platform: &dyn Platform, ask: bool) -> bool {
         if ask {
             for (&id, window) in &mut self.windows {
-                if !window.tree.may_close(CloseRequest::Quit) {
+                if !window.tree.may_close(CloseRequest::Quit, None) {
                     platform.activate_window(id);
                     return false;
                 }

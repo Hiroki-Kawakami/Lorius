@@ -218,12 +218,14 @@ impl Tree {
                 // that the first arrow or Tab goes to its first or last item.
                 _ => self.set_focus(Some(popover), false),
             }
-        } else if self.focus.is_none()
-            && let Some(anchor) = returning.and_then(|anchor| anchor.index())
-            && self.takes_focus(anchor)
-        {
-            self.return_focus(Some(anchor));
+        } else if self.focus.is_none() {
+            let left = self.dialog_left.take().map(|back| back.node);
+            let back = left.or_else(|| returning.and_then(|anchor| anchor.index()));
+            if let Some(back) = back.filter(|&back| self.takes_focus(back)) {
+                self.return_focus(Some(back));
+            }
         }
+        self.dialog_left = None;
     }
 
     /// Moves the focus back to where it was before a popover or dialog, without scrolling there.
@@ -327,8 +329,19 @@ impl Tree {
         }
         self.check_bar();
         let Some(new) = focus else {
+            if self.keyed.is_none() {
+                self.kept_focus.remove(&None);
+            }
             return;
         };
+        let dialog = self.dialog_around(new);
+        if let Some(dialog) = dialog.filter(|_| dialog != self.keyed) {
+            self.raise(dialog);
+        }
+        self.keyed = dialog;
+        if self.popover_around(new) == dialog {
+            self.kept_focus.insert(dialog, new);
+        }
         self.caret_since = self.now;
         if self.is_field(new) {
             self.clear_text_selection();
@@ -352,10 +365,7 @@ impl Tree {
     }
 
     fn tell_focus(&mut self, index: usize, handler: &dyn Fn(&mut EventCx)) {
-        let mut cx = EventCx {
-            from: Some(index),
-            ..EventCx::default()
-        };
+        let mut cx = self.event_cx(Some(index));
         handler(&mut cx);
         self.ask_later(cx);
     }
@@ -369,11 +379,9 @@ impl Tree {
     /// Shows the dialogs that handlers asked for as the focus moved.
     pub(crate) fn follow_asked(&mut self) {
         for cx in std::mem::take(&mut self.asked) {
-            self.follow(&mut EventCx {
-                dialogs: cx.dialogs,
-                from: cx.from,
-                ..EventCx::default()
-            });
+            let mut asked = self.event_cx(cx.from);
+            asked.dialogs = cx.dialogs;
+            self.follow(&mut asked);
         }
     }
 
@@ -467,7 +475,7 @@ impl Tree {
     /// handle that names no node yet waits for the next call. Returns false when a handler
     /// asked to close the window.
     pub(crate) fn apply_action_requests(&mut self, keep: bool) -> bool {
-        let mut cx = EventCx::default();
+        let mut cx = self.event_cx(None);
         for (handle, action) in self.requests.actions.take() {
             match handle.index() {
                 Some(index) => {
@@ -479,13 +487,13 @@ impl Tree {
                 None => {}
             }
         }
-        !cx.close
+        !cx.close_window
     }
 
     /// Runs what `event` is bound to. Returns whether something took it.
     pub(crate) fn key_down(&mut self, event: &KeyEvent, cx: &mut EventCx) -> bool {
         self.keyboard_last = true;
-        let path = self.key_path(self.focus);
+        let path = self.key_path(self.focus.or_else(|| self.key_dialog()));
         let keymap = Rc::clone(&self.keymap);
         let handled = event.key == Key::Space && self.find_by_typing(event)
             || keymap
@@ -550,7 +558,10 @@ impl Tree {
         } else if any.is::<OpenMenu>() {
             holds(&|i| self.node(i).on.context_menu.is_some() && !self.node(i).is_disabled())
         } else if known == Some(SystemAction::CloseWindow) {
-            self.modal().is_none()
+            match path.last().and_then(|&last| self.dialog_around(last)) {
+                Some(dialog) => !self.is_alert(dialog),
+                None => self.modal().is_none(),
+            }
         } else if let Some(known) = known {
             self.performs.contains(&known)
         } else if travel_of(any).is_some() {
@@ -597,7 +608,7 @@ impl Tree {
             };
             return self.act(&self.path_to(confirming), &Activate, cx);
         } else if any.is::<Blur>() {
-            self.set_focus(None, false);
+            self.set_focus(self.key_dialog(), false);
         } else if any.is::<Quit>() {
             request_quit(true);
         } else if any.is::<OpenMenu>() {
@@ -630,8 +641,10 @@ impl Tree {
             if !self.can_act(path, action) {
                 return false;
             }
-            if self.may_close(CloseRequest::Window) {
-                cx.close_window();
+            if let Some(dialog) = path.last().and_then(|&last| self.dialog_around(last)) {
+                self.dismiss(dialog);
+            } else if self.may_close(CloseRequest::Window, None) {
+                cx.close_window = true;
             }
         } else if let Some(known) = SystemAction::of(any).filter(|a| self.performs.contains(a)) {
             self.requests.system.borrow_mut().push(known);
@@ -642,7 +655,7 @@ impl Tree {
                 return false;
             };
             if !self.dismiss(popover) {
-                cx.close_window();
+                cx.close_window = true;
             }
         } else {
             return false;
@@ -658,7 +671,8 @@ impl Tree {
             .iter()
             .rfind(|&&i| self.is_popover(i))
             .copied()
-            .or_else(|| self.takers().last().copied())
+            .or_else(|| self.top())
+            .or_else(|| self.key_dialog())
             .or(self.root);
         let mut order = Vec::new();
         if let Some(scope) = scope {
@@ -727,6 +741,10 @@ impl Tree {
             .rfind(|&&i| takes_clicks(i) && self.takes_focus(i))
             // A popover keeps the keyboard, so that Escape and Enter still reach it.
             .or_else(|| path.iter().rfind(|&&i| self.is_popover(i)));
-        self.set_focus(found.copied().or_else(|| self.modal()), false);
+        let to = found.copied().or_else(|| self.modal());
+        if to.is_none() {
+            self.keyed = None;
+        }
+        self.set_focus(to, false);
     }
 }

@@ -426,7 +426,7 @@ fn the_decoder_registered_last_goes_first_and_alone() {
                 shown(b"b!").size(20.0, 20.0),
             ])
         });
-        app.open(window("Test").size(200.0, 100.0), page);
+        app.open(window("Test", page).size(200.0, 100.0));
     });
     let shown = app.colors([10.0, 30.0, 50.0, 70.0, 90.0].map(|x| (x, 10.0)));
     assert_eq!(shown, [BLUE, RED, RED, WHITE, WHITE]);

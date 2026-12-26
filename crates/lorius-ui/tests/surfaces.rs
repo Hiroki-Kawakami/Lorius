@@ -196,24 +196,21 @@ fn a_press_outside_only_closes_a_popover() {
 #[test]
 fn dialogs_keep_input_from_what_is_under_them() {
     let mut app = show(|open, _, cx| {
-        let (opening, closing, confirming) = (open.clone(), open.clone(), open.clone());
-        let shown = cx.read(open) == 1;
-        let dialog: Element = if shown {
-            let inside: Element =
-                column([text_input("").placeholder("Name"), button("OK", |_| {})])
-                    .width(120.0)
-                    .safe_area()
-                    .on_action(move |_: &action::Confirm, _| confirming.set(7));
-            dialog("Rename", inside)
-                .closable()
-                .on_dismiss(move |_| closing.set(0))
-        } else {
-            empty()
-        };
+        let open = open.clone();
+        let state = cx.read(&open).to_string();
         column([
-            button("Rename", move |_| opening.set(1)),
-            text("").label("state").value(&cx.read(open).to_string()),
-            dialog,
+            button("Rename", move |cx| {
+                let confirming = open.clone();
+                let rename = dialog("Rename", move |_| {
+                    let confirming = confirming.clone();
+                    column([text_input("").placeholder("Name"), button("OK", |_| {})])
+                        .width(120.0)
+                        .safe_area()
+                        .on_action(move |_: &action::Confirm, _| confirming.set(7))
+                });
+                cx.open(rename.modal());
+            }),
+            text("").label("state").value(&state),
         ])
     });
     app.find("button 'Rename'").click();

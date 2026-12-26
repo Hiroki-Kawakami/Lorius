@@ -49,7 +49,7 @@ impl Tree {
             Some(bar) => bar.back.filter(|&back| self.is_live(back)),
             None => self.focus,
         };
-        self.key_path(focus.or_else(|| self.modal()))
+        self.key_path(focus.or_else(|| self.key_dialog()))
     }
 
     /// Where the menu that is being made sends actions.
@@ -121,7 +121,7 @@ impl Tree {
         }
         item.choose(cx);
         // No menu of the window's own is open.
-        cx.close_popover = false;
+        cx.closes = false;
         let sent = cx.sent.take();
         self.follow(cx);
         if let Some(action) = sent {
@@ -289,7 +289,8 @@ impl Tree {
             return true;
         }
         let first = self.titles().first().copied();
-        let Some(first) = first.filter(|_| self.takers().is_empty()) else {
+        let free = self.top().is_none() && self.key_dialog().is_none();
+        let Some(first) = first.filter(|_| free) else {
             return false;
         };
         self.keyboard_last = true;
@@ -400,7 +401,7 @@ impl Tree {
                 return self.act(&self.path_to(item), &Activate, cx);
             }
         }
-        if !held.alt && self.bar.is_none() || self.modal().is_some() {
+        if !held.alt && self.bar.is_none() || self.key_dialog().is_some() {
             return false;
         }
         let title = self
@@ -443,12 +444,12 @@ impl Window {
     /// Does what `item` of a menu bar is for. Returns false when a handler asked to close the
     /// window.
     pub(crate) fn choose(&mut self, item: &MenuItem, platform: &dyn Platform) -> bool {
-        let mut cx = EventCx::default();
+        let mut cx = self.tree.event_cx(None);
         self.tree.choose(item, &mut cx);
         self.tree.exchange_clipboard(platform, &mut cx);
         self.tree.apply_focus_request(true);
         self.sync_text(platform);
-        !cx.close
+        !cx.close_window
     }
 
     /// Runs `change` on the menu bar in the window. Returns false when a handler asked to close
@@ -458,11 +459,11 @@ impl Window {
         platform: &dyn Platform,
         change: impl FnOnce(&mut Tree, &mut EventCx),
     ) -> bool {
-        let mut cx = EventCx::default();
+        let mut cx = self.tree.event_cx(None);
         change(&mut self.tree, &mut cx);
         self.tree.follow(&mut cx);
         self.sync_text(platform);
-        !cx.close
+        !cx.close_window
     }
 }
 

@@ -110,7 +110,7 @@ fn keys_decide_what_enter_does() {
                 .on_submit(move |_| sent.update(|text| text.push('!')))
                 .into_element()
         });
-        app.open(window("Test"), Shown(String::new(), view));
+        app.open(window("Test", Shown(String::new(), view)));
     });
     app.find("text-area").click();
     app.type_text("a");
@@ -256,16 +256,14 @@ fn mod_enter_in_a_dialog_presses_what_confirms() {
         let saved = value.clone();
         let edit = row([text("Edit")]).role("button").on_press(move |cx| {
             let saved = saved.clone();
-            cx.show_dialog(move |_| {
+            cx.open(dialog("Notes", move |_| {
                 let saved = saved.clone();
                 let save = row([text("Save")]).role("button").on_press(move |cx| {
                     saved.set("saved".into());
-                    cx.close_popover();
+                    cx.close();
                 });
-                let content =
-                    column([text_area("").into_element(), save.confirms().into_element()]);
-                dialog("Notes", content)
-            });
+                column([text_area("").into_element(), save.confirms().into_element()])
+            }));
         });
         column([text(cx.read(value)).into_element(), edit.into_element()])
     });

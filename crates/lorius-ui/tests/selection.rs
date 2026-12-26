@@ -63,7 +63,7 @@ impl Component for List {
                 .context_menu(move |_| {
                     menu.set("menu".into());
                     row([text("Delete")])
-                        .on_press(|cx| cx.close_popover())
+                        .on_press(|cx| cx.close())
                         .focusable(Focusable::TabAndHover)
                 })
             })

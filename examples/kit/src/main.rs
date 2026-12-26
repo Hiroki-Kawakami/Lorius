@@ -6,9 +6,9 @@
 //! The parts of lorius-kit, and what a theme changes of them.
 
 use lorius::kit::{
-    Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
-    divider, float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch,
-    tab, tabs, text_area, text_field, title_bar,
+    Theme, TooltipExt, actions, alert, badge, button, button_group, checkbox, choice, copy_menu,
+    dialog, divider, float, heading, icons, list_row, menu, meter, radio_group, segmented, select,
+    slider, switch, tab, tabs, text_area, text_field, title_bar,
 };
 use lorius::*;
 
@@ -173,6 +173,8 @@ struct KitState {
     level: State<f32>,
     steps: State<f32>,
     grabbed: State<bool>,
+    renaming: WindowHandle,
+    exporting: WindowHandle,
     files: Files,
 }
 
@@ -263,6 +265,8 @@ impl Component for Kit {
             level: state(40.0),
             steps: state(3.0),
             grabbed: state(false),
+            renaming: WindowHandle::new(),
+            exporting: WindowHandle::new(),
             files: Files::new(),
         }
     }
@@ -599,21 +603,19 @@ impl Kit {
     fn dialogs(&self, s: &KitState, theme: &Theme) -> Element {
         let (name, delay, level) = (s.name.clone(), s.delay.clone(), s.level.clone());
         let pressed = s.pressed.clone();
+        let (renaming, exporting) = (s.renaming.clone(), s.exporting.clone());
         part(
             "Dialog",
             theme,
             [
                 button("Changes…").on_press(move |cx| {
-                    let pressed = pressed.clone();
-                    cx.show_dialog(move |cx| changes(&pressed, cx));
+                    cx.open(changes(&pressed));
                 }),
                 button("Rename…").on_press(move |cx| {
-                    let (name, draft) = (name.clone(), state(name.get()));
-                    cx.show_dialog(move |cx| rename(&name, &draft, cx));
+                    cx.open(rename(&name).modal().track(&renaming));
                 }),
                 button("Export…").on_press(move |cx| {
-                    let (delay, level) = (delay.clone(), level.clone());
-                    cx.show_dialog(move |cx| export(&delay, &level, cx));
+                    cx.open(export(&delay, &level).track(&exporting));
                 }),
             ],
         )
@@ -642,7 +644,7 @@ impl Kit {
                         slider(shown, 0.0..=100.0)
                             .on_change(move |value, _| sliding.set(value))
                             .width(160.0),
-                        button("Done").on_press(|cx| cx.close_popover()),
+                        button("Done").on_press(|cx| cx.close()),
                     ]);
                     float(content.gap(gap))
                 }),
@@ -901,107 +903,120 @@ fn ask_to_delete(
     cx: &mut EventCx,
 ) {
     let (all, chosen) = (all.clone(), chosen.clone());
-    cx.show_dialog(move |cx| {
+    let ask = alert(move |cx| {
         let theme = kit::theme(cx);
         let (all, chosen) = (all.clone(), chosen.clone());
-        let content = column([
+        column([
+            heading(format!("Delete {count} devices?")),
             text("What they recorded goes with them. This cannot be undone.")
                 .foreground(theme.colors.ink_secondary),
             actions([
-                button("Cancel").on_press(|cx| cx.close_popover()),
+                button("Cancel").on_press(|cx| cx.close()),
                 button("Delete").danger().on_press(move |cx| {
                     let gone = chosen.get();
                     all.update(|all| all.retain(|device| !gone.contains(&device.id)));
                     chosen.update(Selection::clear);
-                    cx.close_popover();
+                    cx.close();
                 }),
             ]),
-        ]);
-        dialog(format!("Delete {count} devices?"), content.gap(theme.gap)).width(300.0)
-    });
-}
-
-fn changes(pressed: &State<String>, cx: &mut ViewCx) -> Element {
-    let theme = kit::theme(cx);
-    let answer = |name: &'static str| {
-        let pressed = pressed.clone();
-        button(name).on_press(move |cx| {
-            pressed.set(format!("{name} was pressed"));
-            cx.close_popover();
-        })
-    };
-    let content = column([
-        text("The settings of “Sensor A” were changed.").foreground(theme.colors.ink_secondary),
-        actions([answer("Cancel"), answer("Save").primary()]).leading(answer("Don’t save")),
-    ]);
-    dialog("Save the changes?", content.gap(theme.gap)).width(330.0)
-}
-
-fn rename(name: &State<String>, draft: &State<String>, cx: &mut ViewCx) -> Element {
-    let theme = kit::theme(cx);
-    let (typing, typed, name) = (draft.clone(), draft.clone(), name.clone());
-    let draft = cx.read(draft);
-    let nothing = draft.is_empty();
-    let content = column([
-        text_field(draft)
-            .placeholder("New name")
-            .on_change(move |text, _| typing.set(text.into())),
-        text("It shows in the field of the window.").foreground(theme.colors.ink_faint),
-        actions([
-            button("Cancel").on_press(|cx| cx.close_popover()),
-            button("Rename")
-                .primary()
-                .disabled(nothing)
-                .on_press(move |cx| {
-                    name.set(typed.get());
-                    cx.close_popover();
-                }),
-        ]),
-    ]);
-    dialog("Rename", content.gap(theme.gap)).width(300.0)
-}
-
-fn export(delay: &State<String>, level: &State<f32>, cx: &mut ViewCx) -> Element {
-    let theme = kit::theme(cx);
-    let (typing, sliding) = (delay.clone(), level.clone());
-    let (first_delay, first_level) = (delay.clone(), level.clone());
-    let content = column([
-        part(
-            "Delay",
-            &theme,
-            [text_field(cx.read(delay))
-                .placeholder("Delay of the export")
-                .trailing(text("ms"))
-                .on_change(move |text, _| typing.set(text.into()))
-                .width(120.0)],
-        ),
-        part(
-            "Format",
-            &theme,
-            [select(0, [choice(0, "CSV"), choice(1, "JSON")])
-                .label("Format")
-                .width(120.0)],
-        ),
-        part(
-            "Level",
-            &theme,
-            [slider(cx.read(level), 0.0..=100.0)
-                .label("Level of the export")
-                .on_change(move |value, _| sliding.set(value))
-                .width(200.0)],
-        ),
-        actions([
-            button("Cancel").on_press(|cx| cx.close_popover()),
-            button("Export").primary().on_press(|cx| cx.close_popover()),
         ])
-        .leading(button("Defaults").on_press(move |_| {
-            first_delay.set("250".into());
-            first_level.set(40.0);
-        })),
-    ]);
-    dialog("Export", content.gap(theme.gap))
-        .closable()
-        .width(440.0)
+        .gap(theme.gap)
+    });
+    cx.open(ask.width(300.0));
+}
+
+fn changes(pressed: &State<String>) -> Alert {
+    let pressed = pressed.clone();
+    let ask = alert(move |cx| {
+        let theme = kit::theme(cx);
+        let answer = |name: &'static str| {
+            let pressed = pressed.clone();
+            button(name).on_press(move |cx| {
+                pressed.set(format!("{name} was pressed"));
+                cx.close();
+            })
+        };
+        column([
+            heading("Save the changes?"),
+            text("The settings of “Sensor A” were changed.").foreground(theme.colors.ink_secondary),
+            actions([answer("Cancel"), answer("Save").primary()]).leading(answer("Don’t save")),
+        ])
+        .gap(theme.gap)
+    });
+    ask.width(330.0)
+}
+
+fn rename(name: &State<String>) -> Dialog {
+    let (name, draft) = (name.clone(), state(name.get()));
+    let content = move |cx: &mut ViewCx| {
+        let theme = kit::theme(cx);
+        let (typing, typed, name) = (draft.clone(), draft.clone(), name.clone());
+        let draft = cx.read(&draft);
+        let nothing = draft.is_empty();
+        column([
+            text_field(draft)
+                .placeholder("New name")
+                .on_change(move |text, _| typing.set(text.into())),
+            text("It shows in the field of the window.").foreground(theme.colors.ink_faint),
+            actions([
+                button("Cancel").on_press(|cx| cx.close()),
+                button("Rename")
+                    .primary()
+                    .disabled(nothing)
+                    .on_press(move |cx| {
+                        name.set(typed.get());
+                        cx.close();
+                    }),
+            ]),
+        ])
+        .gap(theme.gap)
+    };
+    dialog("Rename", content).width(300.0)
+}
+
+fn export(delay: &State<String>, level: &State<f32>) -> Dialog {
+    let (delay, level) = (delay.clone(), level.clone());
+    let content = move |cx: &mut ViewCx| {
+        let theme = kit::theme(cx);
+        let (typing, sliding) = (delay.clone(), level.clone());
+        let (first_delay, first_level) = (delay.clone(), level.clone());
+        column([
+            part(
+                "Delay",
+                &theme,
+                [text_field(cx.read(&delay))
+                    .placeholder("Delay of the export")
+                    .trailing(text("ms"))
+                    .on_change(move |text, _| typing.set(text.into()))
+                    .width(120.0)],
+            ),
+            part(
+                "Format",
+                &theme,
+                [select(0, [choice(0, "CSV"), choice(1, "JSON")])
+                    .label("Format")
+                    .width(120.0)],
+            ),
+            part(
+                "Level",
+                &theme,
+                [slider(cx.read(&level), 0.0..=100.0)
+                    .label("Level of the export")
+                    .on_change(move |value, _| sliding.set(value))
+                    .width(200.0)],
+            ),
+            actions([
+                button("Cancel").on_press(|cx| cx.close()),
+                button("Export").primary().on_press(|cx| cx.close()),
+            ])
+            .leading(button("Defaults").on_press(move |_| {
+                first_delay.set("250".into());
+                first_level.set(40.0);
+            })),
+        ])
+        .gap(theme.gap)
+    };
+    dialog("Export", content).width(440.0)
 }
 
 fn main() -> lorius::gfx::Result<()> {
@@ -1009,10 +1024,10 @@ fn main() -> lorius::gfx::Result<()> {
         if let Err(e) = kit::load_fonts(app) {
             eprintln!("fonts: {e}");
         }
-        let options = window("Kit")
+        let kit = window("Kit", Kit)
             .size(660.0, 700.0)
             .min_size(480.0, 240.0)
             .hidden_title_bar(TITLE_BAR);
-        app.open(options, Kit)
+        app.open(kit)
     })
 }

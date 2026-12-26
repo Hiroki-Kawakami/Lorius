@@ -21,7 +21,7 @@ use objc2_foundation::{
 };
 
 use super::window::native;
-use super::{KEY_PANELS, WINDOWS, dispatch, on_main};
+use super::{WINDOWS, dispatch, on_main};
 use crate::behavior::menu::FilledMenu;
 use crate::platform::queue::after_handler;
 use crate::platform::{Event, Key, KeyEvent, MenuEntry, SystemAction, WindowEvent, WindowId};
@@ -82,10 +82,7 @@ pub(super) fn set(mtm: MainThreadMarker, window: WindowId, menus: &[MenuEntry]) 
 
 /// Shows the menus of `window`, or of the one it is a panel of.
 pub(super) fn show_for(mtm: MainThreadMarker, window: WindowId) {
-    let parent = KEY_PANELS.with_borrow(|panels| {
-        let mut panels = panels.iter();
-        panels.find_map(|(&parent, stack)| stack.contains(&window).then_some(parent))
-    });
+    let parent = WINDOWS.with(|windows| windows.try_borrow().ok()?.get(&window)?.panel_of);
     show(mtm, parent.unwrap_or(window));
 }
 

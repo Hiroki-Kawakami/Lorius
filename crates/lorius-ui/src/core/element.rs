@@ -20,6 +20,7 @@ use crate::core::carry::Receive;
 use crate::core::collection::CollectionSpec;
 use crate::core::component::{AnyComponent, EventCx, ViewCx};
 use crate::core::cursor::Cursor;
+use crate::core::dialogs::{Bound, OpenFrom};
 use crate::core::events::{Click, CloseRequest, Drag};
 use crate::core::flyout::{Make, Opens};
 use crate::core::focus::{Focusable, NodeHandle};
@@ -29,6 +30,7 @@ use crate::core::menus::ShownWhile;
 use crate::core::popover::PopoverSpec;
 use crate::core::scroll::Way;
 use crate::core::scrollbar::Scrollbars;
+use crate::core::state::State;
 use crate::core::style::{Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style};
 use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
@@ -66,12 +68,14 @@ pub struct Common {
     pub(crate) value: Option<Rc<str>>,
     pub(crate) tracked: Vec<NodeHandle>,
     pub(crate) attached: Vec<Element>,
+    pub(crate) bound: Vec<Bound>,
 }
 
 impl Common {
     pub(crate) fn over(mut self, under: Self) -> Self {
         self.tracked.extend(under.tracked);
         self.attached.extend(under.attached);
+        self.bound.extend(under.bound);
         Self {
             key: self.key.or(under.key),
             layout: self.layout.over(under.layout),
@@ -80,6 +84,7 @@ impl Common {
             value: self.value.or(under.value),
             tracked: self.tracked,
             attached: self.attached,
+            bound: self.bound,
         }
     }
 }
@@ -245,7 +250,7 @@ macro_rules! common_methods {
             }
         }
 
-        impl<T: Widget + ?Sized> ElementExt for Box<T> {
+        impl<W: Widget + ?Sized> ElementExt for Box<W> {
             $(fn $name(mut self, $($arg: $type),*) -> Self {
                 let $common = self.common_mut();
                 $set;
@@ -287,6 +292,10 @@ common_methods! {
     fn track(handle: &NodeHandle) => |c| c.tracked.push(handle.clone());
     /// Places a [`popover`](crate::popover) with the element, for one that has no children.
     fn attach(popover: Element) => |c| c.attached.push(popover);
+    /// Has `dialog`, a [`dialog`](crate::dialog()) or an [`alert`](crate::alert()), be open for
+    /// as long as `shown` is true and the element is there. It takes no room. When the user or a
+    /// handler closes it, `shown` turns false.
+    fn opens(shown: &State<bool>, dialog: impl OpenFrom) => |c| c.bound.push(Bound::when(shown, dialog));
 
     layout:
 
@@ -391,8 +400,9 @@ interact_methods! {
     fn drag_along(direction: Direction) => |on| on.drag_along = Some(direction);
     fn on_focus(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_focus = Some(Rc::new(handler));
     fn on_blur(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_blur = Some(Rc::new(handler));
-    /// Runs when the user asks to close the window or quit the app. Returning false keeps the
-    /// window, as to ask first; [`EventCx::close_window`] and [`EventCx::quit`] close it later.
+    /// Runs when the user asks to close the window or the dialog the element is in, or to quit
+    /// the app. Returning false keeps it, as to ask first; [`EventCx::close`] or a handle such as
+    /// [`EventCx::window_handle`], and [`EventCx::quit`] close it later.
     fn on_close_request(handler: impl Fn(CloseRequest, &mut EventCx) -> bool + 'static) => |on| on.on_close_request = Some(Rc::new(handler));
     fn focusable(focusable: Focusable) => |on| on.focusable = focusable;
     /// Names a context of the keymap for while the focus is on the element or inside it.
@@ -478,10 +488,10 @@ pub fn spacer() -> Box<Flex> {
 }
 
 /// A row that stands for the title bar of a window opened with
-/// [`hidden_title_bar`](crate::WindowOptions::hidden_title_bar): it is at least as high, its
-/// children keep clear of the system's buttons where it lies under them, and dragging it moves
-/// the window. While bars of the system come over the top in full screen, it moves down over the
-/// content, which shows through it unless it has a background.
+/// [`hidden_title_bar`](crate::NewWindow::hidden_title_bar), or of a [`dialog`](crate::dialog()):
+/// it is at least as high, its children keep clear of the system's buttons where it lies under
+/// them, and dragging it moves the window. While bars of the system come over the top in full
+/// screen, it moves down over the content, which shows through it unless it has a background.
 pub fn title_bar<const N: usize>(children: [Element; N]) -> Box<Flex> {
     let mut bar = row(children).align(Align::Center).window_drag();
     bar.title_bar = true;

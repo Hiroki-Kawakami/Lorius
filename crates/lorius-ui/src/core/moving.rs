@@ -435,7 +435,9 @@ impl Tree {
         let dialogs = self.popovers().into_iter().chain(self.leaving.clone());
         dialogs.fold(None, |under, popover| {
             let NodeKind::Popover(PopoverNode {
-                form: Form::Dialog { scrim, .. },
+                form: Form::Dialog {
+                    scrim: Some(scrim), ..
+                },
                 ..
             }) = &self.node(popover).kind
             else {
@@ -443,10 +445,9 @@ impl Tree {
             };
             let shown = self.panel_pose(popover).map_or(1.0, |pose| pose.opacity);
             if shown >= 1.0 {
-                return *scrim;
+                return Some(*scrim);
             }
-            let color = |of: Option<Color>| of.unwrap_or(Color::TRANSPARENT);
-            let mixed = color(under).mix(color(*scrim), shown);
+            let mixed = under.unwrap_or(Color::TRANSPARENT).mix(*scrim, shown);
             (mixed.a > 0.0).then_some(mixed)
         })
     }
@@ -871,16 +872,18 @@ mod tests {
 
     #[test]
     fn a_dialog_grows_and_fades_with_its_window() {
-        let mut test = show(|value, _| {
-            let content = square(RED)
-                .size(40.0, 40.0)
-                .animate(appear(even(), |f| f.opacity(0.0).scale(0.5)))
-                .animate(disappear(even(), |f| f.opacity(0.0)));
-            let mut all = row([]);
-            if value == 1 {
-                all = all.children([dialog("Ask", content.into_element()).scrim(WHITE)]);
-            }
-            all.into_element()
+        let shown = state(false);
+        let showing = shown.clone();
+        let mut test = show(move |value, _| {
+            showing.set(value == 1);
+            let content = |_: &mut ViewCx| {
+                square(RED)
+                    .size(40.0, 40.0)
+                    .animate(appear(even(), |f| f.opacity(0.0).scale(0.5)))
+                    .animate(disappear(even(), |f| f.opacity(0.0)))
+            };
+            let ask = alert(content).scrim(|_| WHITE);
+            row([]).opens(&showing, ask).into_element()
         });
         let panel = |test: &Test| {
             let panels = test.app.panels();
@@ -899,7 +902,7 @@ mod tests {
         test.wait(60);
         assert_eq!((panel(&test), test.light(5.0, 5.0)), (Some(40.0), 255));
         test.set(0);
-        assert_eq!(test.app.count("dialog"), 0);
+        assert_eq!((test.app.count("alert"), shown.get()), (0, false));
         test.wait(50);
         assert_eq!(panel(&test), Some(40.0));
         between(20, test.light(5.0, 5.0), 235);

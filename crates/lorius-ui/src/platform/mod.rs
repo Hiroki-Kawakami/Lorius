@@ -40,53 +40,15 @@ use crate::text::lines::{Lines, Spot};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct WindowId(pub(crate) u64);
 
-/// How a window opens; made by [`window`].
+/// How a window opens.
 #[derive(Debug, Clone)]
-pub struct WindowOptions {
+pub(crate) struct WindowOptions {
     pub(crate) title: String,
     pub(crate) size: Size,
     pub(crate) min_size: Size,
     pub(crate) resizable: bool,
+    /// The height of the band the system's buttons lie in where the content reaches under them.
     pub(crate) title_bar: Option<f32>,
-}
-
-/// A window titled `title`, to open with [`App::open`](crate::App::open).
-pub fn window(title: impl Into<String>) -> WindowOptions {
-    WindowOptions {
-        title: title.into(),
-        size: Size {
-            width: 640.0,
-            height: 480.0,
-        },
-        min_size: Size::default(),
-        resizable: true,
-        title_bar: None,
-    }
-}
-
-impl WindowOptions {
-    pub fn size(mut self, width: f32, height: f32) -> Self {
-        self.size = Size { width, height };
-        self
-    }
-
-    pub fn min_size(mut self, width: f32, height: f32) -> Self {
-        self.min_size = Size { width, height };
-        self
-    }
-
-    pub fn resizable(mut self, resizable: bool) -> Self {
-        self.resizable = resizable;
-        self
-    }
-
-    /// Does without the system's title bar: the content fills the window up to the top. The
-    /// system's buttons lie over it in a band of `height`, which counts to the safe area. See
-    /// [`title_bar`](crate::title_bar) for what to put there.
-    pub fn hidden_title_bar(mut self, height: f32) -> Self {
-        self.title_bar = Some(height);
-        self
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -215,10 +177,13 @@ pub(crate) struct MenuEntry {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Panel {
-    /// Drawn by the app alone, and never taking the keyboard.
-    Popover,
-    /// In the system's frame, taking the keyboard.
-    Dialog { title: String, closable: bool },
+    /// Drawn by the app alone, never taking the keyboard, and just above `over`: the window or
+    /// a dialog of it.
+    Popover { over: WindowId },
+    /// In the system's frame, for the user to move and close.
+    Dialog { title: String },
+    /// In the system's frame, staying where it is and without a close button.
+    Alert { title: String },
 }
 
 /// How a panel shows, with all the system draws of it.
@@ -372,6 +337,8 @@ pub(crate) enum WindowEvent {
     Redraw,
     /// The user asked to close the window, which stays until the app closes it.
     CloseRequested,
+    /// The window has the keyboard now.
+    BecameKey,
     /// The window moved on the screen, by itself or with its parent.
     Moved,
     PointerMoved(Pointer),
@@ -625,11 +592,21 @@ pub(crate) trait Platform {
     /// is as large as `frame` all along.
     fn place_panel(&self, parent: WindowId, panel: WindowId, frame: Rect, pose: PanelPose);
 
-    /// Gives the keyboard of a dialog that is about to go to what is under it, and has it take no
-    /// input any more.
+    /// Has a dialog that is about to go take no input any more.
     fn retire_panel(&self, panel: WindowId);
 
-    /// The height of the title bar of a closable dialog, and its buttons.
+    /// Keeps the keyboard from `window`, or a dialog of one, and the user from resizing or
+    /// closing it, for as long as it is `blocked`. Where the user may still move it, pointer
+    /// events on its content go on coming.
+    fn set_blocked(&self, window: WindowId, blocked: bool);
+
+    /// Moves the keyboard to `window`, or a dialog of one, from another of the same window.
+    fn set_key(&self, window: WindowId);
+
+    /// Puts a dialog over the others of its window, leaving the keyboard where it is.
+    fn raise_panel(&self, panel: WindowId);
+
+    /// The height of the title bar of a dialog, and its buttons.
     fn dialog_title_bar(&self) -> (f32, Controls);
 
     /// The part of the screen under `window` that windows may use, in its coordinates.
@@ -668,7 +645,8 @@ pub(crate) trait Platform {
 
     fn close_window(&self, window: WindowId);
 
-    /// Brings `window` to the front with the keyboard, and the app with it.
+    /// Brings `window`, or a dialog with its window, to the front with the keyboard, and the app
+    /// with it.
     fn activate_window(&self, window: WindowId);
 
     /// Moves the window with the pointer, for a button that just went down on it.

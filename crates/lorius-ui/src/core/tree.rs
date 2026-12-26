@@ -18,11 +18,12 @@ use lorius_gfx::{Point, Rect};
 use crate::behavior::field::Field;
 use crate::behavior::text_select::TextSelection;
 use crate::core::animation::Moving;
+use crate::core::app::Token;
 use crate::core::arrange::Arrange;
 use crate::core::carry::Carried;
 use crate::core::collection::CollectionNode;
 use crate::core::component::{AnyComponent, EventCx, InitCx, ViewCx, WindowInfo};
-use crate::core::dialogs::OpenDialog;
+use crate::core::dialogs::{Back, Bound, OpenDialog};
 use crate::core::element::{
     BuiltKind, CloseHandler, Common, DrawFn, Element, Interaction, Kind, Spec,
 };
@@ -122,7 +123,7 @@ pub(crate) struct Node {
     /// Popovers placed with the node.
     pub(crate) attached: Vec<usize>,
     pub(crate) shown: Option<Shown>,
-    /// Those a handler showed, on a component's own node.
+    /// Those its states show, and on a component's own node those a handler opened.
     pub(crate) dialogs: Vec<OpenDialog>,
     /// Set where the node is a whole item of a collection that takes presses on it: whether that
     /// is selected.
@@ -401,7 +402,7 @@ pub(crate) struct Tree {
     pub(crate) paint_dirty: bool,
     components: HashMap<ComponentId, Slot>,
     next_component: ComponentId,
-    next_popover: u64,
+    pub(crate) next_popover: u64,
     pub(crate) dirty: Rc<Dirty>,
     pub(crate) requests: Rc<Requests>,
     pub(crate) window: WindowInfo,
@@ -428,8 +429,16 @@ pub(crate) struct Tree {
     pub(crate) focus_return: Option<NodeHandle>,
     /// Where the focus was as a context menu opened, to give it back.
     pub(crate) menu_return: Option<usize>,
-    /// The same for each dialog a handler showed.
-    pub(crate) dialog_returns: HashMap<usize, usize>,
+    /// The same for each dialog.
+    pub(crate) dialog_returns: HashMap<usize, Back>,
+    /// Of a dialog that had the keyboard as it closed.
+    pub(crate) dialog_left: Option<Back>,
+    /// The dialog the focus was in last, unless that was the window itself. See
+    /// [`key_dialog`](Self::key_dialog).
+    pub(crate) keyed: Option<usize>,
+    /// By dialog, and without one for the window itself, where in it the focus was last.
+    pub(crate) kept_focus: HashMap<Option<usize>, usize>,
+    pub(crate) token: Token,
     /// The node something is being made for to open.
     pub(crate) opening: Option<usize>,
     /// What was typed to find an item of a menu, and when the last of it was.
@@ -517,6 +526,10 @@ impl Tree {
             focus_return: None,
             menu_return: None,
             dialog_returns: HashMap::new(),
+            dialog_left: None,
+            keyed: None,
+            kept_focus: HashMap::new(),
+            token: Token::default(),
             opening: None,
             typed: Default::default(),
             focus_item: None,
@@ -569,10 +582,13 @@ impl Tree {
     }
 
     /// Shows `component` as the whole window.
-    pub(crate) fn show(&mut self, component: Rc<dyn AnyComponent>) {
+    pub(crate) fn show(&mut self, component: Rc<dyn AnyComponent>, key: Option<u64>) {
         let spec = Spec {
             kind: Kind::Component(component),
-            common: Common::default(),
+            common: Common {
+                key,
+                ..Common::default()
+            },
             look: Look::default(),
             interaction: Interaction::default(),
         };
@@ -806,8 +822,12 @@ impl Tree {
         if let Some(bar) = &mut self.bar {
             bar.back.take_if(|back| *back == index);
         }
+        self.keyed.take_if(|dialog| *dialog == index);
+        self.kept_focus
+            .retain(|&dialog, focus| dialog != Some(index) && *focus != index);
         self.dialog_returns
-            .retain(|&dialog, back| dialog != index && *back != index);
+            .retain(|&dialog, back| dialog != index && back.stays_without(index));
+        self.dialog_left.take_if(|back| !back.stays_without(index));
         for handle in &tracked {
             detach(handle, index);
         }
@@ -933,8 +953,10 @@ impl Tree {
                 self.next_popover += 1;
                 let node = PopoverNode {
                     serial: self.next_popover,
+                    order: self.next_popover,
                     form: spec.form,
                     on_dismiss: spec.on_dismiss,
+                    placed: false,
                     moved: Point::default(),
                 };
                 (NodeKind::Popover(node), vec![spec.content])
@@ -992,8 +1014,9 @@ impl Tree {
                 index
             }
         };
-        let attached = self.dress(index, common, look, interaction);
+        let (attached, bound) = self.dress(index, common, look, interaction);
         self.reconcile_attached(index, attached, text_style, owner);
+        self.reconcile_bound(index, bound, owner);
         if !is_collection {
             self.reconcile_children(index, child_elements, text_style, owner);
             self.set_mark(index, marked);
@@ -1020,7 +1043,7 @@ impl Tree {
         common: Common,
         look: Look,
         mut on: Interaction,
-    ) -> Vec<Element> {
+    ) -> (Vec<Element>, Vec<Bound>) {
         if on.window_menu_bar {
             self.window_bar = Some(index);
         } else if on.menus.is_some() && matches!(self.node(index).kind, NodeKind::Empty) {
@@ -1075,7 +1098,7 @@ impl Tree {
         self.layout_dirty |= relayout || shows;
         self.paint_dirty |= repaint;
         self.track(index, common.tracked);
-        common.attached
+        (common.attached, common.bound)
     }
 
     fn reconcile_attached(
@@ -1143,6 +1166,7 @@ impl Tree {
         owner: Option<ComponentId>,
     ) -> usize {
         let attached = std::mem::take(&mut common.attached);
+        let bound = std::mem::take(&mut common.bound);
         let given = Given {
             layout: common.layout,
             role: common.role,
@@ -1159,10 +1183,13 @@ impl Tree {
                 self.components[&id].component.component_type() == component.component_type();
             (node.key == common.key && same_type).then_some((index, id))
         });
+        let depth = owner.map_or(0, |owner| self.components[&owner].depth + 1);
         let index = match kept {
             Some((index, id)) => {
                 let dirty = self.dirty.contains(id);
                 let slot = self.components.get_mut(&id).expect("live component");
+                // A dialog may have gone over to another component.
+                (slot.parent, slot.depth) = (owner, depth);
                 let rebuild = dirty
                     || slot.text_style != inherited
                     || slot.given.layout != given.layout
@@ -1194,7 +1221,7 @@ impl Tree {
                     given,
                     node: index,
                     parent: owner,
-                    depth: owner.map_or(0, |owner| self.components[&owner].depth + 1),
+                    depth,
                     text_style: inherited,
                     reads: Vec::new(),
                     provided: HashMap::new(),
@@ -1212,8 +1239,22 @@ impl Tree {
         };
         if let Some(owner) = owner {
             self.reconcile_attached(index, attached, inherited, owner);
+            self.reconcile_bound(index, bound, owner);
         }
         index
+    }
+
+    /// The component whose own node `index` is.
+    pub(crate) fn component_of(&self, index: usize) -> Option<ComponentId> {
+        match self.node(index).kind {
+            NodeKind::Component(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Of text in what component `id` is in.
+    pub(crate) fn text_style_of(&self, id: ComponentId) -> TextStyle {
+        self.components[&id].text_style
     }
 
     /// Runs the component's view and matches it against what its last view left.
@@ -1284,8 +1325,8 @@ impl Tree {
         }
     }
 
-    /// What the pointer at `point` reaches into: the popover there, else the topmost dialog,
-    /// else the root.
+    /// What the pointer at `point` reaches into: the popover there, else the dialog that blocks
+    /// the rest, else the root.
     pub(crate) fn pointer_root(&self, point: Point) -> Option<usize> {
         let popover = self
             .active_popovers()
@@ -1297,6 +1338,12 @@ impl Tree {
     /// The nodes at `point`, each inside the one before, the topmost where siblings overlap. A
     /// child in front that takes no input does not hide the one behind it that does.
     pub(crate) fn path_at(&self, point: Point) -> Vec<usize> {
+        let root = self.pointer_root(point);
+        root.map_or(Vec::new(), |root| self.path_in(root, point))
+    }
+
+    /// As [`path_at`](Self::path_at), in `root` whether or not that takes input.
+    fn path_in(&self, root: usize, point: Point) -> Vec<usize> {
         fn visit(tree: &Tree, index: usize, point: Point, path: &mut Vec<usize>) -> bool {
             let node = tree.node(index);
             if let NodeKind::Empty = node.kind {
@@ -1329,9 +1376,6 @@ impl Tree {
             path.extend(fallback.into_iter().flatten());
             taken
         }
-        let Some(root) = self.pointer_root(point) else {
-            return Vec::new();
-        };
         let lowered = self.lowered.iter().copied().rfind(|&bar| {
             self.root == Some(root) && self.is_live(bar) && self.node(bar).frame.contains(point)
         });
@@ -1474,7 +1518,17 @@ impl Tree {
 
     /// Whether a press at `point` moves the window it is in.
     pub(crate) fn drags_window(&self, point: Point) -> bool {
-        let path = self.path_at(point);
+        let root = self.pointer_root(point);
+        root.is_some_and(|root| self.drags_from(root, point))
+    }
+
+    /// Whether a press at `point` of `root`, the window's own or a dialog, moves that. It does
+    /// so under a dialog that blocks it as well.
+    pub(crate) fn drags_from(&self, root: usize, point: Point) -> bool {
+        let path = self.path_in(root, point);
+        if path.first().is_some_and(|&root| self.is_alert(root)) {
+            return false;
+        }
         path.into_iter()
             .rfind(|&i| self.node(i).takes_pointer() || self.node(i).on.window_drag)
             .is_some_and(|i| !self.node(i).takes_pointer())
@@ -1494,24 +1548,32 @@ impl Tree {
         }
     }
 
-    /// Asks every [`on_close_request`](crate::InteractExt::on_close_request) whether the window
-    /// may close; any can refuse.
-    pub(crate) fn may_close(&mut self, request: CloseRequest) -> bool {
+    /// Asks every [`on_close_request`](crate::InteractExt::on_close_request) in the window, or in
+    /// `dialog`, whether that may close; any can refuse.
+    pub(crate) fn may_close(&mut self, request: CloseRequest, dialog: Option<usize>) -> bool {
         let handlers: Vec<(usize, CloseHandler)> = self
             .nodes
             .iter()
             .enumerate()
             .filter_map(|(index, node)| Some((index, node.as_ref()?.on.on_close_request.clone()?)))
+            .filter(|(index, _)| dialog.is_none_or(|dialog| self.path_to(*index).contains(&dialog)))
             .collect();
-        let mut cx = EventCx::default();
+        let mut cx = self.event_cx(None);
         let mut allowed = true;
         for (index, handler) in handlers {
-            cx.from = Some(index);
-            allowed &= handler(request, &mut cx);
+            if self.is_live(index) {
+                cx.from = Some(index);
+                allowed &= handler(request, &mut cx);
+                self.follow(&mut cx);
+            }
         }
-        self.follow(&mut cx);
         self.apply_focus_request(true);
-        allowed || cx.close
+        allowed || cx.close_window
+    }
+
+    /// For a handler of node `from`, or without one of where the focus is.
+    pub(crate) fn event_cx(&self, from: Option<usize>) -> EventCx {
+        EventCx::new(from, &self.token)
     }
 }
 
@@ -1552,10 +1614,11 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
         }
         (NodeKind::Popover(old), NodeKind::Popover(new)) => {
             let changed = old.form != new.form;
-            let (moved, serial) = (old.moved, old.serial);
             *old = PopoverNode {
-                serial,
-                moved,
+                serial: old.serial,
+                order: old.order,
+                placed: old.placed,
+                moved: old.moved,
                 ..new
             };
             changed

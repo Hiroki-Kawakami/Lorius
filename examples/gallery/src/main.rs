@@ -164,10 +164,10 @@ impl Component for Gallery {
             .grow(1.0)
             .min_height(0.0)
             .shrink(1.0),
-            self.dialog(s, colors, cx),
         ])
         .background(colors.ground)
         .foreground(colors.text)
+        .opens(&s.dialog, ask_name(s, colors))
     }
 }
 
@@ -293,28 +293,27 @@ impl Gallery {
         .height(20.0)
         .on_drag(move |drag, _| sliding.set((drag.position.x / drag.size.width).clamp(0.0, 1.0)))
     }
+}
 
-    fn dialog(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
-        if !cx.read(&s.dialog) {
-            return empty();
-        }
-        let (typed, cancelled, dismissed) = (s.name.clone(), s.dialog.clone(), s.dialog.clone());
-        let (greeting, name, open) = (s.greeting.clone(), s.name.clone(), s.dialog.clone());
-        let confirm = move || {
-            greeting.set(format!("Hello, {}", name.get()));
-            open.set(false);
-        };
-        let confirmed = confirm.clone();
-        let content = column([
+fn ask_name(s: &GalleryState, colors: Colors) -> Dialog {
+    let (name, greeting) = (s.name.clone(), s.greeting.clone());
+    dialog("Your name", move |cx| {
+        let (typed, given, greeting) = (name.clone(), name.clone(), greeting.clone());
+        column([
             text("Who are you?").text_style(TextStyle {
                 weight: 600,
                 ..TextStyle::default()
             }),
-            field(cx.read(&s.name), "Your name", colors)
+            field(cx.read(&name), "Your name", colors)
                 .on_change(move |text, _| typed.set(text.into())),
             row([
-                button("Cancel", colors, move |_| cancelled.set(false)),
-                button("OK", colors, move |_| confirm()),
+                button("Cancel", colors, |cx| cx.close()),
+                boxed("OK", colors)
+                    .on_press(move |cx| {
+                        greeting.set(format!("Hello, {}", given.get()));
+                        cx.close();
+                    })
+                    .confirms(),
             ])
             .justify(Justify::End)
             .gap(8.0),
@@ -325,12 +324,7 @@ impl Gallery {
         .safe_area()
         .background(colors.ground)
         .foreground(colors.text)
-        .on_action(move |_: &action::Confirm, _| confirmed());
-        dialog("Your name", content)
-            .closable()
-            .scrim(Color::rgb(0x000000).alpha(0.25))
-            .on_dismiss(move |_| dismissed.set(false))
-    }
+    })
 }
 
 fn menu_items(names: &[&str], colors: Colors) -> Element {
@@ -340,7 +334,7 @@ fn menu_items(names: &[&str], colors: Colors) -> Element {
             .padding_xy(10.0, 4.0)
             .radius(4.0)
             .when(Condition::FOCUSED, |v| v.background(colors.line))
-            .on_press(|cx| cx.close_popover())
+            .on_press(|cx| cx.close())
             .focusable(Focusable::TabAndHover)
     };
     column([])
@@ -381,10 +375,10 @@ fn draw_wave(painter: &mut Painter, size: Size, colors: Colors) {
 
 fn main() -> lorius::gfx::Result<()> {
     run(|app| {
-        let options = window("Gallery")
+        let gallery = window("Gallery", Gallery)
             .size(720.0, 520.0)
             .min_size(480.0, 320.0)
             .hidden_title_bar(TITLE_BAR);
-        app.open(options, Gallery)
+        app.open(gallery)
     })
 }

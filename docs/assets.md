@@ -44,7 +44,7 @@ fn main() -> lorius::gfx::Result<()> {
         if let Err(e) = assets::load(app) {
             eprintln!("assets: {e}");
         }
-        app.open(window("Notes"), Main)
+        app.open(window("Notes", Main))
     })
 }
 ```

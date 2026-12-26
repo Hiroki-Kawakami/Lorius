@@ -59,7 +59,10 @@ impl Tree {
             NodeKind::Popover(PopoverNode {
                 form: Form::Dialog { title, .. },
                 ..
-            }) => ("dialog", title.as_str()),
+            }) => match title {
+                Some(title) => ("dialog", title.as_str()),
+                None => ("alert", ""),
+            },
             _ => ("popover", ""),
         };
         let mut children = Vec::new();

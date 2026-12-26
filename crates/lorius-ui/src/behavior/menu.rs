@@ -118,7 +118,7 @@ impl MenuItem {
 
     /// Does what the item is for, and takes the menu away. For what shows menus.
     pub fn choose(&self, cx: &mut EventCx) {
-        cx.close_popover();
+        cx.close();
         if let Some(action) = &self.action {
             cx.sent = Some(Rc::clone(action));
         }

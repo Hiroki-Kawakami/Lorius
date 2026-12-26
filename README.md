@@ -48,7 +48,7 @@ fn main() -> lorius::gfx::Result<()> {
         if let Err(e) = kit::load_fonts(app) {
             eprintln!("fonts: {e}");
         }
-        app.open(window("Counter").size(320.0, 120.0), Counter)
+        app.open(window("Counter", Counter).size(320.0, 120.0))
     })
 }
 ```

@@ -266,7 +266,9 @@ impl Component for Tall {
             row([text("Low")]).size(120.0, 20.0).drop_down(list),
             row([]).height(300.0),
             row([]).label("end").height(50.0).context_menu(|_| {
-                let ask = |cx: &mut EventCx| cx.show_dialog(|_| dialog("Sure?", text("Sure?")));
+                let ask = |cx: &mut EventCx| {
+                    cx.open(dialog("Sure?", |_| text("Sure?")));
+                };
                 line(item("Ask").on_choose(ask))
             }),
         ]);

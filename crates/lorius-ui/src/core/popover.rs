@@ -3,8 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-//! Popovers and dialogs: content shown over the window, in windows of the system's own, which
-//! may reach outside it.
+//! Popovers, and dialogs as far as they are such: content shown over the window, in windows of
+//! the system's own, which may reach outside it.
 
 use std::rc::Rc;
 
@@ -12,6 +12,7 @@ use lorius_gfx::{Color, Point, Rect, Size};
 
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{Built, Common, Element, EventHandler, Kind, Widget};
+use crate::core::events::CloseRequest;
 use crate::core::flyout::How;
 use crate::core::focus::NodeHandle;
 use crate::core::geometry::{Insets, SafeArea};
@@ -55,8 +56,10 @@ pub(crate) enum Form {
         fit_width: bool,
     },
     Dialog {
-        title: String,
-        closable: bool,
+        /// `None` for an alert.
+        title: Option<String>,
+        /// What lies under it takes no input.
+        modal: bool,
         scrim: Option<Color>,
     },
 }
@@ -65,9 +68,13 @@ pub(crate) enum Form {
 pub(crate) struct PopoverNode {
     /// Higher than those of the ones made before it.
     pub(crate) serial: u64,
+    /// Of a dialog, higher than those of the ones it is over.
+    pub(crate) order: u64,
     pub(crate) form: Form,
     pub(crate) on_dismiss: Option<EventHandler>,
-    /// How far the user moved a dialog from where layout puts it.
+    /// Of a dialog, whether it has kept clear of the others.
+    pub(crate) placed: bool,
+    /// How far a dialog is from the middle of the window.
     pub(crate) moved: Point,
 }
 
@@ -132,99 +139,56 @@ impl Widget for Popover {
     }
 }
 
-pub struct Dialog {
-    common: Common,
-    title: String,
-    closable: bool,
-    scrim: Option<Color>,
-    on_dismiss: Option<EventHandler>,
-    content: Element,
-}
-
-/// `content` in a window of its own over the middle of the window, for as long as a view places
-/// it, or shown by a handler with [`show_dialog`](EventCx::show_dialog). What is under it takes
-/// neither the pointer nor the keyboard.
-///
-/// The focus moves to its first text field, or to the dialog itself. Wherever it is in there,
-/// Enter sends [`Confirm`](crate::action::Confirm), which presses what
-/// [`confirms`](crate::InteractExt::confirms); Space presses what has the focus. Escape asks
-/// [`on_dismiss`](Dialog::on_dismiss) to take it away. It is as large as its content, unless
-/// `width`, `min_width` or `max_width` is set on it.
-pub fn dialog(title: impl Into<String>, content: Element) -> Box<Dialog> {
-    Box::new(Dialog {
-        common: Common::default(),
-        title: title.into(),
-        closable: false,
-        scrim: None,
-        on_dismiss: None,
-        content,
-    })
-}
-
-impl Dialog {
-    pub fn on_dismiss(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
-        self.on_dismiss = Some(Rc::new(handler));
-        self
-    }
-
-    /// Shows the system's close button over the top of the content, which counts to the
-    /// dialog's safe area; see [`title_bar`](crate::title_bar). It does what Escape does.
-    pub fn closable(mut self: Box<Self>) -> Box<Self> {
-        self.closable = true;
-        self
-    }
-
-    /// Covers the window under the dialog with `color`.
-    pub fn scrim(mut self: Box<Self>, color: Color) -> Box<Self> {
-        self.scrim = Some(color);
-        self
-    }
-}
-
-impl Widget for Dialog {
-    fn common_mut(&mut self) -> &mut Common {
-        &mut self.common
-    }
-
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
-        Built::node(Kind::Popover(PopoverSpec {
-            form: Form::Dialog {
-                title: self.title,
-                closable: self.closable,
-                scrim: self.scrim,
-            },
-            on_dismiss: self.on_dismiss,
-            content: self.content,
-        }))
-    }
-}
-
 impl Tree {
-    /// The popovers and dialogs shown, bottom to top: each after the one it was placed in, and
-    /// those handlers showed after the others, in the order they were.
+    /// The popovers and dialogs shown, bottom to top. Popovers are over all dialogs but one that
+    /// blocks what is under it, each after the one it was placed in.
     pub(crate) fn popovers(&self) -> Vec<usize> {
-        fn visit(tree: &Tree, index: usize, out: &mut Vec<usize>, later: &mut Vec<usize>) {
+        fn visit(tree: &Tree, index: usize, popovers: &mut Vec<usize>, dialogs: &mut Vec<usize>) {
             let node = tree.node(index);
-            if let NodeKind::Popover(_) = node.kind {
-                out.push(index);
+            if tree.is_popover(index) && !tree.is_dialog(index) {
+                popovers.push(index);
             }
             for &child in node.children.iter().chain(&node.attached) {
-                visit(tree, child, out, later);
+                visit(tree, child, popovers, dialogs);
             }
             if let Some(shown) = node.shown {
-                visit(tree, shown.popover, out, later);
+                visit(tree, shown.popover, popovers, dialogs);
             }
-            later.extend(node.dialogs.iter().map(|dialog| dialog.popover));
+            dialogs.extend(node.dialogs.iter().map(|dialog| dialog.popover));
         }
         let mut out = Vec::new();
-        let mut later = Vec::new();
+        let mut popovers = Vec::new();
+        let mut dialogs = Vec::new();
         let mut next = self.root;
         while let Some(index) = next {
-            visit(self, index, &mut out, &mut later);
-            let first = (0..later.len()).min_by_key(|&at| self.serial(later[at]));
-            next = first.map(|at| later.swap_remove(at));
+            if self.is_dialog(index) {
+                if self.blocks(index) {
+                    out.append(&mut popovers);
+                }
+                out.push(index);
+            }
+            visit(self, index, &mut popovers, &mut dialogs);
+            let first = (0..dialogs.len()).min_by_key(|&at| self.order(dialogs[at]));
+            next = first.map(|at| dialogs.swap_remove(at));
         }
+        out.append(&mut popovers);
         out
+    }
+
+    fn order(&self, index: usize) -> u64 {
+        match &self.node(index).kind {
+            NodeKind::Popover(popover) => popover.order,
+            _ => 0,
+        }
+    }
+
+    /// Puts dialog `index` over the others that the user can turn to.
+    pub(crate) fn raise(&mut self, index: usize) {
+        self.next_popover += 1;
+        let order = self.next_popover;
+        if let NodeKind::Popover(popover) = &mut self.node_mut(index).kind {
+            popover.order = order;
+        }
     }
 
     /// Tells popover `index` from others that had or will have its index.
@@ -256,24 +220,93 @@ impl Tree {
         )
     }
 
-    /// The topmost dialog: what lies under it takes no input.
-    pub(crate) fn modal(&self) -> Option<usize> {
-        self.popovers().into_iter().rfind(|&p| self.is_dialog(p))
+    /// Puts dialog `index` over the others that the same dialog blocks. Returns it with all that
+    /// is over it then, bottom to top.
+    pub(crate) fn raise_blocked(&mut self, index: usize) -> Vec<usize> {
+        let mut dialogs = self.popovers();
+        dialogs.retain(|&p| self.is_dialog(p));
+        let at = dialogs.iter().position(|&p| p == index);
+        let mut over = dialogs.split_off(at.map_or(dialogs.len(), |at| at + 1));
+        let blocker = over.iter().position(|&p| self.blocks(p));
+        let mut raised = vec![index];
+        raised.extend(over.drain(blocker.unwrap_or(over.len())..));
+        for &dialog in &raised {
+            self.raise(dialog);
+        }
+        raised
     }
 
-    /// The popovers that take input: from the topmost dialog up, or all without one.
+    /// Whether what lies under popover `index` takes no input.
+    fn blocks(&self, index: usize) -> bool {
+        matches!(
+            &self.node(index).kind,
+            NodeKind::Popover(PopoverNode {
+                form: Form::Dialog { modal: true, .. },
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn is_alert(&self, index: usize) -> bool {
+        matches!(
+            &self.node(index).kind,
+            NodeKind::Popover(PopoverNode {
+                form: Form::Dialog { title: None, .. },
+                ..
+            })
+        )
+    }
+
+    /// The innermost dialog around node `index`, or itself.
+    pub(crate) fn dialog_around(&self, index: usize) -> Option<usize> {
+        let path = self.path_to(index);
+        path.into_iter().rfind(|&i| self.is_dialog(i))
+    }
+
+    /// The topmost dialog that what lies under takes no input.
+    pub(crate) fn modal(&self) -> Option<usize> {
+        self.popovers().into_iter().rfind(|&p| self.blocks(p))
+    }
+
+    /// The popovers that take input: from the topmost dialog that blocks the rest up, or all
+    /// without one.
     pub(crate) fn active_popovers(&self) -> Vec<usize> {
         let mut popovers = self.takers();
-        if let Some(at) = popovers.iter().rposition(|&p| self.is_dialog(p)) {
+        if let Some(at) = popovers.iter().rposition(|&p| self.blocks(p)) {
             popovers.drain(..at);
         }
         popovers
     }
 
+    /// The topmost popover that is not a dialog, or else [`modal`](Self::modal).
+    pub(crate) fn top(&self) -> Option<usize> {
+        let top = self.takers().last().copied();
+        top.filter(|&top| !self.is_dialog(top))
+            .or_else(|| self.modal())
+    }
+
+    /// The dialog that has the keyboard, unless the window itself does.
+    pub(crate) fn key_dialog(&self) -> Option<usize> {
+        let active =
+            |dialog: &usize| self.is_live(*dialog) && self.active_popovers().contains(dialog);
+        self.keyed.filter(active).or_else(|| self.modal())
+    }
+
+    /// Takes that the user moved the keyboard to `dialog`, or without one to the window itself:
+    /// the focus goes to where it last was there.
+    pub(crate) fn take_key(&mut self, dialog: Option<usize>) {
+        let kept = self.kept_focus.get(&dialog).copied();
+        if let Some(dialog) = dialog {
+            self.raise(dialog);
+        }
+        self.keyed = dialog;
+        self.return_focus(kept.or(dialog));
+    }
+
     /// The topmost popover, if it is not a dialog and `point` is neither on it nor on the menus
     /// it came out of.
     pub(crate) fn popover_away_from(&self, point: Point) -> Option<usize> {
-        let top = *self.takers().last()?;
+        let top = self.top()?;
         let root = self.pointer_root(point);
         let on_it = root.is_some_and(|root| self.menus_from(top).contains(&root));
         (!self.is_dialog(top) && !on_it).then_some(top)
@@ -287,22 +320,55 @@ impl Tree {
             self.close_flyout(opener);
             return true;
         }
+        if self.is_dialog(index) {
+            if self.may_close(CloseRequest::Dialog, Some(index)) && self.is_live(index) {
+                self.close_dialog(index);
+            }
+            return true;
+        }
         let NodeKind::Popover(node) = &self.node(index).kind else {
             return true;
         };
-        let mut cx = EventCx {
-            from: Some(index),
-            ..EventCx::default()
-        };
-        let own = self.is_from_handler(index);
-        match node.on_dismiss.clone() {
-            Some(handler) => handler(&mut cx),
-            None => cx.close_popover = own,
+        let on_dismiss = node.on_dismiss.clone();
+        let mut cx = self.event_cx(Some(index));
+        if let Some(handler) = on_dismiss {
+            handler(&mut cx);
         }
-        // One that a view placed would be asked again.
-        cx.close_popover &= own;
+        // It would be asked again.
+        cx.closes = false;
         self.follow(&mut cx);
-        !cx.close
+        !cx.close_window
+    }
+
+    /// How far a dialog of `size` that has yet to show is to be from the middle of `window`, to
+    /// leave the title bars of those already there in sight.
+    fn step_aside(&self, window: Size, size: Size) -> Point {
+        let step = self.dialog_title_bar.0;
+        let whole = Rect::new(0.0, 0.0, window.width, window.height);
+        let area = self.screen.unwrap_or(whole);
+        let mut there: Vec<Point> = Vec::new();
+        for index in self.popovers() {
+            if let NodeKind::Popover(node) = &self.node(index).kind
+                && node.placed
+                && !self.is_alert(index)
+            {
+                there.push(node.moved);
+            }
+        }
+        let mut by = Point::default();
+        while there
+            .iter()
+            .any(|at| (at.x - by.x).abs() < 1.0 && (at.y - by.y).abs() < 1.0)
+        {
+            by.x += step;
+            by.y += step;
+            let right = (window.width + size.width) / 2.0 + by.x;
+            let bottom = (window.height + size.height) / 2.0 + by.y;
+            if step <= 0.0 || right > area.x + area.width || bottom > area.y + area.height {
+                return Point::default();
+            }
+        }
+        by
     }
 
     /// Moves dialog `index` as the user dragged it.
@@ -320,14 +386,15 @@ impl Pass<'_> {
         let NodeKind::Popover(node) = &self.tree.node(index).kind else {
             return;
         };
-        let (form, moved) = (node.form.clone(), node.moved);
+        let (form, placed, mut moved) = (node.form.clone(), node.placed, node.moved);
         let Some(&content) = self.tree.node(index).children.first() else {
             return;
         };
         let (frame, reach) = match form {
-            Form::Dialog { closable, .. } => {
+            Form::Dialog { title, .. } => {
                 let mut reach = Reach::default();
-                if closable {
+                let is_alert = title.is_none();
+                if !is_alert {
                     let (height, controls) = self.tree.dialog_title_bar;
                     reach.controls = controls;
                     reach.area = SafeArea {
@@ -347,6 +414,12 @@ impl Pass<'_> {
                 };
                 let mut size = self.measure(content, Offer::within(room), reach);
                 size.width = own.unwrap_or(size.width.max(least)).min(window.width);
+                if !placed && !is_alert {
+                    moved = self.tree.step_aside(window, size);
+                }
+                if let NodeKind::Popover(node) = &mut self.tree.node_mut(index).kind {
+                    (node.placed, node.moved) = (true, moved);
+                }
                 let x = ((window.width - size.width) / 2.0).round() + moved.x;
                 let y = ((window.height - size.height) / 2.0).round() + moved.y;
                 (Rect::new(x, y, size.width, size.height), reach)

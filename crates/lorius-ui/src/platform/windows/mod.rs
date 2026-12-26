@@ -44,7 +44,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PWSTR, w};
 
@@ -72,8 +72,6 @@ thread_local! {
     /// Not dropped as the process ends: letting go of what the system made can hang then.
     static WINDOWS: RefCell<ManuallyDrop<BTreeMap<WindowId, OpenWindow>>> =
         const { RefCell::new(ManuallyDrop::new(BTreeMap::new())) };
-    /// By parent, the panels that take the keyboard, bottom to top.
-    static KEY_PANELS: RefCell<BTreeMap<WindowId, Vec<WindowId>>> = const { RefCell::new(BTreeMap::new()) };
     /// The key going down now, for the system to turn into text if the app leaves it.
     static KEY_DOWN: Cell<Option<MSG>> = const { Cell::new(None) };
 }
@@ -92,24 +90,6 @@ fn on_main(work: impl FnOnce() + Send + 'static) {
 
 fn dispatch(event: Event) {
     queue::dispatch(&System, event);
-}
-
-/// Gives the keyboard of `panel` to what is under it.
-fn pass_key_on(panel: WindowId, hwnd: HWND) {
-    let next = KEY_PANELS.with_borrow_mut(|panels| {
-        let (&parent, stack) = panels.iter_mut().find(|(_, s)| s.contains(&panel))?;
-        stack.retain(|&other| other != panel);
-        let next = stack.last().copied().unwrap_or(parent);
-        if stack.is_empty() {
-            panels.remove(&parent);
-        }
-        Some(next)
-    });
-    if unsafe { GetForegroundWindow() } == hwnd
-        && let Some(next) = next.and_then(native)
-    {
-        let _ = unsafe { SetActiveWindow(next) };
-    }
 }
 
 struct System;
@@ -147,13 +127,9 @@ impl Platform for System {
         let Some(over) = native(parent) else {
             return id;
         };
-        let takes_keys = matches!(panel, Panel::Dialog { .. });
         if let Err(e) = window::open_panel(id, parent, over, (frame, pose), panel) {
             eprintln!("[lorius] opening a panel: {e}");
             return id;
-        }
-        if takes_keys {
-            KEY_PANELS.with_borrow_mut(|panels| panels.entry(parent).or_default().push(id));
         }
         after_handler(move || show(id));
         id
@@ -170,7 +146,37 @@ impl Platform for System {
     fn retire_panel(&self, panel: WindowId) {
         if let Some(hwnd) = native(panel) {
             window::let_through(hwnd);
-            pass_key_on(panel, hwnd);
+        }
+    }
+
+    fn set_blocked(&self, window: WindowId, blocked: bool) {
+        if let Some(hwnd) = native(window) {
+            let _ = unsafe { EnableWindow(hwnd, !blocked) };
+        }
+    }
+
+    fn set_key(&self, window: WindowId) {
+        let Some(hwnd) = native(window).filter(|_| !automated()) else {
+            return;
+        };
+        let activate = move || {
+            let _ = unsafe { SetActiveWindow(hwnd) };
+        };
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            activate();
+        } else {
+            // It shows only then.
+            after_handler(activate);
+        }
+    }
+
+    fn raise_panel(&self, panel: WindowId) {
+        let Some(hwnd) = native(panel).filter(|_| !automated()) else {
+            return;
+        };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if let Err(e) = unsafe { SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags) } {
+            eprintln!("[lorius] raising a dialog: {e}");
         }
     }
 
@@ -273,8 +279,6 @@ impl Platform for System {
         let Some(open) = WINDOWS.with_borrow_mut(|windows| windows.remove(&window)) else {
             return;
         };
-        // Before it goes, as the system would pick a window of another app.
-        pass_key_on(window, open.hwnd);
         unsafe {
             screen_keyboard::forget(window);
             drop(open.stage);
@@ -287,9 +291,11 @@ impl Platform for System {
         let Some(hwnd) = native(window).filter(|_| !automated()) else {
             return;
         };
+        let whole = window::kind_of(window).and_then(window::Kind::parent);
+        let whole = whole.and_then(native).unwrap_or(hwnd);
         after_handler(move || unsafe {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+            if IsIconic(whole).as_bool() {
+                let _ = ShowWindow(whole, SW_RESTORE);
             }
             let _ = SetForegroundWindow(hwnd);
         });
@@ -445,7 +451,7 @@ fn show(id: WindowId) {
     let Some((hwnd, kind)) = native(id).zip(window::kind_of(id)) else {
         return;
     };
-    let quiet = automated() || matches!(kind, window::Kind::Popover { .. });
+    let quiet = automated() || kind.parent().is_some();
     unsafe {
         let how = if quiet { SW_SHOWNOACTIVATE } else { SW_SHOW };
         let _ = ShowWindow(hwnd, how);

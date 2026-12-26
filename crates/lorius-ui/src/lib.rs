@@ -37,7 +37,7 @@ pub use core::animation::{
     Animated, Animation, Appear, Disappear, Easing, Keyframes, Motion, Pose, StateAnimation,
     Transition, appear, disappear, keyframes, transition,
 };
-pub use core::app::{App, WindowHandle, run};
+pub use core::app::{App, NewWindow, WindowHandle, run, window};
 pub use core::arrange::{Arrange, Arranged, Children, arranged};
 pub use core::assets::{AssetFile, assets_dir};
 pub use core::collection::{
@@ -47,6 +47,7 @@ pub use core::component::{
     Component, ComponentElement, EventCx, InitCx, Sender, ViewCx, WindowInfo, component,
 };
 pub use core::cursor::{Cursor, Grip};
+pub use core::dialogs::{Alert, Dialog, Open, OpenFrom, alert, dialog};
 pub use core::element::{
     Built, Canvas, Common, Element, ElementExt, Empty, Flex, IconElement, ImageElement, Interact,
     InteractExt, Interaction, IntoElement, Paint, Text, Widget, canvas, column, empty, icon, image,
@@ -59,7 +60,7 @@ pub use core::geometry::{Insets, SafeArea, Sides};
 pub use core::items::{Items, Keyed, KeyedBy, KeyedItems, Position, keyed};
 pub use core::keymap::{Action, Keymap, keymap};
 pub use core::language::language;
-pub use core::popover::{Dialog, Placement, Popover, dialog, popover, popover_at};
+pub use core::popover::{Placement, Popover, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};
 pub use core::scrollbar::Scrollbars;
 pub use core::state::{Source, State, Subscriber, Subscribers, state};
@@ -70,7 +71,5 @@ pub use core::style::{
 pub use image::decode::{Decoder, Encoded, Picture};
 pub use image::pixels::{PixelFormat, Pixels, Plane};
 pub use image::{Fit, Image, ImageStatus, Variant};
-pub use platform::{
-    Appearance, Button, Controls, Key, Modifiers, PointerKind, WindowOptions, window,
-};
+pub use platform::{Appearance, Button, Controls, Key, Modifiers, PointerKind};
 pub use render::Painter;

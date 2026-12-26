@@ -116,7 +116,7 @@ impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
                         .selected(chosen)
                         .disabled(choice.disabled)
                         .on_press(move |cx| {
-                            cx.close_popover();
+                            cx.close();
                             tell(i, cx);
                         })
                         .focusable(Focusable::TabAndHover)

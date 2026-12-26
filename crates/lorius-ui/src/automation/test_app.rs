@@ -9,13 +9,13 @@ use std::time::Duration;
 use lorius_gfx::{Rect, Size};
 
 use super::operation::{Found, Operation, Operator, Reply};
-use crate::core::app::{App, Runtime};
+use crate::core::app::{App, NewWindow, Runtime, window};
 use crate::core::component::Component;
 use crate::core::cursor::Cursor;
 use crate::core::geometry::SafeArea;
 use crate::core::scrollbar::Scrollbars;
 use crate::platform::headless::Headless;
-use crate::platform::{Appearance, Controls, Event, Metrics, Platform, WindowOptions, window};
+use crate::platform::{Appearance, Controls, Event, Metrics, Platform};
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -28,13 +28,13 @@ pub struct TestApp {
 
 /// Shows `component` in a window of `width` by `height`.
 pub fn open(component: impl Component, width: f32, height: f32) -> TestApp {
-    open_window(window("Test").size(width, height), component)
+    open_window(window("Test", component).size(width, height))
 }
 
-/// Shows `component` in a window opened with `options`.
-pub fn open_window(options: WindowOptions, component: impl Component) -> TestApp {
+/// Shows `window`.
+pub fn open_window(window: NewWindow) -> TestApp {
     TestApp::start(move |app| {
-        app.open(options, component);
+        app.open(window);
     })
 }
 

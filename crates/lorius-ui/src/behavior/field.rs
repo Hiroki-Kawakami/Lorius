@@ -358,10 +358,7 @@ impl Tree {
     /// focus.
     pub(crate) fn settle_field(&mut self, index: usize) {
         if self.field(index).is_some_and(|f| f.edit.marked().is_some()) {
-            let mut cx = EventCx {
-                from: Some(index),
-                ..EventCx::default()
-            };
+            let mut cx = self.event_cx(Some(index));
             self.edit_field(index, &mut cx, TextEdit::settle);
             self.ask_later(cx);
         }
@@ -546,7 +543,8 @@ impl Tree {
     /// press selects the word, a triple the paragraph.
     pub(crate) fn field_press(&mut self, index: usize, point: Point, count: u32, extend: bool) {
         let spot = self.field_spot(index, point);
-        self.edit_field(index, &mut EventCx::default(), |edit| match count {
+        let mut cx = self.event_cx(Some(index));
+        self.edit_field(index, &mut cx, |edit| match count {
             0 | 1 => edit.place(spot, extend),
             2 => edit.select_word(spot.at),
             _ => edit.select_paragraph(spot.at),
@@ -584,7 +582,8 @@ impl Tree {
     /// moves.
     pub(crate) fn take_end(&mut self, index: usize, start: bool) {
         if self.is_field(index) {
-            self.edit_field(index, &mut EventCx::default(), |edit| edit.take_end(start));
+            let mut cx = self.event_cx(Some(index));
+            self.edit_field(index, &mut cx, |edit| edit.take_end(start));
         } else {
             self.text_take_end(start);
         }
@@ -603,7 +602,8 @@ impl Tree {
     fn extend_to(&mut self, index: usize, point: Point, change: impl FnOnce(&mut TextEdit, Spot)) {
         let spot = self.field_spot(index, point);
         let reveal = self.reveal_caret;
-        self.edit_field(index, &mut EventCx::default(), |edit| change(edit, spot));
+        let mut cx = self.event_cx(Some(index));
+        self.edit_field(index, &mut cx, |edit| change(edit, spot));
         self.reveal_caret = reveal;
     }
 

@@ -20,7 +20,7 @@ fn adding() {
 - Nothing is on the screen. Everything but the system's windows and input methods is what runs in an app.
 - Time stands still until `advance`, which also draws the frames in between.
 - What cannot be done panics and says what there is.
-- `open_window` takes window options, and `TestApp::start` what `run` takes.
+- `open_window` takes a `window(…)`, and `TestApp::start` what `run` takes.
 
 ## From outside
 
@@ -62,7 +62,7 @@ window "Counter" 480x320
 
 Each line is an element: its role, its name, its value after `=`, and which of `focusable`, `focused`, `selected`, `open` and `disabled` it is. Elements that say nothing are left out, and what is in them moves up.
 
-- The role is what `role` sets. Without it, it is `text`, `image`, `text-input`, `text-area`, `list`, `popover`, `dialog` or `window`, or `element` for something else that has a label or responds to the user.
+- The role is what `role` sets. Without it, it is `text`, `image`, `text-input`, `text-area`, `list`, `popover`, `dialog`, `alert` or `window`, or `element` for something else that has a label or responds to the user.
 - The name is what `label` sets, else the text in it. A text field is named after its placeholder.
 - The value is what `value` sets, or the text of a field.
 

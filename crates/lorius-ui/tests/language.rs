@@ -46,7 +46,7 @@ fn start(languages: &'static [&'static str]) -> TestApp {
         app.add_lorius_strings("ja", &[("edit", "編集")]);
         let french = &[("edit", "Édition"), ("about", "À propos de {app}")];
         app.add_lorius_strings("fr", french);
-        app.open(window("First").size(300.0, 200.0), Page);
+        app.open(window("First", Page).size(300.0, 200.0));
     })
 }
 

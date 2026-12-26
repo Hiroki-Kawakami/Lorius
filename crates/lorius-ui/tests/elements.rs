@@ -163,7 +163,7 @@ fn actions_go_to_the_innermost_that_handles_them() {
     };
     let mut app = TestApp::start(move |app| {
         app.set_keymap(keymap().bind("mod-s", Save, ""));
-        app.open(window("Test"), component);
+        app.open(window("Test", component));
     });
     app.key("mod-s");
     app.key("tab");
@@ -632,8 +632,8 @@ fn title_bars_keep_clear_of_the_systems_buttons() {
             ])
         }
     }
-    let options = window("Titled").size(300.0, 200.0).hidden_title_bar(40.0);
-    let mut app = open_window(options, Titled);
+    let titled = window("Titled", Titled).size(300.0, 200.0);
+    let mut app = open_window(titled.hidden_title_bar(40.0));
     assert_eq!(app.find("'body'").frame().y, 40.0);
     assert!(app.find("'Title'").frame().x > 60.0);
 }
@@ -644,9 +644,9 @@ fn windows_open_close_and_may_refuse() {
         let refusing = unsaved.clone();
         column([
             button("Open", |cx| {
-                cx.open(window("Second"), Counter { step: 1 });
+                cx.open(window("Second", Counter { step: 1 }));
             }),
-            button("Close", |cx| cx.close_window()),
+            button("Close", |cx| cx.close()),
         ])
         .on_close_request(move |_, _| !refusing.get())
     });

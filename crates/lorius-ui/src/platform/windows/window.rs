@@ -26,7 +26,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use super::buttons::{self, Button, Look};
 use super::stage::Stage;
-use super::{KEY_PANELS, WINDOWS, dispatch, proc, screen_keyboard, scrollbars};
+use super::{WINDOWS, dispatch, proc, screen_keyboard, scrollbars};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::platform::{
@@ -234,21 +234,30 @@ pub(super) fn open_panel(
     panel: Panel,
 ) -> Result<()> {
     let popup = WS_POPUP | WS_CLIPSIBLINGS;
-    let (kind, title, styles) = match panel {
-        Panel::Popover => (
+    let dialog = |closable| Kind::Dialog { parent, closable };
+    // Owned windows stay above their owner, whichever is active, and go with it: a dialog is not
+    // owned by another one that may close first.
+    let (kind, title, styles, owner) = match panel {
+        Panel::Popover { over: under } => (
             Kind::Popover { parent },
             String::new(),
             (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, popup),
+            native(under).unwrap_or(over),
         ),
-        Panel::Dialog { title, closable } => (
-            Kind::Dialog { parent, closable },
+        Panel::Dialog { title } => (
+            dialog(true),
             title,
             (WS_EX_LAYERED, popup | WS_CAPTION | WS_SYSMENU),
+            over,
+        ),
+        // The system's menu would have it moved.
+        Panel::Alert { title } => (
+            dialog(false),
+            title,
+            (WS_EX_LAYERED, popup | WS_CAPTION),
+            over,
         ),
     };
-    let top = KEY_PANELS.with_borrow(|panels| panels.get(&parent)?.last().copied());
-    // Owned windows stay above their owner, whichever is active.
-    let owner = top.and_then(native).unwrap_or(over);
     let open = create(id, kind, &title, styles, Some(owner))?;
     if let Kind::Dialog { .. } = kind {
         // The app has it appear and disappear.
@@ -761,15 +770,4 @@ pub(super) fn take_panels_along(id: WindowId) {
             }
         }
     }
-}
-
-/// The panel that should have the keyboard instead of `id`, when `id` is a window with panels
-/// that take it, or one of those under the topmost.
-pub(super) fn key_panel_over(id: WindowId) -> Option<WindowId> {
-    KEY_PANELS.with_borrow(|panels| {
-        panels.iter().find_map(|(&parent, stack)| {
-            let top = *stack.last()?;
-            (top != id && (parent == id || stack.contains(&id))).then_some(top)
-        })
-    })
 }

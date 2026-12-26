@@ -15,7 +15,8 @@ use lorius_gfx::gpu::Commands;
 use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
 use crate::behavior::menu::MenuItem;
-use crate::core::component::{AnyComponent, EventCx, Held};
+use crate::core::app::{NewWindow, Token};
+use crate::core::component::{EventCx, Held};
 use crate::core::cursor::Cursor;
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::flyout::{Opens, Resting};
@@ -30,7 +31,7 @@ use crate::image::Surroundings;
 use crate::image::store::Images;
 use crate::platform::{
     Button, Frame, Key, KeyEvent, MenuEntry, Metrics, Over, Panel, PanelPose, Platform, Pointer,
-    PointerButton, SystemAction, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
+    PointerButton, SystemAction, TextEvent, TextState, WindowEvent, WindowId,
 };
 use crate::render::{Drawer, ground, title_bar_color};
 use crate::text::TextSystem;
@@ -102,6 +103,7 @@ pub(super) struct Overlay {
     /// Of its popover.
     serial: u64,
     dialog: bool,
+    title: Option<String>,
     /// Its popover is only a picture any more.
     retired: bool,
     stale: bool,
@@ -119,6 +121,8 @@ pub(super) struct Press {
 
 pub(crate) struct Window {
     pub(crate) id: WindowId,
+    /// The title it was opened with, which a view may have replaced.
+    given: String,
     pub(crate) title: String,
     pub(crate) tree: Tree,
     /// By popover.
@@ -138,6 +142,10 @@ pub(crate) struct Window {
     /// What the system was last told of the field with the focus, and for which of the window
     /// and its overlays.
     text_state: (WindowId, Option<TextState>),
+    /// Which of the window and its overlays had the keyboard last.
+    keyed: WindowId,
+    /// Those that the system was told take no input.
+    blocked: Vec<WindowId>,
     /// Which of the window and its overlays the pointer was on last.
     pointed: WindowId,
     /// The innermost node under the pointer, or where it was as a button went down.
@@ -156,12 +164,20 @@ pub(crate) struct Window {
 impl Window {
     pub(crate) fn open(
         platform: &dyn Platform,
-        options: &WindowOptions,
-        component: Rc<dyn AnyComponent>,
+        window: NewWindow,
         images: Images,
+        token: Token,
     ) -> Self {
+        let NewWindow {
+            mut options,
+            component,
+            key,
+            ..
+        } = window;
+        token.set(true);
         let mut tree = Tree::new();
         tree.images = images;
+        tree.token = token;
         tree.now = platform.now();
         tree.dialog_title_bar = platform.dialog_title_bar();
         tree.app_name = platform.app_name().into();
@@ -181,14 +197,15 @@ impl Window {
             .filter(|action| platform.performs(*action))
             .filter(|action| options.resizable || !sizes.contains(action))
             .collect();
-        tree.show(component);
-        let mut options = options.clone();
+        tree.show(component, key);
+        let given = options.title.clone();
         if let Some(title) = tree.title.take() {
             options.title = title;
         }
         let id = platform.open_window(&options);
         Self {
             id,
+            given,
             title: options.title,
             tree,
             overlays: BTreeMap::new(),
@@ -202,6 +219,8 @@ impl Window {
             finger: None,
             glide: None,
             text_state: (id, None),
+            keyed: id,
+            blocked: Vec::new(),
             pointed: id,
             over: None,
             cursor: (id, Cursor::Arrow),
@@ -212,11 +231,49 @@ impl Window {
         }
     }
 
+    /// Shows the title and the component of `window` from now on.
+    pub(crate) fn show(&mut self, window: NewWindow) {
+        self.tree.show(window.component, window.key);
+        let title = window.options.title;
+        if self.tree.title.is_none() && title != self.given {
+            self.tree.title = Some(title.clone());
+        }
+        self.given = title;
+    }
+
+    /// Brings the window or `dialog` to the front with the keyboard, which a dialog that blocks
+    /// it keeps. Returns false when a handler asked to close the window.
+    pub(crate) fn activate(&mut self, dialog: Option<usize>, platform: &dyn Platform) -> bool {
+        self.tree.now = platform.now();
+        let mut open = true;
+        match dialog {
+            Some(dialog) if !self.tree.active_popovers().contains(&dialog) => {
+                for dialog in self.tree.raise_blocked(dialog) {
+                    if let Some(overlay) = self.overlay_of(dialog) {
+                        platform.raise_panel(overlay.id);
+                    }
+                }
+            }
+            None if self.tree.modal().is_some() => {}
+            _ if self.tree.key_dialog() == dialog => {}
+            _ => open = self.turn_to(dialog),
+        }
+        self.sync_key(platform);
+        platform.activate_window(self.key_surface());
+        open
+    }
+
     pub(crate) fn owns(&self, surface: WindowId) -> bool {
         self.overlays.values().any(|overlay| overlay.id == surface)
     }
 
     pub(crate) fn close(self, platform: &dyn Platform) {
+        for &surface in &self.blocked {
+            platform.set_blocked(surface, false);
+        }
+        if self.keyed != self.id && platform.is_key(self.keyed) {
+            platform.set_key(self.id);
+        }
         for overlay in self.overlays.values() {
             platform.close_window(overlay.id);
         }
@@ -261,6 +318,9 @@ impl Window {
         for action in self.tree.requests.system.take() {
             shared.platform.perform(self.id, action);
         }
+        if open {
+            self.sync_key(shared.platform);
+        }
         open
     }
 
@@ -289,6 +349,7 @@ impl Window {
                     _ => true,
                 };
             }
+            WindowEvent::BecameKey => return self.became_key(surface, shared.platform),
             WindowEvent::MenuOpening => {
                 let open = self.dismiss_popovers();
                 self.sync_menus(shared.platform);
@@ -327,6 +388,13 @@ impl Window {
                 self.tree.drop_nowhere();
                 self.tree.release_bar(&pointer);
             }
+            if let WindowEvent::PointerDown(down) = event
+                && down.button == Button::Primary
+                && down.count == 1
+                && self.drags_blocked(surface, down.pointer.position)
+            {
+                shared.platform.drag_window(surface);
+            }
             return true;
         }
         let at = |point| self.in_window(surface, point);
@@ -339,7 +407,7 @@ impl Window {
             ..button
         };
         match event {
-            WindowEvent::CloseRequested => !self.tree.may_close(CloseRequest::Window),
+            WindowEvent::CloseRequested => !self.tree.may_close(CloseRequest::Window, None),
             WindowEvent::PointerMoved(pointer) => {
                 let pointer = pointed(pointer);
                 self.pointer_moved(pointer, shared.platform)
@@ -389,11 +457,11 @@ impl Window {
                     // The rest of a frame has yet to follow it.
                     self.tree.layout_dirty = true;
                 }
-                let mut cx = EventCx::default();
+                let mut cx = self.tree.event_cx(None);
                 self.tree.text_event(text, &mut cx);
                 self.tree.follow(&mut cx);
                 self.sync_text(shared.platform);
-                !cx.close
+                !cx.close_window
             }
             WindowEvent::Scroll { position, delta } => {
                 let position = at(position);
@@ -409,6 +477,7 @@ impl Window {
             | WindowEvent::Frame
             | WindowEvent::Redraw
             | WindowEvent::Moved
+            | WindowEvent::BecameKey
             | WindowEvent::MenuOpening
             | WindowEvent::MenusHeld(_)
             | WindowEvent::MenuChosen(_)
@@ -509,11 +578,8 @@ impl Window {
             size: frame.size(),
             modifiers: press.down.modifiers,
         };
-        let mut cx = EventCx {
-            held: press.held,
-            from: Some(press.node),
-            ..EventCx::default()
-        };
+        let mut cx = self.tree.event_cx(Some(press.node));
+        cx.held = press.held;
         handler(&drag, &mut cx);
         press.held = cx.held;
         self.tree.follow(&mut cx);
@@ -524,14 +590,13 @@ impl Window {
     /// Goes on with the press as its drag handler asked in `told`. Returns false when that was
     /// to close the window.
     fn keep(&mut self, press: Press, told: Option<EventCx>) -> bool {
-        let told = told.unwrap_or_default();
-        if told.end_drag {
+        if told.as_ref().is_some_and(|cx| cx.end_drag) {
             self.tree
                 .set_condition(press.node, Condition::PRESSED, false);
         } else {
             self.pressed = Some(press);
         }
-        !told.close
+        !told.is_some_and(|cx| cx.close_window)
     }
 
     /// Hovers what is under the pointer, or nothing for a finger. Returns false when that asked
@@ -540,13 +605,13 @@ impl Window {
         self.pointer = (!pointer.is_touch()).then_some(pointer.position);
         let path = self.path_under_pointer();
         self.hover_on(&path);
-        let mut cx = EventCx::default();
+        let mut cx = self.tree.event_cx(None);
         if self.pressed.is_none() && !self.tree.is_on_bar() {
             self.tree.focus_follows(&path);
             self.tree.bar_follows(&path, &mut cx);
             self.tree.follow(&mut cx);
         }
-        !cx.close
+        !cx.close_window
     }
 
     /// Remembers whether a finger gives the input, which selected text shows.
@@ -581,7 +646,8 @@ impl Window {
             press.undecided = false;
             let from = press.down.pointer.position;
             let started = self.drag(&mut press, DragPhase::Start, from);
-            if started.as_ref().is_some_and(|cx| cx.close || cx.end_drag) {
+            let ends = |cx: &EventCx| cx.close_window || cx.end_drag;
+            if started.as_ref().is_some_and(ends) {
                 return self.keep(press, started);
             }
         }
@@ -617,7 +683,7 @@ impl Window {
         self.hide_hint();
         if down.button == Button::Primary
             && let Some(title) = self.tree.title_at(at)
-            && (self.tree.bar.is_some() || self.tree.takers().is_empty())
+            && (self.tree.bar.is_some() || self.tree.top().is_none())
         {
             self.glide = None;
             return self.with_bar(platform, |tree, cx| tree.press_title(title, cx));
@@ -654,11 +720,11 @@ impl Window {
         };
         let primary = down.button == Button::Primary;
         if primary && !touch {
-            let top = self.tree.takers().last().copied();
+            let top = self.tree.top();
             if !self.select(&self.tree.path_at(at), &down, false) {
                 return false;
             }
-            if self.tree.takers().last().copied() != top {
+            if self.tree.top() != top {
                 return true;
             }
         }
@@ -779,13 +845,13 @@ impl Window {
             }
             let from = press.down.pointer.position;
             let started = self.drag(&mut press, DragPhase::Start, from);
-            if let Some(cx) = started.filter(|cx| cx.close || cx.end_drag) {
-                return !cx.close;
+            if let Some(cx) = started.filter(|cx| cx.close_window || cx.end_drag) {
+                return !cx.close_window;
             }
         }
         press.down.modifiers = up.modifiers;
         if let Some(cx) = self.drag(&mut press, DragPhase::End, at) {
-            return !cx.close;
+            return !cx.close_window;
         }
         let on_it = if touch {
             self.tree.touch_reaches(node, at)
@@ -814,11 +880,11 @@ impl Window {
             return false;
         }
         if opens_item && self.tree.is_live(node) {
-            let mut cx = EventCx::default();
+            let mut cx = self.tree.event_cx(None);
             self.tree.open_item(&self.tree.path_to(node), &mut cx);
             self.tree.follow(&mut cx);
             self.tree.apply_focus_request(true);
-            if cx.close {
+            if cx.close_window {
                 return false;
             }
         }
@@ -856,19 +922,19 @@ impl Window {
             return true;
         }
         let told = self.drag(&mut press, DragPhase::Cancel, pointer.position);
-        !told.unwrap_or_default().close
+        !told.is_some_and(|cx| cx.close_window)
     }
 
     /// Selects what a press on `path` is for. Returns false when a handler asked to close the
     /// window.
     pub(super) fn select(&mut self, path: &[usize], by: &PointerButton, secondary: bool) -> bool {
-        let mut cx = EventCx::default();
+        let mut cx = self.tree.event_cx(None);
         let (at, modifiers) = (by.pointer.position, by.modifiers);
         self.tree
             .select_pressed(path, at, secondary, modifiers, &mut cx);
         self.tree.follow(&mut cx);
         self.tree.apply_focus_request(true);
-        !cx.close
+        !cx.close_window
     }
 
     /// Runs `handler` of node `index`. Returns false when it asked to close the window.
@@ -886,15 +952,12 @@ impl Window {
             count: by.count,
             position: by.pointer.position,
         };
-        let mut cx = EventCx {
-            from: Some(index),
-            ..EventCx::default()
-        };
+        let mut cx = self.tree.event_cx(Some(index));
         handler(&click, &mut cx);
         self.tree.follow(&mut cx);
         self.tree.exchange_clipboard(platform, &mut cx);
         self.tree.apply_focus_request(true);
-        !cx.close
+        !cx.close_window
     }
 
     /// Returns whether something took the key, and false as the second when a handler asked to
@@ -907,11 +970,11 @@ impl Window {
             self.hover();
             return (true, true);
         }
-        let mut cx = EventCx::default();
+        let mut cx = self.tree.event_cx(None);
         let handled = self.tree.key_down(key, &mut cx);
         self.tree.exchange_clipboard(shared.platform, &mut cx);
         self.sync_text(shared.platform);
-        (handled, !cx.close)
+        (handled, !cx.close_window)
     }
 
     /// Goes on selecting text that scrolls under the pointer.
@@ -963,8 +1026,8 @@ impl Window {
         self.select_time();
         self.rest();
         // Another window or app took the keyboard: popovers go, as menus do.
-        let holds_keys = self.tree.bar.is_some() || !self.tree.takers().is_empty();
-        if holds_keys && !platform.is_key(self.key_surface()) {
+        let holds_keys = self.tree.bar.is_some() || self.tree.top().is_some();
+        if holds_keys && !self.has_key(platform) {
             if !self.dismiss_popovers() {
                 return false;
             }
@@ -975,6 +1038,8 @@ impl Window {
         if laid_out {
             self.tree.screen = platform.screen_area(self.id);
             self.tree.lay_out(&mut shared.drawing.text);
+            // Items that layout built or let go of may have opened or closed dialogs.
+            self.tree.check_focus();
             self.tree.aim();
             self.hover();
         }
@@ -1133,9 +1198,9 @@ impl Window {
         if let Some(root) = self.tree.root {
             drawer.draw(&mut canvas, root, origin);
         }
-        let topmost = popovers.iter().rposition(|&p| self.tree.is_dialog(p));
+        let alert = popovers.iter().rposition(|&p| self.tree.is_alert(p));
         for (at, popover) in popovers.into_iter().enumerate() {
-            if topmost == Some(at)
+            if alert == Some(at)
                 && let Some(scrim) = self.tree.scrim()
             {
                 fill(&mut canvas, content, scrim);
@@ -1177,23 +1242,16 @@ impl Window {
     /// closes those whose popover is gone.
     fn sync_overlays(&mut self, platform: &dyn Platform) {
         let mut before = std::mem::take(&mut self.overlays);
+        let mut over = Vec::new();
         let popovers = self.tree.popovers().into_iter();
         for popover in popovers.chain(self.tree.leaving.iter().copied()) {
             let node = self.tree.node(popover);
             let NodeKind::Popover(PopoverNode { form, .. }) = &node.kind else {
                 continue;
             };
-            let (panel, margin) = match form {
-                Form::Popover { .. } => (Panel::Popover, PANEL_MARGIN),
-                Form::Dialog {
-                    title, closable, ..
-                } => {
-                    let panel = Panel::Dialog {
-                        title: title.clone(),
-                        closable: *closable,
-                    };
-                    (panel, 0.0)
-                }
+            let (margin, title) = match form {
+                Form::Popover { .. } => (PANEL_MARGIN, None),
+                Form::Dialog { title, .. } => (0.0, title.as_ref()),
             };
             let frame = Rect::new(
                 node.frame.x - margin,
@@ -1206,19 +1264,17 @@ impl Window {
             let gone = node.gone;
             let serial = self.tree.serial(popover);
             // A node made anew may have the index of one that is gone.
-            let kept = before.remove(&popover).filter(|overlay| {
-                let same = overlay.serial == serial && overlay.dialog == dialog;
-                if !same {
-                    platform.close_window(overlay.id);
-                }
-                same
-            });
-            let overlay = match kept {
-                Some(mut overlay) => {
+            let overlay = match before.remove(&popover) {
+                Some(mut overlay) if overlay.serial == serial && overlay.dialog == dialog => {
                     if (overlay.frame, overlay.pose) != (frame, pose) {
                         // Before the system tells that it moved.
                         (overlay.frame, overlay.pose) = (frame, pose);
                         platform.place_panel(self.id, overlay.id, frame, pose);
+                    }
+                    if let Some(title) = title.filter(|title| overlay.title.as_ref() != Some(title))
+                    {
+                        platform.set_title(overlay.id, title);
+                        overlay.title = Some(title.clone());
                     }
                     if gone && dialog && !overlay.retired {
                         platform.retire_panel(overlay.id);
@@ -1226,23 +1282,123 @@ impl Window {
                     overlay.retired = gone;
                     overlay
                 }
-                // It went before it ever showed.
-                None if gone => continue,
-                None => Overlay {
-                    id: platform.open_panel(self.id, frame, pose, panel),
-                    frame,
-                    pose,
-                    serial,
-                    dialog,
-                    retired: false,
-                    stale: true,
-                },
+                other => {
+                    over.extend(other);
+                    // It went before it ever showed.
+                    if gone {
+                        continue;
+                    }
+                    let panel = match form {
+                        Form::Popover { .. } => {
+                            let dialog = self.tree.dialog_around(popover);
+                            let dialog = dialog.and_then(|dialog| self.overlay_of(dialog));
+                            Panel::Popover {
+                                over: dialog.map_or(self.id, |dialog| dialog.id),
+                            }
+                        }
+                        Form::Dialog {
+                            title: Some(title), ..
+                        } => Panel::Dialog {
+                            title: title.clone(),
+                        },
+                        Form::Dialog { title: None, .. } => Panel::Alert {
+                            title: self.tree.app_name.to_string(),
+                        },
+                    };
+                    Overlay {
+                        id: platform.open_panel(self.id, frame, pose, panel),
+                        frame,
+                        pose,
+                        serial,
+                        dialog,
+                        title: title.cloned(),
+                        retired: false,
+                        stale: true,
+                    }
+                }
             };
             self.overlays.insert(popover, overlay);
         }
-        for overlay in before.into_values() {
+        over.extend(before.into_values());
+        // Else the system would choose where the keyboard goes from those that close.
+        self.sync_key(platform);
+        for overlay in over {
+            self.blocked.retain(|&blocked| blocked != overlay.id);
             platform.close_window(overlay.id);
         }
+    }
+
+    fn overlay_of(&self, popover: usize) -> Option<&Overlay> {
+        let overlay = self.overlays.get(&popover)?;
+        (overlay.serial == self.tree.serial(popover)).then_some(overlay)
+    }
+
+    /// Moves the keyboard to where the focus is, and has what lies under a dialog that blocks it
+    /// take no input.
+    fn sync_key(&mut self, platform: &dyn Platform) {
+        let modal = self.tree.modal();
+        if modal.is_none_or(|modal| self.overlay_of(modal).is_some()) {
+            let dialogs = self.overlays.values().filter(|o| o.dialog && !o.retired);
+            let surfaces = std::iter::once(self.id).chain(dialogs.map(|o| o.id));
+            let blocked: Vec<_> = surfaces.filter(|&s| !self.takes_input(s)).collect();
+            for &surface in self.blocked.iter().filter(|s| !blocked.contains(s)) {
+                platform.set_blocked(surface, false);
+            }
+            for &surface in blocked.iter().filter(|s| !self.blocked.contains(s)) {
+                platform.set_blocked(surface, true);
+            }
+            self.blocked = blocked;
+        }
+        let key = self.key_surface();
+        if key != self.keyed && (platform.is_key(self.keyed) || self.has_key(platform)) {
+            platform.set_key(key);
+            if platform.is_key(key) {
+                self.keyed = key;
+            }
+        }
+    }
+
+    fn has_key(&self, platform: &dyn Platform) -> bool {
+        platform.is_key(self.id) || self.overlays.values().any(|o| platform.is_key(o.id))
+    }
+
+    /// Follows the keyboard, which the system moved to `surface`. Returns false when a handler
+    /// asked to close the window.
+    fn became_key(&mut self, surface: WindowId, platform: &dyn Platform) -> bool {
+        // It may have gone on since.
+        if !platform.is_key(surface) {
+            return true;
+        }
+        let key = self.key_surface();
+        let by_user = self.keyed == key && surface != key;
+        self.keyed = surface;
+        if !by_user || !self.takes_input(surface) {
+            return true;
+        }
+        let is_open = |dialog: usize, overlay: &Overlay| {
+            self.tree.is_live(dialog) && self.tree.serial(dialog) == overlay.serial
+        };
+        let dialog = self
+            .overlays
+            .iter()
+            .filter(|(_, overlay)| overlay.id == surface && overlay.dialog)
+            .find(|&(&at, overlay)| is_open(at, overlay))
+            .map(|(&at, _)| at);
+        if dialog.is_none() && surface != self.id {
+            return true;
+        }
+        self.turn_to(dialog)
+    }
+
+    /// Moves the keyboard to `dialog`, or without one to the window itself. Returns false when a
+    /// handler asked to close the window.
+    fn turn_to(&mut self, dialog: Option<usize>) -> bool {
+        let menu = self.tree.top().is_some_and(|top| !self.tree.is_dialog(top));
+        let open = !menu || self.dismiss_popovers();
+        if dialog.is_none_or(|dialog| self.tree.is_live(dialog)) {
+            self.tree.take_key(dialog);
+        }
+        open
     }
 
     /// Tells the system what the field with the focus holds, when that changed, for where the
@@ -1330,14 +1486,20 @@ impl Window {
         }
     }
 
-    /// Where the keyboard goes: the topmost dialog, else the window itself.
+    /// Where the keyboard goes: the dialog the focus is in, else the window itself.
     pub(crate) fn key_surface(&self) -> WindowId {
-        let modal = self.tree.modal();
-        let overlay = modal.and_then(|modal| self.overlays.get(&modal));
-        overlay.map_or(self.id, |overlay| overlay.id)
+        let Some(dialog) = self.tree.key_dialog() else {
+            return self.id;
+        };
+        match self.overlay_of(dialog) {
+            Some(overlay) => overlay.id,
+            // It has yet to show.
+            None if self.owns(self.keyed) => self.keyed,
+            None => self.id,
+        }
     }
 
-    /// Whether events from `surface` reach the tree: not those from under the topmost dialog.
+    /// Whether events from `surface` reach the tree: not those from under a dialog that blocks it.
     /// Those from a hint, or from what is only a picture any more, are for what is behind it.
     fn takes_input(&self, surface: WindowId) -> bool {
         if self.tree.modal().is_none() {
@@ -1349,6 +1511,18 @@ impl Window {
                 || self.tree.active_popovers().contains(&popover)
                 || (self.tree.is_live(popover) && self.tree.is_hint(popover))
         })
+    }
+
+    /// Whether a press at `point` of `surface`, which takes no input, still moves it.
+    fn drags_blocked(&self, surface: WindowId, point: Point) -> bool {
+        let root = if surface == self.id {
+            self.tree.root
+        } else {
+            let overlay = self.overlays.iter().find(|(_, o)| o.id == surface);
+            overlay.map(|(&popover, _)| popover)
+        };
+        let root = root.filter(|&root| self.tree.is_live(root));
+        root.is_some_and(|root| self.tree.drags_from(root, self.in_window(surface, point)))
     }
 
     /// Takes where the user dragged a dialog to.

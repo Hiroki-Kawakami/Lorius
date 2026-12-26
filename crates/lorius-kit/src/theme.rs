@@ -95,7 +95,7 @@ pub struct Colors {
     pub well: Color,
     /// Behind tabs that join what they stand for, over what is behind.
     pub strip: Color,
-    /// Over the window while a dialog shows.
+    /// Over the window while an alert shows.
     pub scrim: Color,
     /// Between regions.
     pub line: Color,
@@ -306,10 +306,11 @@ pub struct TitleBarStyles {
     pub title: Style,
 }
 
-/// Of what a dialog is made of.
+/// Of what a dialog or an alert is made of.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DialogStyles {
     pub whole: Style,
+    /// Also of a `heading`.
     pub title: Style,
     /// Of the line of buttons. Its padding keeps it off what is above.
     pub actions: Style,

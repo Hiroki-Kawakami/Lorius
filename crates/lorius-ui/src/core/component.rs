@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::core::app::{self, WindowHandle};
-use crate::core::dialogs::MakeDialog;
+use crate::core::app::{self, Token, WindowHandle};
+use crate::core::dialogs::Asked;
 use crate::core::element::{Built, Common, Element, Kind, Widget};
 use crate::core::focus::NodeHandle;
 use crate::core::geometry::SafeArea;
@@ -18,7 +18,7 @@ use crate::core::keymap::AnyAction;
 use crate::core::state::{ComponentId, State};
 use crate::core::tree::Tree;
 use crate::image::{Image, ImageStatus};
-use crate::platform::{Appearance, Controls, WindowOptions};
+use crate::platform::{Appearance, Controls};
 
 /// A part of a window with state of its own. Its fields are what its parent gives it; place it
 /// with [`component`].
@@ -250,18 +250,20 @@ pub struct WindowInfo {
 }
 
 /// Given to event handlers.
-#[derive(Default)]
 pub struct EventCx {
-    pub(crate) close: bool,
+    /// The handler asked to close what it is in.
+    pub(crate) closes: bool,
+    /// That turned out to be the window.
+    pub(crate) close_window: bool,
     pub(crate) end_drag: bool,
-    pub(crate) close_popover: bool,
     /// By a menu, to what it was opened on.
     pub(crate) sent: Option<Rc<dyn AnyAction>>,
-    pub(crate) dialogs: Vec<MakeDialog>,
+    pub(crate) dialogs: Vec<Asked>,
     /// The node whose handler ran last; without one, where the focus is.
     pub(crate) from: Option<usize>,
     /// What a drag handler keeps for the next event of the same drag.
     pub(crate) held: Option<Held>,
+    window: Token,
 }
 
 /// A value held by the pointer.
@@ -278,9 +280,31 @@ pub(crate) struct Held {
 }
 
 impl EventCx {
-    /// Closes the window once the handler returns, without asking it.
-    pub fn close_window(&mut self) {
-        self.close = true;
+    pub(crate) fn new(from: Option<usize>, window: &Token) -> Self {
+        Self {
+            closes: false,
+            close_window: false,
+            end_drag: false,
+            sent: None,
+            dialogs: Vec::new(),
+            from,
+            held: None,
+            window: Rc::clone(window),
+        }
+    }
+
+    /// Closes what the element of the handler is in, once the handler returns, without asking
+    /// it: in a menu, that with those it came out of, in a popover or a dialog, only that, and
+    /// else the window. A popover that a view placed is asked with
+    /// [`on_dismiss`](crate::Popover::on_dismiss). To close something else, keep the handle that
+    /// [`open`](Self::open) returned, or see [`window_handle`](Self::window_handle).
+    pub fn close(&mut self) {
+        self.closes = true;
+    }
+
+    /// Names the window the handler is in, or the one of the dialog it is in.
+    pub fn window_handle(&self) -> WindowHandle {
+        WindowHandle::naming(&self.window)
     }
 
     /// Closes every window and ends the app once the handler returns, without asking them.
@@ -292,11 +316,6 @@ impl EventCx {
     /// handler returns. See [`App::set_languages`](crate::App::set_languages).
     pub fn set_language(&mut self, language: Option<&str>) {
         app::request_language(language);
-    }
-
-    /// Opens a window showing `component` once the handler returns.
-    pub fn open(&mut self, options: WindowOptions, component: impl Component) -> WindowHandle {
-        app::request_open(options, Rc::new(component))
     }
 
     /// In a drag handler: ends the drag though the button is still down. The element gets
