@@ -37,7 +37,7 @@ fn show(text: &str, view: impl Fn(&State<String>, &mut ViewCx) -> Element + 'sta
 /// A field as wide as the window, over a text that says when it was submitted.
 fn area(
     text: &str,
-    dress: impl Fn(Box<TextArea>, &State<String>) -> Box<TextArea> + 'static,
+    dress: impl Fn(Rc<TextArea>, &State<String>) -> Rc<TextArea> + 'static,
 ) -> TestApp {
     show(text, move |value, cx| {
         let typed = value.clone();

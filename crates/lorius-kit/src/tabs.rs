@@ -169,6 +169,7 @@ pub(crate) fn edges(x: f32, y: f32) -> Edges {
     }
 }
 
+#[derive(Clone)]
 pub struct Tab<K> {
     common: Common,
     look: Look,
@@ -186,8 +187,8 @@ pub struct Tab<K> {
 /// One of the [`tabs`], which stands for `id` and says `name`. It is as wide as what is in it, up
 /// to 176 points unless [`max_width`](ElementExt::max_width) says otherwise. With a
 /// [`min_width`](ElementExt::min_width), it shrinks to that before the tabs scroll.
-pub fn tab<K>(id: K, name: impl Into<String>) -> Box<Tab<K>> {
-    Box::new(Tab {
+pub fn tab<K>(id: K, name: impl Into<String>) -> Rc<Tab<K>> {
+    Rc::new(Tab {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -201,46 +202,50 @@ pub fn tab<K>(id: K, name: impl Into<String>) -> Box<Tab<K>> {
     })
 }
 
-impl<K> Tab<K> {
+impl<K: Clone> Tab<K> {
     /// Shows `icon` before the name.
-    pub fn icon(mut self: Box<Self>, icon: Icon) -> Box<Self> {
-        self.icon = Some(icon);
+    pub fn icon(mut self: Rc<Self>, icon: Icon) -> Rc<Self> {
+        Rc::make_mut(&mut self).icon = Some(icon);
         self
     }
 
     /// Whether to show a dot for what is not saved. `false` keeps the room for it, so that the
     /// tab stays as wide.
-    pub fn unsaved(mut self: Box<Self>, unsaved: bool) -> Box<Self> {
-        self.unsaved = Some(unsaved);
+    pub fn unsaved(mut self: Rc<Self>, unsaved: bool) -> Rc<Self> {
+        Rc::make_mut(&mut self).unsaved = Some(unsaved);
         self
     }
 
     /// Gives the tab a button to close it, which shows while the tab is selected or the pointer
     /// is on it. Runs when that or the middle button clicks; the view takes the tab away.
-    pub fn on_close(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
-        self.on_close = Some(Rc::new(handler));
+    pub fn on_close(mut self: Rc<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_close = Some(Rc::new(handler));
         self
     }
 }
 
-impl<K: 'static> Paint for Tab<K> {
+impl<K: Clone + 'static> Paint for Tab<K> {
     fn look_mut(&mut self) -> &mut Look {
         &mut self.look
     }
 }
 
-impl<K: 'static> Interact for Tab<K> {
+impl<K: Clone + 'static> Interact for Tab<K> {
     fn interaction_mut(&mut self) -> &mut Interaction {
         &mut self.interaction
     }
 }
 
-impl<K: 'static> Widget for Tab<K> {
+impl<K: Clone + 'static> Widget for Tab<K> {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let mut dress = Dress::of_tabs(&theme, self.kind);
         let condition = self.interaction.condition();
@@ -282,9 +287,9 @@ impl<K: 'static> Widget for Tab<K> {
             };
             layers.push(centered(part(dress.unsaved.clone()), at));
         }
-        let on_close = self.on_close;
+        let on_close = self.on_close.clone();
         if let Some(close) = on_close.filter(|_| !condition.contains(Condition::DISABLED)) {
-            let choose = self.choose.filter(|_| !is_selected);
+            let choose = self.choose.clone().filter(|_| !is_selected);
             let at = Edges {
                 left: None,
                 right: Some(padding.right - GAP),
@@ -307,8 +312,8 @@ impl<K: 'static> Widget for Tab<K> {
         if is_unsaved {
             element = element.value("unsaved");
         }
-        element = element.style(dress.tab).look(self.look);
-        *element.interaction_mut() = self.interaction;
+        element = element.style(dress.tab).look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element
             .label(&self.name)
             .state_source()
@@ -350,12 +355,13 @@ fn close_button(theme: &Theme, close: Handler, choose: Option<Handler>) -> Eleme
         })
 }
 
+#[derive(Clone)]
 pub struct Tabs<K> {
     common: Common,
     look: Look,
     interaction: Interaction,
     active: K,
-    tabs: Vec<Box<Tab<K>>>,
+    tabs: Vec<Rc<Tab<K>>>,
     kind: Kind,
     /// What is before the tabs, after them and at the end.
     placed: [Vec<Element>; 3],
@@ -369,9 +375,9 @@ pub struct Tabs<K> {
 /// [`Segmented::underlined`](crate::Segmented::underlined).
 pub fn tabs<K: Clone + Eq + Hash + 'static>(
     active: K,
-    tabs: impl IntoIterator<Item = Box<Tab<K>>>,
-) -> Box<Tabs<K>> {
-    Box::new(Tabs {
+    tabs: impl IntoIterator<Item = Rc<Tab<K>>>,
+) -> Rc<Tabs<K>> {
+    Rc::new(Tabs {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -384,54 +390,51 @@ pub fn tabs<K: Clone + Eq + Hash + 'static>(
     })
 }
 
-impl<K> Tabs<K> {
+impl<K: Clone> Tabs<K> {
     /// Has a line under the tab that is selected.
-    pub fn underlined(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Underlined;
+    pub fn underlined(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Underlined;
         self
     }
 
     /// Fills the tab that is selected with the accent.
-    pub fn filled(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Filled;
+    pub fn filled(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Filled;
         self
     }
 
     /// Runs with the ID of another tab when the user goes to it.
-    pub fn on_change(
-        mut self: Box<Self>,
-        handler: impl Fn(K, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.on_change = Some(Rc::new(handler));
+    pub fn on_change(mut self: Rc<Self>, handler: impl Fn(K, &mut EventCx) + 'static) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_change = Some(Rc::new(handler));
         self
     }
 
     /// Lets the user drag tabs to another place, and runs with the ID of the one to move and of
     /// the one to put it before, or `None` to put it last.
     pub fn on_reorder(
-        mut self: Box<Self>,
+        mut self: Rc<Self>,
         handler: impl Fn(K, Option<K>, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.on_reorder = Some(Rc::new(handler));
+    ) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_reorder = Some(Rc::new(handler));
         self
     }
 
     /// Elements before the tabs. They stay where they are while the tabs scroll, as do those
     /// [after](Self::after) the tabs and [at the end](Self::trailing).
-    pub fn leading<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.placed[0] = elements.into();
+    pub fn leading<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).placed[0] = elements.into();
         self
     }
 
     /// Elements right after the last tab.
-    pub fn after<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.placed[1] = elements.into();
+    pub fn after<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).placed[1] = elements.into();
         self
     }
 
     /// Elements at the right end.
-    pub fn trailing<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.placed[2] = elements.into();
+    pub fn trailing<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).placed[2] = elements.into();
         self
     }
 }
@@ -449,19 +452,24 @@ impl<K: Clone + Eq + Hash + 'static> Interact for Tabs<K> {
 }
 
 impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let kind = self.kind;
         let disabled = self.interaction.condition().contains(Condition::DISABLED);
-        let on_change = self.on_change;
-        let tabs = self.tabs.into_iter().map(|mut tab| {
-            tab.kind = kind;
-            tab.choose = on_change.clone().map(|handler| -> Handler {
-                let id = tab.id.clone();
+        let on_change = self.on_change.clone();
+        let tabs = self.tabs.iter().cloned().map(|mut tab| {
+            let own = Rc::make_mut(&mut tab);
+            own.kind = kind;
+            own.choose = on_change.clone().map(|handler| -> Handler {
+                let id = own.id.clone();
                 Rc::new(move |cx| handler(id.clone(), cx))
             });
             if disabled {
@@ -476,16 +484,16 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
             }
         });
         let dress = Dress::of_tabs(&theme, kind);
-        let mut strip = tab_strip(self.active, tabs)
+        let mut strip = tab_strip(self.active.clone(), tabs)
             .drop_line(2.0, theme.colors.accent)
             .mark(dress.mark());
         if let Some(handler) = on_change.clone() {
             strip = strip.on_change(move |id, cx| handler(id, cx));
         }
-        if let Some(handler) = self.on_reorder {
+        if let Some(handler) = self.on_reorder.clone() {
             strip = strip.on_reorder(move |id, before, cx| handler(id, before, cx));
         }
-        let [leading, after, trailing] = self.placed.map(|elements| -> Element {
+        let [leading, after, trailing] = self.placed.clone().map(|elements| -> Element {
             if elements.is_empty() {
                 return row([]);
             }
@@ -507,8 +515,10 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
             top: None,
             ..edges(0.0, 0.0)
         });
-        let mut element = column([line, strip]).style(dress.whole).look(self.look);
-        *element.interaction_mut() = self.interaction;
+        let mut element = column([line, strip])
+            .style(dress.whole)
+            .look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element.into()
     }
 }

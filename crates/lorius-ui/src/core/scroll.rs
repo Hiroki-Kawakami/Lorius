@@ -5,6 +5,7 @@
 
 //! Scrolling, for `scroll` and `collection`.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_gfx::{Point, Rect, Size};
@@ -30,6 +31,7 @@ pub(crate) struct ScrollState {
     pub(crate) bar_room: Insets,
 }
 
+#[derive(Clone)]
 pub struct Scroll {
     common: Common,
     look: Look,
@@ -53,8 +55,8 @@ impl_widget!(Scroll);
 /// `content` in a box that scrolls it along `direction` where it is longer than the box; across
 /// it fills the box. Where nothing sets its length, the box is as long as its content, up to
 /// the room it is given. Its padding scrolls with the content and keeps clear of the safe area.
-pub fn scroll(direction: Direction, content: Element) -> Box<Scroll> {
-    Box::new(Scroll {
+pub fn scroll(direction: Direction, content: Element) -> Rc<Scroll> {
+    Rc::new(Scroll {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -68,28 +70,32 @@ pub fn scroll(direction: Direction, content: Element) -> Box<Scroll> {
 }
 
 impl Scroll {
-    pub(crate) fn any_wheel(mut self: Box<Self>) -> Box<Self> {
-        self.way.any_wheel = true;
+    pub(crate) fn any_wheel(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).way.any_wheel = true;
         self
     }
 
-    pub(crate) fn shrinks(mut self: Box<Self>) -> Box<Self> {
-        self.way.shrinks = true;
+    pub(crate) fn shrinks(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).way.shrinks = true;
         self
     }
 }
 
 impl Widget for Scroll {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+    fn build(&self, _: &mut ViewCx) -> Built {
         let kind = Kind::Scroll {
             way: self.way,
-            content: self.content,
+            content: Rc::clone(&self.content),
         };
-        Built::spec(kind, self.look, self.interaction)
+        Built::spec(kind, self.look.clone(), self.interaction.clone())
     }
 }
 

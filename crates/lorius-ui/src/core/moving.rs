@@ -473,6 +473,7 @@ impl Tree {
 
 #[cfg(all(test, feature = "automation"))]
 mod tests {
+    use std::rc::Rc;
     use std::time::Duration;
 
     use lorius_gfx::{Color, Rect};
@@ -546,7 +547,7 @@ mod tests {
         Motion::new(Duration::from_millis(100)).easing(Easing::Linear)
     }
 
-    fn square(color: Color) -> Box<Flex> {
+    fn square(color: Color) -> Rc<Flex> {
         row([]).size(20.0, 20.0).background(color)
     }
 
@@ -624,7 +625,7 @@ mod tests {
         assert_eq!(lit, [0, 255, 255, 0]);
     }
 
-    fn fading(value: i32, animate: impl Fn(Box<Flex>) -> Box<Flex>) -> Element {
+    fn fading(value: i32, animate: impl Fn(Rc<Flex>) -> Rc<Flex>) -> Element {
         let mut all = row([]);
         if value % 2 == 1 {
             all = all.children([animate(square(WHITE).key("square").label("square"))]);
@@ -768,7 +769,7 @@ mod tests {
             fn init(&self, _: &mut InitCx) {}
 
             fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
-                let Ink(color) = cx.find().unwrap();
+                let Ink(color) = *cx.find().unwrap();
                 square(color)
                     .animate(transition(Animated::COLOR, even()))
                     .into_element()

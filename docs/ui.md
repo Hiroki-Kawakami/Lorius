@@ -40,7 +40,19 @@ fn main() -> lorius::gfx::Result<()> {
 - A component's fields are what its parent gives it. Its `State` is made once by `init` and kept for as long as the component stays in its place.
 - `view` runs again when a `State` it `read` changes, and when the parent places the component again, unless `same` says that nothing differs. A state that is only `get` is not followed.
 - Among siblings, elements are matched with those of the last view by position, or by `key`. What is matched keeps its state, focus and scroll position. `empty()` holds the place of something not shown.
-- `provide` and `find` hand a value, such as a theme, to every component below.
+- An `Element` only says what is to be there. A component can keep one that its parent gives it in a field, and place it with `clone` each time its `view` runs:
+
+  ```rust
+  struct Panel {
+      content: Element,
+  }
+
+  // In `view`:
+  column([header(open), self.content.clone()])
+  ```
+
+  A clone is cheap, as it shares what it holds. The same element can be in several places, with a state of its own in each. What is set on a clone, such as a `key`, leaves the others as they are.
+- `provide` and `find` hand a value, such as a theme, to every component below. `find` gives it in an `Rc`, so a large one is not copied.
 - `InitCx::inbox` returns a `Sender` for other threads. `InitCx::interval` runs something in regular time. Both run before a frame.
 - `State::from_source` makes a state of a value kept elsewhere, by implementing `Source`.
 
@@ -63,7 +75,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `component` | another component |
 | `empty` | nothing |
 
-`ElementExt` holds what can be set on any of them, `PaintExt` how a box looks, and `InteractExt` what it responds to. A component library makes its parts by implementing `Widget`: what a view sets on such a part goes to the element it is built of, and wins over what that sets itself.
+`ElementExt` holds what can be set on any of them, `PaintExt` how a box looks, and `InteractExt` what it responds to. A component library makes its parts by implementing `Widget`, for types that are `Clone`: what a view sets on such a part goes to the element it is built of, and wins over what that sets itself. The part is given in an `Rc`, and `build` runs each time it is placed.
 
 A `Style` holds what `PaintExt` and the layout methods of `ElementExt` set, under the same names, to give to any element with `style`:
 

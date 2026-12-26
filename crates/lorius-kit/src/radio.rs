@@ -14,6 +14,7 @@ use crate::checkbox::{SIDE, beside, square_with, tick, ticking};
 use crate::choice::{Choice, Choices};
 use crate::theme::{WHITE, theme};
 
+#[derive(Clone)]
 pub struct RadioGroup<T> {
     common: Common,
     look: Look,
@@ -27,8 +28,8 @@ pub struct RadioGroup<T> {
 pub fn radio_group<T: Clone + PartialEq + 'static>(
     chosen: T,
     choices: impl IntoIterator<Item = Choice<T>>,
-) -> Box<RadioGroup<T>> {
-    Box::new(RadioGroup {
+) -> Rc<RadioGroup<T>> {
+    Rc::new(RadioGroup {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -36,13 +37,10 @@ pub fn radio_group<T: Clone + PartialEq + 'static>(
     })
 }
 
-impl<T> RadioGroup<T> {
+impl<T: Clone> RadioGroup<T> {
     /// Runs with the value of another choice when the user takes it.
-    pub fn on_change(
-        mut self: Box<Self>,
-        handler: impl Fn(T, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.choices.on_change = Some(Rc::new(handler));
+    pub fn on_change(mut self: Rc<Self>, handler: impl Fn(T, &mut EventCx) + 'static) -> Rc<Self> {
+        Rc::make_mut(&mut self).choices.on_change = Some(Rc::new(handler));
         self
     }
 }
@@ -60,18 +58,22 @@ impl<T: Clone + PartialEq + 'static> Interact for RadioGroup<T> {
 }
 
 impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let styles = &theme.radio;
         let disabled = self.interaction.condition().contains(Condition::DISABLED);
         let (choose, tell) = (self.choices.choose(), self.choices.teller());
         let mut value = String::new();
         let mut items = Vec::new();
-        for (at, choice) in self.choices.all.into_iter().enumerate() {
+        for (at, choice) in self.choices.all.iter().enumerate() {
             let chosen = choose.chosen == Some(at);
             let circle = style()
                 .size(SIDE, SIDE)
@@ -89,7 +91,7 @@ impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
             let circle = square_with(circle, chosen.then_some(dot));
             let name = choice.called().to_owned();
             let tell = tell.clone();
-            let mut item = beside(&theme, circle, choice.icon, choice.text)
+            let mut item = beside(&theme, circle, choice.icon, &choice.text)
                 .style(styles.item.clone())
                 .role("radio")
                 .selected(chosen)
@@ -116,8 +118,8 @@ impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
             .children(items)
             .style(whole)
             .style(styles.whole.clone())
-            .look(self.look);
-        *element.interaction_mut() = self.interaction;
+            .look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element
             .value(&value)
             .state_source()

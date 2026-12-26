@@ -3,7 +3,9 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-use lorius_ui::{ElementExt, Interact, OpenExt, PaintExt, ViewCx, appear, column, text};
+use std::rc::Rc;
+
+use lorius_ui::{ElementExt, Interact, OpenExt, PaintExt, Unshare, ViewCx, appear, column, text};
 
 use crate::float::surface;
 use crate::theme::theme;
@@ -15,7 +17,7 @@ pub trait TooltipExt: Sized {
     fn tooltip(self, text: impl Into<String>) -> Self;
 }
 
-impl<T: Interact + ?Sized> TooltipExt for Box<T> {
+impl<T: Interact + Unshare + ?Sized> TooltipExt for Rc<T> {
     fn tooltip(self, words: impl Into<String>) -> Self {
         let words = words.into();
         self.hint(move |cx: &mut ViewCx| {

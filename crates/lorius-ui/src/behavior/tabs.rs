@@ -13,8 +13,8 @@ use crate::behavior::choose::{Choose, ChooseExt};
 use crate::core::carry::Receive;
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{
-    Built, Common, Element, ElementExt, Interact, InteractExt, Interaction, Paint, Widget, row,
-    spacer,
+    Built, Common, Element, ElementExt, Interact, InteractExt, Interaction, Paint, Unshare, Widget,
+    row, spacer,
 };
 use crate::core::scroll::scroll;
 use crate::core::scrollbar::Scrollbars;
@@ -26,15 +26,16 @@ type ChangeHandler<K> = Rc<dyn Fn(K, &mut EventCx)>;
 type ReorderHandler<K> = Rc<dyn Fn(K, Option<K>, &mut EventCx)>;
 
 /// A tab of a [`tab_strip`].
+#[derive(Clone)]
 pub struct StripTab<K> {
     id: K,
-    element: Box<dyn Interact>,
+    element: Rc<dyn Interact>,
     on_close: Option<Handler>,
 }
 
 /// `element` as the tab that stands for `id`. While it is
 /// [`disabled`](InteractExt::disabled), it cannot be chosen.
-pub fn strip_tab<K>(id: K, element: Box<impl Interact>) -> StripTab<K> {
+pub fn strip_tab<K>(id: K, element: Rc<impl Interact>) -> StripTab<K> {
     StripTab {
         id,
         element,
@@ -50,6 +51,7 @@ impl<K> StripTab<K> {
     }
 }
 
+#[derive(Clone)]
 pub struct TabStrip<K> {
     common: Common,
     look: Look,
@@ -74,8 +76,8 @@ pub struct TabStrip<K> {
 pub fn tab_strip<K: Clone + Eq + Hash + 'static>(
     active: K,
     tabs: impl IntoIterator<Item = StripTab<K>>,
-) -> Box<TabStrip<K>> {
-    Box::new(TabStrip {
+) -> Rc<TabStrip<K>> {
+    Rc::new(TabStrip {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -89,14 +91,11 @@ pub fn tab_strip<K: Clone + Eq + Hash + 'static>(
     })
 }
 
-impl<K> TabStrip<K> {
+impl<K: Clone> TabStrip<K> {
     /// Runs with the ID of another tab when the user goes to it: as the button goes down on it,
     /// with a tap or with a key.
-    pub fn on_change(
-        mut self: Box<Self>,
-        handler: impl Fn(K, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.on_change = Some(Rc::new(handler));
+    pub fn on_change(mut self: Rc<Self>, handler: impl Fn(K, &mut EventCx) + 'static) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_change = Some(Rc::new(handler));
         self
     }
 
@@ -104,41 +103,41 @@ impl<K> TabStrip<K> {
     /// the one to put it before, or `None` to put it last. A finger holds a tab first, as it
     /// scrolls otherwise. Escape gives up.
     pub fn on_reorder(
-        mut self: Box<Self>,
+        mut self: Rc<Self>,
         handler: impl Fn(K, Option<K>, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.on_reorder = Some(Rc::new(handler));
+    ) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_reorder = Some(Rc::new(handler));
         self
     }
 
     /// How thick the line is that shows where a dragged tab would go, and its color.
-    pub fn drop_line(mut self: Box<Self>, width: f32, color: Color) -> Box<Self> {
-        self.line = (width, color);
+    pub fn drop_line(mut self: Rc<Self>, width: f32, color: Color) -> Rc<Self> {
+        Rc::make_mut(&mut self).line = (width, color);
         self
     }
 
     /// Lays `element` over the tab that is active, as [`Flex::mark`](crate::Flex::mark) does.
-    pub fn mark(mut self: Box<Self>, element: Element) -> Box<Self> {
-        self.mark = Some(element);
+    pub fn mark(mut self: Rc<Self>, element: Element) -> Rc<Self> {
+        Rc::make_mut(&mut self).mark = Some(element);
         self
     }
 
     /// Elements before the tabs. Like those [after](Self::after) them and
     /// [at the end](Self::trailing), they neither shrink nor scroll.
-    pub fn leading<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.sides[0] = elements.into();
+    pub fn leading<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).sides[0] = elements.into();
         self
     }
 
     /// Elements right after the last tab.
-    pub fn after<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.sides[1] = elements.into();
+    pub fn after<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).sides[1] = elements.into();
         self
     }
 
     /// Elements at the end of the strip.
-    pub fn trailing<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.sides[2] = elements.into();
+    pub fn trailing<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).sides[2] = elements.into();
         self
     }
 }
@@ -182,23 +181,30 @@ fn receive<K: Clone + Eq + 'static>(
 }
 
 impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(mut self: Box<Self>, _: &mut ViewCx) -> Built {
+    fn build(&self, _: &mut ViewCx) -> Built {
+        let mut parts = self.clone();
         let ids: Rc<[K]> = self.tabs.iter().map(|tab| tab.id.clone()).collect();
         let is_enabled = |tab: &mut StripTab<K>| {
-            let condition = tab.element.interaction_mut().condition;
+            let condition = Unshare::unshare(&mut tab.element)
+                .interaction_mut()
+                .condition;
             !condition.contains(Condition::DISABLED)
         };
         let choose = Choose {
             chosen: ids.iter().position(|id| *id == self.active),
-            enabled: self.tabs.iter_mut().map(is_enabled).collect(),
+            enabled: parts.tabs.iter_mut().map(is_enabled).collect(),
         };
         let tell = {
             let (ids, chosen) = (Rc::clone(&ids), choose.chosen);
-            let on_change = self.on_change;
+            let on_change = parts.on_change;
             move |at: usize, cx: &mut EventCx| {
                 if let Some(handler) = on_change.as_ref().filter(|_| chosen != Some(at)) {
                     handler(ids[at].clone(), cx);
@@ -206,9 +212,9 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
             }
         };
         let mut tabs: Vec<Element> = Vec::new();
-        for (at, tab) in self.tabs.into_iter().enumerate() {
+        for (at, tab) in parts.tabs.into_iter().enumerate() {
             let mut element = tab.element.key(&tab.id).selected(choose.chosen == Some(at));
-            let common = element.common_mut();
+            let common = Unshare::unshare(&mut element).common_mut();
             common.role.get_or_insert_with(|| "tab".into());
             if common.layout.min_width.is_some() {
                 common.layout.shrink.get_or_insert(1.0);
@@ -221,7 +227,7 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
                 });
             }
             let tell = tell.clone();
-            let on = element.interaction_mut();
+            let on = Unshare::unshare(&mut element).interaction_mut();
             on.on_down = Some(Rc::new(move |_, cx| tell(at, cx)));
             on.shows_selected = true;
             if self.on_reorder.is_some() {
@@ -231,7 +237,7 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
             tabs.push(element);
         }
         let mut tabs = row([]).children(tabs);
-        if let Some((chosen, mark)) = choose.chosen.zip(self.mark) {
+        if let Some((chosen, mark)) = choose.chosen.zip(parts.mark) {
             tabs = tabs.mark(chosen, mark);
         }
         let line = scroll(Direction::Row, tabs)
@@ -243,15 +249,15 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
             .state_source()
             .on_choose(choose, tell)
             .key_context("Tabs");
-        let [leading, after, trailing] = self
+        let [leading, after, trailing] = parts
             .sides
             .map(|elements| row([]).children(elements).align(Align::Center));
-        if let Some(handler) = self.on_reorder {
+        if let Some(handler) = parts.on_reorder {
             let receive = receive(ids, self.line, handler);
-            self.interaction.receives = Some(Rc::new(receive));
+            parts.interaction.receives = Some(Rc::new(receive));
         }
-        let mut strip = row([leading, line, after, spacer(), trailing]).look(self.look);
-        *strip.interaction_mut() = self.interaction;
+        let mut strip = row([leading, line, after, spacer(), trailing]).look(parts.look);
+        *Rc::make_mut(&mut strip).interaction_mut() = parts.interaction;
         strip.into()
     }
 }

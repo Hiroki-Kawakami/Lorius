@@ -69,6 +69,7 @@ impl Children<'_, '_> {
     }
 }
 
+#[derive(Clone)]
 pub struct Arranged {
     common: Common,
     look: Look,
@@ -80,8 +81,8 @@ pub struct Arranged {
 impl_widget!(Arranged);
 
 /// A box whose children `arrange` places.
-pub fn arranged<const N: usize>(arrange: impl Arrange, children: [Element; N]) -> Box<Arranged> {
-    Box::new(Arranged {
+pub fn arranged<const N: usize>(arrange: impl Arrange, children: [Element; N]) -> Rc<Arranged> {
+    Rc::new(Arranged {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -93,25 +94,29 @@ pub fn arranged<const N: usize>(arrange: impl Arrange, children: [Element; N]) -
 impl Arranged {
     /// Adds children after those there are.
     pub fn children<E: crate::core::element::IntoElement>(
-        mut self: Box<Self>,
+        mut self: Rc<Self>,
         children: impl IntoIterator<Item = E>,
-    ) -> Box<Self> {
-        self.children
-            .extend(children.into_iter().map(|child| child.into_element()));
+    ) -> Rc<Self> {
+        let children = children.into_iter().map(|child| child.into_element());
+        Rc::make_mut(&mut self).children.extend(children);
         self
     }
 }
 
 impl Widget for Arranged {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+    fn build(&self, _: &mut ViewCx) -> Built {
         let kind = Kind::Arranged {
-            arrange: self.arrange,
-            children: self.children,
+            arrange: Rc::clone(&self.arrange),
+            children: self.children.clone(),
         };
-        Built::spec(kind, self.look, self.interaction)
+        Built::spec(kind, self.look.clone(), self.interaction.clone())
     }
 }

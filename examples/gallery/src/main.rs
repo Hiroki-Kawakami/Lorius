@@ -5,6 +5,8 @@
 
 //! Everything lorius-ui offers in one window, with a plain look made here.
 
+use std::rc::Rc;
+
 use lorius::gfx::{Alpha, Border, Color, Corners, LinearGradient, Point, Rect, Shape, Size};
 use lorius::*;
 
@@ -53,7 +55,7 @@ fn button(name: &str, colors: Colors, press: impl Fn(&mut EventCx) + 'static) ->
     boxed(name, colors).on_press(press)
 }
 
-fn boxed(name: &str, colors: Colors) -> Box<Flex> {
+fn boxed(name: &str, colors: Colors) -> Rc<Flex> {
     row([text(name)])
         .padding_xy(10.0, 4.0)
         .align(Align::Center)
@@ -69,7 +71,7 @@ fn boxed(name: &str, colors: Colors) -> Box<Flex> {
         })
 }
 
-fn field(value: String, placeholder: &str, colors: Colors) -> Box<TextInput> {
+fn field(value: String, placeholder: &str, colors: Colors) -> Rc<TextInput> {
     text_input(value)
         .placeholder(placeholder)
         .padding_xy(8.0, 4.0)
@@ -171,7 +173,7 @@ impl Component for Gallery {
     }
 }
 
-fn line(colors: Colors) -> Box<Flex> {
+fn line(colors: Colors) -> Rc<Flex> {
     row([]).background(colors.line)
 }
 

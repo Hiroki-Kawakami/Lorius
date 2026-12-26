@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::{Color, Point};
 use lorius_ui::{
     Align, Appearance, Built, Common, Condition, Element, Icon, Interact, InteractExt, Interaction,
@@ -22,6 +24,7 @@ enum Kind {
     Quiet,
 }
 
+#[derive(Clone)]
 pub struct Button {
     common: Common,
     look: Look,
@@ -36,8 +39,8 @@ pub struct Button {
 /// nothing is a square for an [`icon`](Button::icon), and needs a
 /// [`label`](lorius_ui::ElementExt::label). While [`selected`](lorius_ui::InteractExt::selected),
 /// it shows that what it stands for is on.
-pub fn button(label: impl Into<String>) -> Box<Button> {
-    Box::new(Button {
+pub fn button(label: impl Into<String>) -> Rc<Button> {
+    Rc::new(Button {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -50,32 +53,32 @@ pub fn button(label: impl Into<String>) -> Box<Button> {
 
 impl Button {
     /// Shows `icon` before the label.
-    pub fn icon(mut self: Box<Self>, icon: Icon) -> Box<Self> {
-        self.icon = Some(icon);
+    pub fn icon(mut self: Rc<Self>, icon: Icon) -> Rc<Self> {
+        Rc::make_mut(&mut self).icon = Some(icon);
         self
     }
 
-    pub(crate) fn in_group(mut self: Box<Self>) -> Box<Self> {
-        self.grouped = true;
+    pub(crate) fn in_group(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).grouped = true;
         self
     }
 
     /// Stands out as what is most likely wanted. One in a view is enough. In a dialog, Enter
     /// presses it wherever the focus is.
-    pub fn primary(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Primary;
+    pub fn primary(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Primary;
         self
     }
 
     /// Warns of what cannot be undone.
-    pub fn danger(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Danger;
+    pub fn danger(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Danger;
         self
     }
 
     /// Shows no box until the pointer is on it.
-    pub fn quiet(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Quiet;
+    pub fn quiet(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Quiet;
         self
     }
 }
@@ -93,11 +96,15 @@ impl Interact for Button {
 }
 
 impl Widget for Button {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let shape = control()
             .padding_xy(10.0, 0.0)
@@ -148,10 +155,10 @@ impl Widget for Button {
         if self.label.is_empty() {
             look = look.padding(0.0).aspect_ratio(1.0);
         } else {
-            shown.push(text(self.label).max_lines(1));
+            shown.push(text(&self.label).max_lines(1));
         }
-        let mut element = row([]).children(shown).style(look).look(self.look);
-        *element.interaction_mut() = self.interaction;
+        let mut element = row([]).children(shown).style(look).look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         if let Kind::Primary = self.kind {
             element = element.confirms();
         }

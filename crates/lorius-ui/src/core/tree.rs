@@ -376,7 +376,7 @@ impl Given {
 }
 
 struct Provided {
-    value: Box<dyn Any>,
+    value: Rc<dyn Any>,
     by_view: bool,
     /// By the view before the one that runs.
     old: bool,
@@ -722,12 +722,12 @@ impl Tree {
         self.check_focus();
     }
 
-    pub(crate) fn find<T: Clone + 'static>(&self, id: ComponentId) -> Option<T> {
+    pub(crate) fn find<T: 'static>(&self, id: ComponentId) -> Option<Rc<T>> {
         let mut current = Some(id);
         while let Some(slot) = current.and_then(|id| self.components.get(&id)) {
             let provided = slot.provided.get(&TypeId::of::<T>());
             if let Some(provided) = provided.filter(|provided| !provided.old) {
-                return provided.value.downcast_ref::<T>().cloned();
+                return Rc::clone(&provided.value).downcast().ok();
             }
             current = slot.parent;
         }
@@ -740,7 +740,7 @@ impl Tree {
             let before = before.and_then(|provided| provided.value.downcast_ref::<T>());
             let differs = before.is_some_and(|before| *before != value);
             let provided = Provided {
-                value: Box::new(value),
+                value: Rc::new(value),
                 by_view: slot.state.is_some(),
                 old: false,
             };
@@ -891,7 +891,7 @@ impl Tree {
     pub(crate) fn expand(&mut self, mut element: Element, owner: ComponentId) -> Spec {
         let mut common = Common::default();
         loop {
-            common = common.over(std::mem::take(element.common_mut()));
+            common = common.over(element.common().clone());
             let mut cx = ViewCx {
                 tree: self,
                 id: owner,

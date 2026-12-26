@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::Point;
 use lorius_ui::{
     Align, Built, Common, Element, ElementExt, Look, Paint, PaintExt, Style, ViewCx, Widget, row,
@@ -17,21 +19,22 @@ use crate::theme::{Theme, control, face, rim, theme};
 /// [`divider`](crate::divider()).
 pub trait GroupItem {
     #[doc(hidden)]
-    fn grouped(self: Box<Self>) -> Element;
+    fn grouped(self: Rc<Self>) -> Element;
 }
 
 impl GroupItem for Button {
-    fn grouped(self: Box<Self>) -> Element {
+    fn grouped(self: Rc<Self>) -> Element {
         self.in_group()
     }
 }
 
 impl GroupItem for Divider {
-    fn grouped(self: Box<Self>) -> Element {
+    fn grouped(self: Rc<Self>) -> Element {
         row([self]).padding_xy(0.5, 3.0)
     }
 }
 
+#[derive(Clone)]
 pub struct ButtonGroup {
     common: Common,
     look: Look,
@@ -42,8 +45,8 @@ pub struct ButtonGroup {
 /// disabled, opens things and takes Tab by itself; it has a face only while the pointer is on it,
 /// it is pressed or it is selected, and being primary or danger only colors what it says. A
 /// [`divider`](crate::divider()) goes where one is wanted.
-pub fn button_group<const N: usize>(items: [Box<dyn GroupItem>; N]) -> Box<ButtonGroup> {
-    Box::new(ButtonGroup {
+pub fn button_group<const N: usize>(items: [Rc<dyn GroupItem>; N]) -> Rc<ButtonGroup> {
+    Rc::new(ButtonGroup {
         common: Common::default(),
         look: Look::default(),
         items: items.into_iter().map(GroupItem::grouped).collect(),
@@ -57,20 +60,24 @@ impl Paint for ButtonGroup {
 }
 
 impl Widget for ButtonGroup {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         row([])
-            .children(self.items)
+            .children(self.items.clone())
             .style(control().style(around(&theme)))
             .style(theme.control.clone())
             // Of the control, only the outside is for the box around the buttons.
             .style(style().padding(2.0).gap(1.0).align(Align::Stretch))
             .style(theme.button_group.whole.clone())
-            .look(self.look)
+            .look(self.look.clone())
             .into()
     }
 }

@@ -42,6 +42,7 @@ pub(crate) enum Anchor {
     Point(Point),
 }
 
+#[derive(Clone)]
 pub(crate) struct PopoverSpec {
     pub(crate) form: Form,
     pub(crate) on_dismiss: Option<EventHandler>,
@@ -78,6 +79,7 @@ pub(crate) struct PopoverNode {
     pub(crate) moved: Point,
 }
 
+#[derive(Clone)]
 pub struct Popover {
     common: Common,
     spec: PopoverSpec,
@@ -89,19 +91,19 @@ pub struct Popover {
 /// The focus moves into it when it appears, and back to the anchor when it is gone. Tab stays
 /// inside it, and keys pressed in it reach only it. A press outside it or Escape asks
 /// [`on_dismiss`](Popover::on_dismiss) to take it away.
-pub fn popover(anchor: &NodeHandle, placement: Placement, content: Element) -> Box<Popover> {
+pub fn popover(anchor: &NodeHandle, placement: Placement, content: Element) -> Rc<Popover> {
     Popover::new(Anchor::Node(anchor.clone()), placement, content)
 }
 
 /// A [`popover`] with its top left at `point` of the window, as for a menu at a secondary click.
 /// Where the screen has no room it goes left of the point or up.
-pub fn popover_at(point: Point, content: Element) -> Box<Popover> {
+pub fn popover_at(point: Point, content: Element) -> Rc<Popover> {
     Popover::new(Anchor::Point(point), Placement::Below, content)
 }
 
 impl Popover {
-    pub(crate) fn new(anchor: Anchor, placement: Placement, content: Element) -> Box<Self> {
-        Box::new(Self {
+    pub(crate) fn new(anchor: Anchor, placement: Placement, content: Element) -> Rc<Self> {
+        Rc::new(Self {
             common: Common::default(),
             spec: PopoverSpec {
                 form: Form::Popover {
@@ -116,26 +118,30 @@ impl Popover {
     }
 
     /// Makes it at least as wide as its anchor.
-    pub fn fit_width(mut self: Box<Self>) -> Box<Self> {
-        if let Form::Popover { fit_width, .. } = &mut self.spec.form {
+    pub fn fit_width(mut self: Rc<Self>) -> Rc<Self> {
+        if let Form::Popover { fit_width, .. } = &mut Rc::make_mut(&mut self).spec.form {
             *fit_width = true;
         }
         self
     }
 
-    pub fn on_dismiss(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
-        self.spec.on_dismiss = Some(Rc::new(handler));
+    pub fn on_dismiss(mut self: Rc<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Rc<Self> {
+        Rc::make_mut(&mut self).spec.on_dismiss = Some(Rc::new(handler));
         self
     }
 }
 
 impl Widget for Popover {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
-        Built::node(Kind::Popover(self.spec))
+    fn build(&self, _: &mut ViewCx) -> Built {
+        Built::node(Kind::Popover(self.spec.clone()))
     }
 }
 

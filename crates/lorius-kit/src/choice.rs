@@ -56,6 +56,7 @@ impl<T> Choice<T> {
 
 type ChangeHandler<T> = Rc<dyn Fn(T, &mut EventCx)>;
 
+#[derive(Clone)]
 pub(crate) struct Choices<T> {
     chosen: T,
     pub(crate) all: Vec<Choice<T>>,

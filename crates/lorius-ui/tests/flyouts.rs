@@ -5,6 +5,7 @@
 
 //! What elements open by themselves: menus, submenus, drop-downs and hints.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_ui::action::{Copy, Paste, SelectAll};
@@ -82,7 +83,7 @@ fn line(item: MenuItem) -> Element {
     shown.submenu(move |_| column([]).children(items.iter().cloned().map(line)))
 }
 
-fn lines(values: &Values, cx: &mut ViewCx) -> Box<Flex> {
+fn lines(values: &Values, cx: &mut ViewCx) -> Rc<Flex> {
     let choose = |name: &'static str| {
         let chosen = values.chosen.clone();
         item(name).on_choose(move |_| chosen.set(name.into()))

@@ -85,6 +85,105 @@ fn pressing_changes_what_shows() {
     assert_eq!(app.find("text").name(), "6");
 }
 
+/// Leaves its content out at every third press of its button.
+struct Panel {
+    content: Element,
+}
+
+impl Component for Panel {
+    type State = State<i32>;
+
+    fn init(&self, _: &mut InitCx) -> State<i32> {
+        state(0)
+    }
+
+    fn view(&self, presses: &State<i32>, cx: &mut ViewCx) -> Element {
+        let (count, presses) = (cx.read(presses), presses.clone());
+        let mut all = column([button("Panel", move |_| presses.update(|n| *n += 1))]);
+        if count % 3 != 2 {
+            all = all.children([self.content.clone()]);
+        }
+        all
+    }
+}
+
+#[test]
+fn a_component_places_what_it_holds_again() {
+    let mut app = show((), |_, _, _| {
+        component(Panel {
+            content: component(Counter { step: 1 }),
+        })
+    });
+    app.find("button 'Add'").click();
+    app.find("button 'Panel'").click();
+    assert_eq!(app.count("text '1'"), 1, "it keeps its state");
+    app.find("button 'Add'").click();
+    assert_eq!(app.count("text '2'"), 1);
+    app.find("button 'Panel'").click();
+    assert_eq!(app.count("button 'Add'"), 0);
+    app.find("button 'Panel'").click();
+    assert_eq!(app.count("text '0'"), 1, "it is made anew");
+    app.find("button 'Add'").click();
+    assert_eq!(app.count("text '1'"), 1);
+}
+
+#[test]
+fn an_element_in_two_places_has_a_state_in_each() {
+    let mut app = show((), |_, _, _| {
+        let counter = component(Counter { step: 1 });
+        column([
+            row([counter.clone()]).role("group").label("A"),
+            row([counter]).role("group").label("B"),
+        ])
+    });
+    app.find("group 'A' > button").click();
+    assert_eq!(app.count("group 'A' > text '1'"), 1);
+    assert_eq!(app.count("group 'B' > text '0'"), 1);
+
+    let mut app = show((), |_, _, _| {
+        let cells = collection(0..4, GridLayout::cells(50.0, |_| 10.0), |i, _| {
+            row([]).role("cell").label(&i.to_string())
+        });
+        let placed = |name: &str, width: f32| -> Element {
+            let cells = cells.clone().grow(1.0);
+            row([cells]).role("group").label(name).size(width, 50.0)
+        };
+        column([placed("A", 100.0), placed("B", 200.0)]).align(Align::Start)
+    });
+    let last = |app: &mut TestApp, group: &str| {
+        let group_y = app.find(&format!("group '{group}'")).frame().y;
+        let cell = app.find(&format!("group '{group}' > cell '3'")).frame();
+        (cell.x, cell.y - group_y)
+    };
+    assert_eq!(last(&mut app, "A"), (50.0, 10.0));
+    assert_eq!(last(&mut app, "B"), (150.0, 0.0));
+}
+
+#[test]
+fn setting_something_on_a_clone_leaves_the_others() {
+    let mut app = show((), |_, _, _| {
+        let typed = row([]).role("box").size(20.0, 10.0);
+        let any: Element = typed.clone();
+        row([
+            typed.clone().label("typed wide").width(50.0),
+            any.clone().label("any wide").width(50.0),
+            typed.clone().label("pressed").on_press(|_| {}),
+            typed.label("typed"),
+            any.label("any"),
+        ])
+    });
+    for (name, width) in [
+        ("typed wide", 50.0),
+        ("any wide", 50.0),
+        ("typed", 20.0),
+        ("any", 20.0),
+    ] {
+        assert_eq!(app.find(&format!("box '{name}'")).frame().width, width);
+    }
+    assert!(app.find("box 'pressed'").is("focusable"));
+    assert!(!app.find("box 'typed'").is("focusable"));
+}
+
 #[test]
 fn targets_must_mean_one_that_can_be_pressed() {
     let mut app = show((), |_, _, _| {

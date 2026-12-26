@@ -122,9 +122,10 @@ pub(crate) enum Pick {
 }
 
 /// The selection of a collection, by index.
+#[derive(Clone)]
 pub(crate) struct Selecting {
-    pub(crate) is_selected: Box<dyn Fn(usize) -> bool>,
-    pub(crate) last: Box<dyn Fn() -> Option<usize>>,
+    pub(crate) is_selected: Rc<dyn Fn(usize) -> bool>,
+    pub(crate) last: Rc<dyn Fn() -> Option<usize>>,
     pub(crate) pick: PickHandler,
 }
 
@@ -140,8 +141,8 @@ impl Selecting {
         let (shown, starting, picked) = (selection.clone(), selection.clone(), selection.clone());
         let (key_shown, key_starting) = (Rc::clone(&key), Rc::clone(&key));
         Self {
-            is_selected: Box::new(move |index| shown.contains(&key_shown(index))),
-            last: Box::new(move || {
+            is_selected: Rc::new(move |index| shown.contains(&key_shown(index))),
+            last: Rc::new(move || {
                 let last = starting.last()?;
                 (0..count).find(|&index| key_starting(index) == *last)
             }),

@@ -23,6 +23,7 @@ const LEAST_WIDTH: f32 = 60.0;
 
 type ChangeHandler = Rc<dyn Fn(f32, &mut EventCx)>;
 
+#[derive(Clone)]
 pub struct Slider {
     common: Common,
     look: Look,
@@ -33,8 +34,8 @@ pub struct Slider {
 
 /// A thumb to move between the ends of `range`, at `value`, which the view keeps up to date from
 /// [`on_change`](Slider::on_change).
-pub fn slider(value: f32, range: RangeInclusive<f32>) -> Box<Slider> {
-    Box::new(Slider {
+pub fn slider(value: f32, range: RangeInclusive<f32>) -> Rc<Slider> {
+    Rc::new(Slider {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -51,17 +52,17 @@ pub fn slider(value: f32, range: RangeInclusive<f32>) -> Box<Slider> {
 
 impl Slider {
     /// Sets only values this far apart, from the start of the range on, and its end.
-    pub fn step(mut self: Box<Self>, step: f32) -> Box<Self> {
-        self.slide.step = step;
+    pub fn step(mut self: Rc<Self>, step: f32) -> Rc<Self> {
+        Rc::make_mut(&mut self).slide.step = step;
         self
     }
 
     /// Runs with each new value while the user moves the thumb.
     pub fn on_change(
-        mut self: Box<Self>,
+        mut self: Rc<Self>,
         handler: impl Fn(f32, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.on_change = Some(Rc::new(handler));
+    ) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_change = Some(Rc::new(handler));
         self
     }
 }
@@ -79,11 +80,15 @@ impl Interact for Slider {
 }
 
 impl Widget for Slider {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let styles = &theme.slider;
         let layout = &styles.track.layout;
@@ -116,9 +121,9 @@ impl Widget for Slider {
         let [track, filled, thumb] = children.map(part);
         let mut element = arranged(parts, [track, filled, thumb])
             .style(whole)
-            .look(self.look);
-        *element.interaction_mut() = self.interaction;
-        let on_change = self.on_change;
+            .look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
+        let on_change = self.on_change.clone();
         element
             .state_source()
             .on_slide(slide, move |value, cx| {
@@ -131,7 +136,7 @@ impl Widget for Slider {
 }
 
 /// An empty box that changes with the part it is in.
-pub(crate) fn part(style: Style) -> Box<Flex> {
+pub(crate) fn part(style: Style) -> Rc<Flex> {
     let all = [
         Condition::HOVER_WITHIN,
         Condition::HOVERED,

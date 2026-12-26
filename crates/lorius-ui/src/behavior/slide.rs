@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::core::action::{Decrease, Increase, ToMaximum, ToMinimum};
 use crate::core::component::{EventCx, Held};
-use crate::core::element::{Interact, InteractExt};
+use crate::core::element::{Interact, InteractExt, Unshare};
 use crate::core::events::{Drag, DragPhase};
 use crate::core::focus::Focusable;
 use crate::core::style::Direction;
@@ -103,9 +103,9 @@ pub trait SlideExt: Sized {
     fn on_slide(self, slide: Slide, handler: impl Fn(f32, &mut EventCx) + 'static) -> Self;
 }
 
-impl<T: Interact + ?Sized> SlideExt for Box<T> {
+impl<T: Interact + Unshare + ?Sized> SlideExt for Rc<T> {
     fn on_slide(mut self, slide: Slide, handler: impl Fn(f32, &mut EventCx) + 'static) -> Self {
-        let common = self.common_mut();
+        let common = T::unshare(&mut self).common_mut();
         common.role.get_or_insert_with(|| "slider".into());
         common
             .value

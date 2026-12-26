@@ -56,8 +56,8 @@ impl From<Element> for Flyout {
     }
 }
 
-impl<W: Widget> From<Box<W>> for Flyout {
-    fn from(element: Box<W>) -> Self {
+impl<W: Widget> From<Rc<W>> for Flyout {
+    fn from(element: Rc<W>) -> Self {
         Self(Kind::Popover(element))
     }
 }

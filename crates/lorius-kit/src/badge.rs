@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, Built, Common, Look, Paint, PaintExt, Style, TextStyle, ViewCx, Widget, row, style, text,
@@ -18,6 +20,7 @@ enum Kind {
     Danger,
 }
 
+#[derive(Clone)]
 pub struct Badge {
     common: Common,
     look: Look,
@@ -26,8 +29,8 @@ pub struct Badge {
 }
 
 /// A word or a number that marks what it is beside.
-pub fn badge(text: impl Into<String>) -> Box<Badge> {
-    Box::new(Badge {
+pub fn badge(text: impl Into<String>) -> Rc<Badge> {
+    Rc::new(Badge {
         common: Common::default(),
         look: Look::default(),
         text: text.into(),
@@ -37,20 +40,20 @@ pub fn badge(text: impl Into<String>) -> Box<Badge> {
 
 impl Badge {
     /// Says that all is well.
-    pub fn ok(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Ok;
+    pub fn ok(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Ok;
         self
     }
 
     /// Says that something wants attention.
-    pub fn warn(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Warn;
+    pub fn warn(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Warn;
         self
     }
 
     /// Says that something is wrong.
-    pub fn danger(mut self: Box<Self>) -> Box<Self> {
-        self.kind = Kind::Danger;
+    pub fn danger(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).kind = Kind::Danger;
         self
     }
 }
@@ -62,11 +65,15 @@ impl Paint for Badge {
 }
 
 impl Widget for Badge {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let colors = &theme.colors;
         let size = theme.text.size / 1.2;
@@ -87,10 +94,10 @@ impl Widget for Badge {
             Kind::Warn => tinted(&theme, colors.warn),
             Kind::Danger => tinted(&theme, colors.danger),
         };
-        row([text(self.text).max_lines(1)])
+        row([text(&self.text).max_lines(1)])
             .style(shape.style(face))
             .style(theme.badge.clone())
-            .look(self.look)
+            .look(self.look.clone())
             .into()
     }
 }

@@ -552,7 +552,7 @@ mod tests {
     }
 
     /// 1000 points of content in a view of 200, which a bar moves by 800 along 155.2.
-    fn tall(clicks: &State<u32>) -> Box<Scroll> {
+    fn tall(clicks: &State<u32>) -> Rc<Scroll> {
         let clicks = clicks.clone();
         let content = row([])
             .label("content")

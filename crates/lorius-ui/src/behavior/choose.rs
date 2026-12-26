@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::core::action::{Activate, ChooseFirst, ChooseLast, ChooseNext, ChoosePrevious};
 use crate::core::component::EventCx;
-use crate::core::element::{Interact, InteractExt};
+use crate::core::element::{Interact, InteractExt, Unshare};
 use crate::core::focus::Focusable;
 
 /// Choices in a line, of which one is chosen.
@@ -55,13 +55,14 @@ pub trait ChooseExt: Sized {
     fn on_choose(self, choose: Choose, handler: impl Fn(usize, &mut EventCx) + 'static) -> Self;
 }
 
-impl<T: Interact + ?Sized> ChooseExt for Box<T> {
+impl<T: Interact + Unshare + ?Sized> ChooseExt for Rc<T> {
     fn on_choose(
         mut self,
         choose: Choose,
         handler: impl Fn(usize, &mut EventCx) + 'static,
     ) -> Self {
-        self.common_mut()
+        T::unshare(&mut self)
+            .common_mut()
             .role
             .get_or_insert_with(|| "radio-group".into());
         let handler = Rc::new(handler);

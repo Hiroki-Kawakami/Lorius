@@ -5,6 +5,7 @@
 
 //! What all parts take their looks from. See `docs/kit.md`.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_gfx::{Color, Fill, LinearGradient};
@@ -316,11 +317,20 @@ pub struct DialogStyles {
     pub actions: Style,
 }
 
-/// The theme of the parts here: the nearest provided, or that of the system's appearance.
-pub fn theme(cx: &mut ViewCx) -> Theme {
+thread_local! {
+    static LIGHT: Rc<Theme> = Rc::new(Theme::light());
+    static DARK: Rc<Theme> = Rc::new(Theme::dark());
+}
+
+/// The theme of the parts here: the nearest provided, or that of the system's appearance. To
+/// provide a changed one, change a clone of the [`Theme`] in it.
+pub fn theme(cx: &mut ViewCx) -> Rc<Theme> {
     cx.find::<Theme>().unwrap_or_else(|| {
         let system = cx.window().appearance;
-        Theme::of(cx.read(&system))
+        match cx.read(&system) {
+            Appearance::Light => LIGHT.with(Rc::clone),
+            Appearance::Dark => DARK.with(Rc::clone),
+        }
     })
 }
 

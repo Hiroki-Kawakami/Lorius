@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, Animated, Built, Common, Condition, Element, ElementExt, Interact, Interaction, Look,
@@ -11,6 +13,7 @@ use lorius_ui::{
 
 use crate::theme::{Theme, face, rim, soft, theme};
 
+#[derive(Clone)]
 pub struct ListRow {
     common: Common,
     look: Look,
@@ -21,8 +24,8 @@ pub struct ListRow {
 /// `children` side by side as a line of a list: an item of a [`collection`](lorius_ui::collection)
 /// of [`rows`](lorius_ui::ListLayout::rows) as high as the theme's `row`, which selects it, or
 /// one by itself with [`on_press`](lorius_ui::PressExt::on_press).
-pub fn list_row<const N: usize>(children: [Element; N]) -> Box<ListRow> {
-    Box::new(ListRow {
+pub fn list_row<const N: usize>(children: [Element; N]) -> Rc<ListRow> {
+    Rc::new(ListRow {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -44,18 +47,22 @@ impl Interact for ListRow {
 }
 
 impl Widget for ListRow {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let mut element = row([])
-            .children(self.children)
+            .children(self.children.clone())
             .style(line(&theme))
             .style(theme.list_row.clone())
-            .look(self.look);
-        *element.interaction_mut() = self.interaction;
+            .look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element.into()
     }
 }

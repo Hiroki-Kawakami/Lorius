@@ -16,6 +16,7 @@ use crate::choice::{Choice, Choices};
 use crate::tabs::{Dress, Kind, edges};
 use crate::theme::{TabStyles, Theme, WHITE, control, face, fainter, off, rim, soft, theme};
 
+#[derive(Clone)]
 pub struct Segmented<T> {
     common: Common,
     look: Look,
@@ -29,8 +30,8 @@ pub struct Segmented<T> {
 pub fn segmented<T: Clone + PartialEq + 'static>(
     chosen: T,
     choices: impl IntoIterator<Item = Choice<T>>,
-) -> Box<Segmented<T>> {
-    Box::new(Segmented {
+) -> Rc<Segmented<T>> {
+    Rc::new(Segmented {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -39,20 +40,17 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
     })
 }
 
-impl<T> Segmented<T> {
+impl<T: Clone> Segmented<T> {
     /// Has a line under the one chosen in place of the box, as for what fills the room below. For
     /// what opens and closes, see [`tabs`](crate::tabs).
-    pub fn underlined(mut self: Box<Self>) -> Box<Self> {
-        self.underlined = true;
+    pub fn underlined(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).underlined = true;
         self
     }
 
     /// Runs with the value of another choice when the user takes it.
-    pub fn on_change(
-        mut self: Box<Self>,
-        handler: impl Fn(T, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.choices.on_change = Some(Rc::new(handler));
+    pub fn on_change(mut self: Rc<Self>, handler: impl Fn(T, &mut EventCx) + 'static) -> Rc<Self> {
+        Rc::make_mut(&mut self).choices.on_change = Some(Rc::new(handler));
         self
     }
 }
@@ -70,11 +68,15 @@ impl<T: Clone + PartialEq + 'static> Interact for Segmented<T> {
 }
 
 impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let styles = &theme.segmented;
         // As high as other controls, with the line closer to the text than that of tabs.
@@ -90,13 +92,13 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
         let (choose, tell) = (self.choices.choose(), self.choices.teller());
         let mut value = String::new();
         let mut items = Vec::new();
-        for (at, choice) in self.choices.all.into_iter().enumerate() {
+        for (at, choice) in self.choices.all.iter().enumerate() {
             let chosen = choose.chosen == Some(at);
             let name = choice.called().to_owned();
             let mut shown: Vec<Element> = Vec::new();
             shown.extend(choice.icon.map(|shown| -> Element { icon(shown) }));
             if !choice.text.is_empty() {
-                shown.push(text(choice.text).max_lines(1));
+                shown.push(text(&choice.text).max_lines(1));
             }
             let shown = row([]).children(shown).style(line_up());
             let item = match &dress {
@@ -137,8 +139,8 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
                 .style(style().padding(2.0).gap(1.0))
                 .style(styles.whole.clone()),
         };
-        element = element.style(whole).look(self.look);
-        *element.interaction_mut() = self.interaction;
+        element = element.style(whole).look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element
             .value(&value)
             .state_source()
@@ -170,7 +172,7 @@ fn line_up() -> Style {
 }
 
 /// `shown` with what is behind it.
-fn underlined(dress: &Dress, mut shown: Box<Flex>) -> Box<Flex> {
+fn underlined(dress: &Dress, mut shown: Rc<Flex>) -> Rc<Flex> {
     let mut tab = dress.tab.clone();
     if let Some(padding) = tab.layout.padding.take() {
         shown = shown.padding_insets(padding);

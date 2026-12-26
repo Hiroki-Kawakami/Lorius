@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::Point;
 use lorius_ui::{
     Built, Common, Element, Interact, Interaction, Look, Paint, PaintExt, Style, ViewCx, Widget,
@@ -11,6 +13,7 @@ use lorius_ui::{
 
 use crate::theme::{Theme, closing, face, rim, theme};
 
+#[derive(Clone)]
 pub struct Float {
     common: Common,
     look: Look,
@@ -21,8 +24,8 @@ pub struct Float {
 /// The surface of what is over the window, around `content`: for popovers, and for
 /// [`context_menu`](lorius_ui::OpenExt::context_menu) and
 /// [`drop_down`](lorius_ui::OpenExt::drop_down) where they show more than a [`menu`](crate::menu).
-pub fn float(content: Element) -> Box<Float> {
-    Box::new(Float {
+pub fn float(content: Element) -> Rc<Float> {
+    Rc::new(Float {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -43,18 +46,24 @@ impl Interact for Float {
 }
 
 impl Widget for Float {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let look = surface(&theme)
             .padding(12.0)
             .animate(closing(&theme))
             .style(theme.float.clone());
-        let mut element = column([self.content]).style(look).look(self.look);
-        *element.interaction_mut() = self.interaction;
+        let mut element = column([self.content.clone()])
+            .style(look)
+            .look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element.into()
     }
 }

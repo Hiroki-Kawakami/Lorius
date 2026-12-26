@@ -14,7 +14,7 @@ use lorius_gfx::Color;
 use crate::core::app::{Token, WindowHandle, request_close};
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{
-    CloseHandler, Common, Element, Interaction, IntoElement, Kind, Spec, hash_of,
+    CloseHandler, Common, Element, Interaction, IntoElement, Kind, Spec, Unshare, hash_of,
 };
 use crate::core::events::CloseRequest;
 use crate::core::popover::{Form, PopoverSpec};
@@ -213,9 +213,10 @@ pub(crate) struct Asked {
 }
 
 /// A dialog bound to a state, as a view said it.
+#[derive(Clone)]
 pub(crate) struct Bound {
     /// The dialog, while there is to be one.
-    show: Box<Making<Option<Openable>>>,
+    show: Rc<Making<Option<Openable>>>,
     /// Tells the state that the dialog closed.
     closed: Rc<dyn Fn()>,
 }
@@ -225,7 +226,7 @@ impl Bound {
         let what = what.into_openable();
         let (shown, closed) = (shown.clone(), shown.clone());
         Self {
-            show: Box::new(move |cx| cx.read(&shown).then(|| what.clone())),
+            show: Rc::new(move |cx| cx.read(&shown).then(|| what.clone())),
             closed: Rc::new(move || closed.set(false)),
         }
     }
@@ -440,7 +441,7 @@ impl Tree {
         };
         let mut content = (spec.content)(&mut cx);
         if spec.key.is_some() {
-            let common = content.common_mut();
+            let common = Unshare::unshare(&mut content).common_mut();
             common.key = Some(hash_of((spec.key, common.key)));
         }
         let made = Spec {

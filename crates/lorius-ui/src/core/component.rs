@@ -79,6 +79,7 @@ impl<C: Component> AnyComponent for C {
     }
 }
 
+#[derive(Clone)]
 pub struct ComponentElement {
     common: Common,
     component: Rc<dyn AnyComponent>,
@@ -86,20 +87,24 @@ pub struct ComponentElement {
 
 /// Places a component. Among its siblings it keeps its state by its position, or by its
 /// [`key`](crate::ElementExt::key).
-pub fn component(component: impl Component) -> Box<ComponentElement> {
-    Box::new(ComponentElement {
+pub fn component(component: impl Component) -> Rc<ComponentElement> {
+    Rc::new(ComponentElement {
         common: Common::default(),
         component: Rc::new(component),
     })
 }
 
 impl Widget for ComponentElement {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
-        Built::node(Kind::Component(self.component))
+    fn build(&self, _: &mut ViewCx) -> Built {
+        Built::node(Kind::Component(Rc::clone(&self.component)))
     }
 }
 
@@ -111,12 +116,13 @@ pub struct InitCx<'a> {
 
 impl InitCx<'_> {
     /// The value of type `T` the nearest component above provides.
-    pub fn find<T: Clone + 'static>(&self) -> Option<T> {
+    pub fn find<T: 'static>(&self) -> Option<Rc<T>> {
         self.tree.find(self.id)
     }
 
-    /// Makes `value` the one the components below find for its type.
-    pub fn provide<T: Clone + PartialEq + 'static>(&mut self, value: T) {
+    /// Makes `value` the one the components below find for its type. An `Rc<T>` given here is
+    /// not found as a `T`.
+    pub fn provide<T: PartialEq + 'static>(&mut self, value: T) {
         self.tree.provide(self.id, value);
     }
 
@@ -218,14 +224,15 @@ impl ViewCx<'_> {
     }
 
     /// The value of type `T` this component or the nearest one above provides.
-    pub fn find<T: Clone + 'static>(&self) -> Option<T> {
+    pub fn find<T: 'static>(&self) -> Option<Rc<T>> {
         self.tree.find(self.id)
     }
 
-    /// Makes `value` the one this component and those below find for its type. When it is not
-    /// equal to that of the last view, such as another theme, the window looks as this view says
-    /// at once, without the [`transition`](crate::transition())s to there.
-    pub fn provide<T: Clone + PartialEq + 'static>(&mut self, value: T) {
+    /// Makes `value` the one this component and those below find for its type. An `Rc<T>` given
+    /// here is not found as a `T`. When it is not equal to that of the last view, such as another
+    /// theme, the window looks as this view says at once, without the
+    /// [`transition`](crate::transition())s to there.
+    pub fn provide<T: PartialEq + 'static>(&mut self, value: T) {
         self.tree.provide(self.id, value);
     }
 

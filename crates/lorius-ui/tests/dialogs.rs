@@ -11,7 +11,7 @@ use std::rc::Rc;
 use lorius_ui::automation::{Operation, TestApp, open};
 use lorius_ui::*;
 
-fn button(name: &str, press: impl Fn(&mut EventCx) + 'static) -> Box<Flex> {
+fn button(name: &str, press: impl Fn(&mut EventCx) + 'static) -> Rc<Flex> {
     row([text(name)]).padding(4.0).on_press(press)
 }
 
@@ -44,7 +44,7 @@ fn show(
 }
 
 /// Tells `log` what was pressed and closes.
-fn telling(name: &'static str, log: &State<String>) -> Box<Flex> {
+fn telling(name: &'static str, log: &State<String>) -> Rc<Flex> {
     let log = log.clone();
     button(name, move |cx| {
         log.set(name.into());
@@ -52,7 +52,7 @@ fn telling(name: &'static str, log: &State<String>) -> Box<Flex> {
     })
 }
 
-fn closing(name: &str) -> Box<Flex> {
+fn closing(name: &str) -> Rc<Flex> {
     button(name, |cx| cx.close())
 }
 

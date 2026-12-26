@@ -236,7 +236,13 @@ theme.button = style()
 cx.provide(theme);
 ```
 
-`Theme::light()` and `Theme::dark()` stay as they are whatever the system does. `theme(cx)` gives the theme in force: to change only some of it for what is below, or for elements of one's own.
+`Theme::light()` and `Theme::dark()` stay as they are whatever the system does. `theme(cx)` gives the theme in force, in an `Rc`, for elements of one's own. To change only some of it for what is below, change a clone:
+
+```rust
+let mut theme = Theme::clone(&theme(cx));
+theme.set_accent(25.0);
+cx.provide(theme);
+```
 
 Parts move the same when the user asks the system for [less motion](ui.md#motion). To leave some of it out then, change `motion`:
 

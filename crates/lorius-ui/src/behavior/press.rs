@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::core::action::Activate;
 use crate::core::component::EventCx;
-use crate::core::element::{Interact, InteractExt};
+use crate::core::element::{Interact, InteractExt, Unshare};
 use crate::core::focus::Focusable;
 use crate::platform::Button;
 
@@ -18,11 +18,12 @@ pub trait PressExt: Sized {
     fn on_press(self, handler: impl Fn(&mut EventCx) + 'static) -> Self;
 }
 
-impl<T: Interact + ?Sized> PressExt for Box<T> {
+impl<T: Interact + Unshare + ?Sized> PressExt for Rc<T> {
     fn on_press(mut self, handler: impl Fn(&mut EventCx) + 'static) -> Self {
         let handler = Rc::new(handler);
         let clicked = Rc::clone(&handler);
-        self.common_mut()
+        T::unshare(&mut self)
+            .common_mut()
             .role
             .get_or_insert_with(|| "button".into());
         self.focusable(Focusable::Tab)

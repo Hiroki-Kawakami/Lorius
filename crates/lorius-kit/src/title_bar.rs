@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::{Rect, Size};
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
@@ -21,6 +23,7 @@ const MARGIN_MAX: f32 = 19.0;
 const MARGIN_END: f32 = 12.0;
 const GAP: f32 = 8.0;
 
+#[derive(Clone)]
 pub struct TitleBar {
     common: Common,
     look: Look,
@@ -34,8 +37,8 @@ pub struct TitleBar {
 /// [`hidden_title_bar`](lorius_ui::NewWindow::hidden_title_bar), at the top of its view.
 /// It is as high as said there, and dragging it moves the window. It has no background of its
 /// own, but needs one in full screen; see [`lorius_ui::title_bar`].
-pub fn title_bar(title: impl Into<String>) -> Box<TitleBar> {
-    Box::new(TitleBar {
+pub fn title_bar(title: impl Into<String>) -> Rc<TitleBar> {
+    Rc::new(TitleBar {
         common: Common::default(),
         look: Look::default(),
         title: title.into(),
@@ -49,20 +52,20 @@ impl TitleBar {
     /// Gives the window a menu bar, as [`menu_bar`](crate::menu_bar()) does. Where the system
     /// has no place for it, a button at the start shows the menus in place of all else in the
     /// title bar for as long as they are used.
-    pub fn menu(mut self: Box<Self>, menus: impl Into<BarMenus>) -> Box<Self> {
-        self.menus = Some(menus.into());
+    pub fn menu(mut self: Rc<Self>, menus: impl Into<BarMenus>) -> Rc<Self> {
+        Rc::make_mut(&mut self).menus = Some(menus.into());
         self
     }
 
     /// Puts `elements` before the title.
-    pub fn leading<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.leading.extend(elements);
+    pub fn leading<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).leading.extend(elements);
         self
     }
 
     /// Puts `elements` at the end.
-    pub fn trailing<const N: usize>(mut self: Box<Self>, elements: [Element; N]) -> Box<Self> {
-        self.trailing.extend(elements);
+    pub fn trailing<const N: usize>(mut self: Rc<Self>, elements: [Element; N]) -> Rc<Self> {
+        Rc::make_mut(&mut self).trailing.extend(elements);
         self
     }
 }
@@ -74,11 +77,15 @@ impl Paint for TitleBar {
 }
 
 impl Widget for TitleBar {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let Self {
             look,
             title,
@@ -86,7 +93,7 @@ impl Widget for TitleBar {
             leading,
             trailing,
             ..
-        } = *self;
+        } = self.clone();
         let theme = theme(cx);
         let window = cx.window();
         let system = cx.read(&window.has_system_menu_bar);

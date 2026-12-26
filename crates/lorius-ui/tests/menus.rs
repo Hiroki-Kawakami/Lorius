@@ -5,6 +5,7 @@
 
 //! Menu bars, in the window and outside of it.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_ui::action::{Find, New, Print, Save};
@@ -70,7 +71,7 @@ fn menus(values: &Values) -> StandardMenus {
     )
 }
 
-fn title(item: &MenuItem) -> Box<Flex> {
+fn title(item: &MenuItem) -> Rc<Flex> {
     row([text(&item.text).access_key(item.access_key)]).size(60.0, 20.0)
 }
 

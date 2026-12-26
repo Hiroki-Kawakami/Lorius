@@ -9,7 +9,7 @@ use lorius_gfx::Rect;
 
 use crate::core::action::Activate;
 use crate::core::component::{EventCx, Held};
-use crate::core::element::{Interact, InteractExt};
+use crate::core::element::{Interact, InteractExt, Unshare};
 use crate::core::events::{Drag, DragPhase};
 use crate::core::focus::Focusable;
 use crate::core::geometry::RectExt;
@@ -81,9 +81,10 @@ pub trait ToggleExt: Sized {
     fn on_toggle(self, toggle: Toggle, handler: impl Fn(bool, &mut EventCx) + 'static) -> Self;
 }
 
-impl<T: Interact + ?Sized> ToggleExt for Box<T> {
+impl<T: Interact + Unshare + ?Sized> ToggleExt for Rc<T> {
     fn on_toggle(mut self, toggle: Toggle, handler: impl Fn(bool, &mut EventCx) + 'static) -> Self {
-        self.common_mut()
+        T::unshare(&mut self)
+            .common_mut()
             .role
             .get_or_insert_with(|| "checkbox".into());
         let handler = Rc::new(handler);

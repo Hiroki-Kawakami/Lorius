@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_ui::{
     Alert, Align, Built, Common, Dialog, Element, ElementExt, Insets, IntoElement, PaintExt, Style,
     TextStyle, ViewCx, Widget, appear, column, disappear, row, spacer, style, text, title_bar,
@@ -69,25 +71,30 @@ fn surface(theme: &Theme) -> Style {
         .style(theme.dialog.whole.clone())
 }
 
+#[derive(Clone)]
 pub struct Heading {
     common: Common,
     text: String,
 }
 
 /// What an [`alert`] asks or tells, above the rest of it.
-pub fn heading(text: impl Into<String>) -> Box<Heading> {
-    Box::new(Heading {
+pub fn heading(text: impl Into<String>) -> Rc<Heading> {
+    Rc::new(Heading {
         common: Common::default(),
         text: text.into(),
     })
 }
 
 impl Widget for Heading {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let large = TextStyle {
             size: theme.text.size * 1.1,
@@ -95,13 +102,14 @@ impl Widget for Heading {
             weight: 650,
             ..theme.text
         };
-        text(self.text)
+        text(&self.text)
             .text_style(large)
-            .style(theme.dialog.title)
+            .style(theme.dialog.title.clone())
             .into()
     }
 }
 
+#[derive(Clone)]
 pub struct Actions {
     common: Common,
     leading: Vec<Element>,
@@ -110,8 +118,8 @@ pub struct Actions {
 
 /// The buttons at the end of a [`dialog`] or an [`alert`], from the left to the right as given,
 /// against the right side. Enter presses the [`primary`](crate::Button::primary) one.
-pub fn actions<const N: usize>(buttons: [Element; N]) -> Box<Actions> {
-    Box::new(Actions {
+pub fn actions<const N: usize>(buttons: [Element; N]) -> Rc<Actions> {
+    Rc::new(Actions {
         common: Common::default(),
         leading: Vec::new(),
         buttons: buttons.into(),
@@ -120,27 +128,32 @@ pub fn actions<const N: usize>(buttons: [Element; N]) -> Box<Actions> {
 
 impl Actions {
     /// Adds a button at the left side, away from the others.
-    pub fn leading(mut self: Box<Self>, button: Element) -> Box<Self> {
-        self.leading.push(button);
+    pub fn leading(mut self: Rc<Self>, button: Element) -> Rc<Self> {
+        Rc::make_mut(&mut self).leading.push(button);
         self
     }
 }
 
 impl Widget for Actions {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let button = |button: Element| -> Element { row([button.grow(1.0)]).min_width(76.0) };
         let gap: Element = spacer();
         let buttons = self
             .leading
-            .into_iter()
+            .iter()
+            .cloned()
             .map(button)
             .chain([gap])
-            .chain(self.buttons.into_iter().map(button));
+            .chain(self.buttons.iter().cloned().map(button));
         // With the gap above it, as far from the rest as from the edges.
         let above = Insets {
             top: (PADDING - theme.gap).max(0.0),
@@ -151,7 +164,7 @@ impl Widget for Actions {
             .gap(theme.gap + 2.0)
             .align(Align::Center)
             .padding_insets(above)
-            .style(theme.dialog.actions)
+            .style(theme.dialog.actions.clone())
             .into()
     }
 }

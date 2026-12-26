@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::LinearGradient;
 use lorius_ui::{
     Built, Common, ElementExt, Look, Paint, PaintExt, ViewCx, Widget, keyframes, row, style,
@@ -16,6 +18,7 @@ const BAR: f32 = 0.4;
 /// How much of its front does not fade.
 const HEAD: f32 = 16.0;
 
+#[derive(Clone)]
 pub struct Meter {
     common: Common,
     look: Look,
@@ -24,10 +27,10 @@ pub struct Meter {
 
 /// A bar filled as far as `fraction` says, from 0 to 1. With `None`, for what goes on without
 /// telling how far it is, a short bar goes to and fro, past both ends.
-pub fn meter(fraction: impl Into<Option<f32>>) -> Box<Meter> {
+pub fn meter(fraction: impl Into<Option<f32>>) -> Rc<Meter> {
     // `clamp` would let what is no number through.
     let within = |f: f32| if f > 0.0 { f.min(1.0) } else { 0.0 };
-    Box::new(Meter {
+    Rc::new(Meter {
         common: Common::default(),
         look: Look::default(),
         fraction: fraction.into().map(within),
@@ -41,11 +44,15 @@ impl Paint for Meter {
 }
 
 impl Widget for Meter {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let styles = &theme.meter;
         let flat = theme.gloss.flat;
@@ -92,7 +99,7 @@ impl Widget for Meter {
                 row([side(), bar.style(styles.filled.clone()), side()])
             }
         };
-        element = element.style(track).look(self.look);
+        element = element.style(track).look(self.look.clone());
         element.role("meter").into()
     }
 }

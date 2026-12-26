@@ -128,6 +128,38 @@ fn a_wider_thumb_moves_less_far() {
     assert_eq!(values.level.get(), 0.0);
 }
 
+/// Tells the theme in force, and provides one with another gap to `below`.
+struct Telling {
+    below: Option<Element>,
+}
+
+impl Component for Telling {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let theme = lorius_kit::theme(cx);
+        let told = text(format!("{:?} {}", theme.appearance, theme.gap));
+        let mut changed = Theme::clone(&theme);
+        changed.gap = 99.0;
+        cx.provide(changed);
+        column([told]).children(self.below.clone())
+    }
+}
+
+#[test]
+fn a_theme_follows_the_system_and_can_be_changed_for_what_is_below() {
+    let below: Element = component(Telling { below: None });
+    let mut app = open(Telling { below: Some(below) }, 200.0, 100.0);
+    for appearance in [Appearance::Light, Appearance::Dark, Appearance::Light] {
+        app.set_appearance(appearance);
+        let gap = Theme::of(appearance).gap;
+        assert_eq!(app.count(&format!("text '{appearance:?} {gap}'")), 1);
+        assert_eq!(app.count(&format!("text '{appearance:?} 99'")), 1);
+    }
+}
+
 struct WithIcons {
     shown: Icon,
 }

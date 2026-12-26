@@ -51,8 +51,8 @@ pub use core::cursor::{Cursor, Grip};
 pub use core::dialogs::{Alert, Dialog, Open, OpenFrom, alert, dialog};
 pub use core::element::{
     Built, Canvas, Common, Element, ElementExt, Empty, Flex, IconElement, ImageElement, Interact,
-    InteractExt, Interaction, IntoElement, Paint, Text, Widget, canvas, column, empty, icon, image,
-    row, spacer, text, title_bar,
+    InteractExt, Interaction, IntoElement, Paint, Text, Unshare, Widget, canvas, column, empty,
+    icon, image, row, spacer, text, title_bar,
 };
 pub use core::events::{Click, CloseRequest, Drag, DragPhase};
 pub use core::flyout::Flyout;

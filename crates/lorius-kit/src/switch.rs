@@ -18,6 +18,7 @@ use crate::theme::{BLACK, off, theme};
 const THUMB: f32 = 13.0;
 const MARGIN: f32 = 2.0;
 
+#[derive(Clone)]
 pub struct Switch {
     common: Common,
     look: Look,
@@ -29,8 +30,8 @@ pub struct Switch {
 /// Something to turn on and off at once, with a thumb to press or slide. The view keeps `on` up
 /// to date from [`on_change`](Switch::on_change). It says nothing, and so needs a
 /// [`label`](lorius_ui::ElementExt::label).
-pub fn switch(on: bool) -> Box<Switch> {
-    Box::new(Switch {
+pub fn switch(on: bool) -> Rc<Switch> {
+    Rc::new(Switch {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -42,10 +43,10 @@ pub fn switch(on: bool) -> Box<Switch> {
 impl Switch {
     /// Runs with whether to turn it on when the user presses or slides it.
     pub fn on_change(
-        mut self: Box<Self>,
+        mut self: Rc<Self>,
         handler: impl Fn(bool, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.on_change = Some(Rc::new(handler));
+    ) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_change = Some(Rc::new(handler));
         self
     }
 }
@@ -63,11 +64,15 @@ impl Interact for Switch {
 }
 
 impl Widget for Switch {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let styles = &theme.switch;
         let under = match theme.appearance {
@@ -104,9 +109,12 @@ impl Widget for Switch {
         } else {
             Justify::Start
         };
-        let mut element = row([thumb]).style(track).justify(side).look(self.look);
-        *element.interaction_mut() = self.interaction;
-        let on_change = self.on_change;
+        let mut element = row([thumb])
+            .style(track)
+            .justify(side)
+            .look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
+        let on_change = self.on_change.clone();
         element
             .role("switch")
             .state_source()

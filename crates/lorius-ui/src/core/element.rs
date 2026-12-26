@@ -35,16 +35,23 @@ use crate::core::style::{Align, Condition, Direction, Edges, Icon, Justify, Layo
 use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
 
-pub type Element = Box<dyn Widget>;
+/// What a view places. It only says what is to be there, so it can be kept and placed again, in
+/// several places too, each with a state of its own. Clones are cheap, and setting something on
+/// one leaves the others as they are.
+pub type Element = Rc<dyn Widget>;
 
-/// Something a view can place. Implement it for a part of a component library: keep what the
-/// view asked for in a [`Common`], and build the part out of other elements.
-pub trait Widget: 'static {
+/// Something a view can place. Implement it for a part of a component library, which is to be
+/// [`Clone`]: keep what the view asked for in a [`Common`], and build the part out of other
+/// elements.
+pub trait Widget: CopyWidget + 'static {
+    fn common(&self) -> &Common;
+
     fn common_mut(&mut self) -> &mut Common;
 
     /// What the element is made of. What the view set in [`Common`] goes to the element
-    /// returned, over what that one sets itself, so there is no need to pass it on.
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built;
+    /// returned, over what that one sets itself, so there is no need to pass it on. It runs each
+    /// time the element is placed.
+    fn build(&self, cx: &mut ViewCx) -> Built;
 }
 
 /// An element that looks as [`PaintExt`](crate::PaintExt) says. A widget made of others passes
@@ -54,12 +61,52 @@ pub trait Paint: Widget {
 }
 
 /// An element that responds as [`InteractExt`] says.
-pub trait Interact: Widget {
+pub trait Interact: Widget + CopyInteract {
     fn interaction_mut(&mut self) -> &mut Interaction;
 }
 
+/// What can be changed behind an [`Rc`] without its clones changing too: all that is [`Clone`],
+/// and [`Element`]s.
+pub trait Unshare {
+    /// Copies what `this` holds if others hold it too.
+    fn unshare(this: &mut Rc<Self>) -> &mut Self;
+}
+
+impl<W: Widget + Clone> Unshare for W {
+    fn unshare(this: &mut Rc<Self>) -> &mut Self {
+        Rc::make_mut(this)
+    }
+}
+
+macro_rules! unshare_dyn {
+    ($trait:ident, $copy:ident) => {
+        #[doc(hidden)]
+        pub trait $copy {
+            fn copy(&self) -> Rc<dyn $trait>;
+        }
+
+        impl<W: $trait + Clone> $copy for W {
+            fn copy(&self) -> Rc<dyn $trait> {
+                Rc::new(self.clone())
+            }
+        }
+
+        impl Unshare for dyn $trait {
+            fn unshare(this: &mut Rc<Self>) -> &mut Self {
+                if Rc::get_mut(this).is_none() {
+                    *this = $copy::copy(&**this);
+                }
+                Rc::get_mut(this).expect("a copy of its own")
+            }
+        }
+    };
+}
+
+unshare_dyn!(Widget, CopyWidget);
+unshare_dyn!(Interact, CopyInteract);
+
 /// What a view can set on any element, with [`ElementExt`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Common {
     pub(crate) key: Option<u64>,
     pub(crate) layout: Layout,
@@ -118,8 +165,8 @@ impl From<Element> for Built {
     }
 }
 
-impl<W: Widget> From<Box<W>> for Built {
-    fn from(element: Box<W>) -> Self {
+impl<W: Widget> From<Rc<W>> for Built {
+    fn from(element: Rc<W>) -> Self {
         Self(BuiltKind::Element(element))
     }
 }
@@ -173,7 +220,7 @@ pub(crate) type ActionHandler = Rc<dyn Fn(&dyn Any, &mut EventCx)>;
 pub(crate) type CloseHandler = Rc<dyn Fn(CloseRequest, &mut EventCx) -> bool>;
 
 /// What an element responds to.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Interaction {
     /// Of `SELECTED` and `DISABLED`.
     pub(crate) condition: Condition,
@@ -250,14 +297,14 @@ macro_rules! common_methods {
             }
         }
 
-        impl<W: Widget + ?Sized> ElementExt for Box<W> {
+        impl<W: Widget + Unshare + ?Sized> ElementExt for Rc<W> {
             $(fn $name(mut self, $($arg: $type),*) -> Self {
-                let $common = self.common_mut();
+                let $common = W::unshare(&mut self).common_mut();
                 $set;
                 self
             })*
             $(fn $l_name(mut self, $($l_arg: $l_type),*) -> Self {
-                let $layout = &mut self.common_mut().layout;
+                let $layout = &mut W::unshare(&mut self).common_mut().layout;
                 $l_set;
                 self
             })*
@@ -355,9 +402,9 @@ macro_rules! interact_methods {
             fn on_action<A: Action>(self, handler: impl Fn(&A, &mut EventCx) + 'static) -> Self;
         }
 
-        impl<T: Interact + ?Sized> InteractExt for Box<T> {
+        impl<T: Interact + Unshare + ?Sized> InteractExt for Rc<T> {
             $(fn $name(mut self, $($arg: $type),*) -> Self {
-                let $on = self.interaction_mut();
+                let $on = T::unshare(&mut self).interaction_mut();
                 $set;
                 self
             })*
@@ -371,10 +418,10 @@ macro_rules! interact_methods {
                         handler(action, cx);
                     }
                 });
-                self.interaction_mut().actions.push((TypeId::of::<A>(), handler));
+                let on = T::unshare(&mut self).interaction_mut();
+                on.actions.push((TypeId::of::<A>(), handler));
                 self
-            }
-        }
+            }        }
     };
 }
 
@@ -448,6 +495,7 @@ macro_rules! impl_widget {
 pub(crate) use impl_widget;
 
 /// A box with children in a line.
+#[derive(Clone)]
 pub struct Flex {
     common: Common,
     look: Look,
@@ -460,8 +508,8 @@ pub struct Flex {
 
 impl_widget!(Flex);
 
-fn flex<const N: usize>(direction: Direction, children: [Element; N]) -> Box<Flex> {
-    Box::new(Flex {
+fn flex<const N: usize>(direction: Direction, children: [Element; N]) -> Rc<Flex> {
+    Rc::new(Flex {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -473,17 +521,17 @@ fn flex<const N: usize>(direction: Direction, children: [Element; N]) -> Box<Fle
 }
 
 /// Children side by side.
-pub fn row<const N: usize>(children: [Element; N]) -> Box<Flex> {
+pub fn row<const N: usize>(children: [Element; N]) -> Rc<Flex> {
     flex(Direction::Row, children)
 }
 
 /// Children one above another.
-pub fn column<const N: usize>(children: [Element; N]) -> Box<Flex> {
+pub fn column<const N: usize>(children: [Element; N]) -> Rc<Flex> {
     flex(Direction::Column, children)
 }
 
 /// An empty box that takes the room left along its parent's main axis.
-pub fn spacer() -> Box<Flex> {
+pub fn spacer() -> Rc<Flex> {
     column([]).grow(1.0)
 }
 
@@ -492,9 +540,9 @@ pub fn spacer() -> Box<Flex> {
 /// it is at least as high, its children keep clear of the system's buttons where it lies under
 /// them, and dragging it moves the window. While bars of the system come over the top in full
 /// screen, it moves down over the content, which shows through it unless it has a background.
-pub fn title_bar<const N: usize>(children: [Element; N]) -> Box<Flex> {
+pub fn title_bar<const N: usize>(children: [Element; N]) -> Rc<Flex> {
     let mut bar = row(children).align(Align::Center).window_drag();
-    bar.title_bar = true;
+    Rc::make_mut(&mut bar).title_bar = true;
     bar
 }
 
@@ -509,7 +557,7 @@ impl IntoElement for Element {
     }
 }
 
-impl<W: Widget> IntoElement for Box<W> {
+impl<W: Widget> IntoElement for Rc<W> {
     fn into_element(self) -> Element {
         self
     }
@@ -519,11 +567,11 @@ impl Flex {
     /// Adds children after those there are. Give each a [`key`](ElementExt::key) where they come
     /// and go.
     pub fn children<E: IntoElement>(
-        mut self: Box<Self>,
+        mut self: Rc<Self>,
         children: impl IntoIterator<Item = E>,
-    ) -> Box<Self> {
-        self.children
-            .extend(children.into_iter().map(IntoElement::into_element));
+    ) -> Rc<Self> {
+        let children = children.into_iter().map(IntoElement::into_element);
+        Rc::make_mut(&mut self).children.extend(children);
         self
     }
 
@@ -532,28 +580,33 @@ impl Flex {
     /// of that child, whose conditions it can [`inherit`](InteractExt::inherit_state). A
     /// [`transition`](crate::transition()) of its position and size moves it to another child,
     /// but does not hold it back where the child itself moves.
-    pub fn mark(mut self: Box<Self>, at: usize, mark: Element) -> Box<Self> {
-        self.mark = Some((at, mark.key("mark")));
+    pub fn mark(mut self: Rc<Self>, at: usize, mark: Element) -> Rc<Self> {
+        Rc::make_mut(&mut self).mark = Some((at, mark.key("mark")));
         self
     }
 }
 
 impl Widget for Flex {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+    fn build(&self, _: &mut ViewCx) -> Built {
         let kind = Kind::Flex {
             direction: self.direction,
             title_bar: self.title_bar,
-            children: self.children,
-            mark: self.mark,
+            children: self.children.clone(),
+            mark: self.mark.clone(),
         };
-        Built::spec(kind, self.look, self.interaction)
+        Built::spec(kind, self.look.clone(), self.interaction.clone())
     }
 }
 
+#[derive(Clone)]
 pub struct Text {
     common: Common,
     look: Look,
@@ -567,8 +620,8 @@ pub struct Text {
 impl_widget!(Text);
 
 /// Text, wrapped into lines where it lacks room.
-pub fn text(text: impl Into<String>) -> Box<Text> {
-    Box::new(Text {
+pub fn text(text: impl Into<String>) -> Rc<Text> {
+    Rc::new(Text {
         common: Common {
             layout: Layout {
                 shrink: Some(1.0),
@@ -587,23 +640,23 @@ pub fn text(text: impl Into<String>) -> Box<Text> {
 
 impl Text {
     /// Shows at most `lines` lines, the last ending with "…" where the text goes on.
-    pub fn max_lines(mut self: Box<Self>, lines: usize) -> Box<Self> {
-        self.max_lines = Some(lines.max(1));
+    pub fn max_lines(mut self: Rc<Self>, lines: usize) -> Rc<Self> {
+        Rc::make_mut(&mut self).max_lines = Some(lines.max(1));
         self
     }
 
     /// Makes the box reach from the top of the first line's capitals to the last line's
     /// baseline, to line letters up with what is beside them. What goes beyond is still drawn.
-    pub fn trim(mut self: Box<Self>) -> Box<Self> {
-        self.trim = true;
+    pub fn trim(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).trim = true;
         self
     }
 
     /// Shows which key is the [access key](MenuItem::access_key) of what the text names, with a
     /// line under it while the keyboard is used for menus. A key that is not in the text follows
     /// it in parentheses. Where access keys do nothing, the text stays as it is.
-    pub fn access_key(mut self: Box<Self>, key: Option<char>) -> Box<Self> {
-        self.access_key = key;
+    pub fn access_key(mut self: Rc<Self>, key: Option<char>) -> Rc<Self> {
+        Rc::make_mut(&mut self).access_key = key;
         self
     }
 }
@@ -631,23 +684,29 @@ fn mark_access_key(text: &mut String, key: char) -> Range<usize> {
 }
 
 impl Widget for Text {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(mut self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
+        let mut text = self.text.clone();
         let key = self.access_key.filter(|_| cx.tree.has_access_keys());
-        let access_key = key.map(|key| mark_access_key(&mut self.text, key));
+        let access_key = key.map(|key| mark_access_key(&mut text, key));
         let kind = Kind::Text {
-            text: self.text,
+            text,
             max_lines: self.max_lines,
             trim: self.trim,
             access_key,
         };
-        Built::spec(kind, self.look, self.interaction)
+        Built::spec(kind, self.look.clone(), self.interaction.clone())
     }
 }
 
+#[derive(Clone)]
 pub struct IconElement {
     common: Common,
     look: Look,
@@ -660,8 +719,8 @@ impl_widget!(IconElement);
 /// A square with `icon` in it, in the color of text. Its sides are a little longer than the text
 /// size, as icons leave a margin in it. In a box of another size, the icon is as large as fits,
 /// in the middle.
-pub fn icon(icon: Icon) -> Box<IconElement> {
-    Box::new(IconElement {
+pub fn icon(icon: Icon) -> Rc<IconElement> {
+    Rc::new(IconElement {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -670,15 +729,24 @@ pub fn icon(icon: Icon) -> Box<IconElement> {
 }
 
 impl Widget for IconElement {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
-        Built::spec(Kind::Icon(self.icon), self.look, self.interaction)
+    fn build(&self, _: &mut ViewCx) -> Built {
+        Built::spec(
+            Kind::Icon(self.icon),
+            self.look.clone(),
+            self.interaction.clone(),
+        )
     }
 }
 
+#[derive(Clone)]
 pub struct ImageElement {
     common: Common,
     look: Look,
@@ -692,8 +760,8 @@ impl_widget!(ImageElement);
 /// A picture, of its own size unless the width or height is set; of one alone, the other follows.
 /// It takes no room and shows nothing until it is read, which
 /// [`image_status`](ViewCx::image_status) tells.
-pub fn image(image: Image) -> Box<ImageElement> {
-    Box::new(ImageElement {
+pub fn image(image: Image) -> Rc<ImageElement> {
+    Rc::new(ImageElement {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -704,54 +772,64 @@ pub fn image(image: Image) -> Box<ImageElement> {
 
 impl ImageElement {
     /// How the picture fills a box of another shape. Without it, that is [`Fit::Contain`].
-    pub fn fit(mut self: Box<Self>, fit: Fit) -> Box<Self> {
-        self.placing.fit = fit;
+    pub fn fit(mut self: Rc<Self>, fit: Fit) -> Rc<Self> {
+        Rc::make_mut(&mut self).placing.fit = fit;
         self
     }
 
     /// Where the picture lies in a box it does not fill, or what of it shows where it goes beyond:
     /// from 0 at the left and the top to 1 at the right and the bottom. Without it, that is the
     /// middle.
-    pub fn anchor(mut self: Box<Self>, x: f32, y: f32) -> Box<Self> {
-        self.placing.anchor = Point { x, y };
+    pub fn anchor(mut self: Rc<Self>, x: f32, y: f32) -> Rc<Self> {
+        Rc::make_mut(&mut self).placing.anchor = Point { x, y };
         self
     }
 
     /// Shows the pixels as squares where the picture is enlarged.
-    pub fn pixelated(mut self: Box<Self>) -> Box<Self> {
-        self.placing.pixelated = true;
+    pub fn pixelated(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).placing.pixelated = true;
         self
     }
 }
 
 impl Widget for ImageElement {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
-        let kind = Kind::Image(self.image, self.placing);
-        Built::spec(kind, self.look, self.interaction)
+    fn build(&self, _: &mut ViewCx) -> Built {
+        let kind = Kind::Image(self.image.clone(), self.placing);
+        Built::spec(kind, self.look.clone(), self.interaction.clone())
     }
 }
 
+#[derive(Clone)]
 pub struct Empty(Common);
 
 /// Shows nothing and takes no room, not even a gap, but keeps its place among its siblings.
-pub fn empty() -> Box<Empty> {
-    Box::new(Empty(Common::default()))
+pub fn empty() -> Rc<Empty> {
+    Rc::new(Empty(Common::default()))
 }
 
 impl Widget for Empty {
+    fn common(&self) -> &Common {
+        &self.0
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.0
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
+    fn build(&self, _: &mut ViewCx) -> Built {
         Built::node(Kind::Empty)
     }
 }
 
+#[derive(Clone)]
 pub struct Canvas {
     common: Common,
     look: Look,
@@ -763,8 +841,8 @@ impl_widget!(Canvas);
 
 /// A box that `draw` draws in, given its size. It has no size of its own. It is drawn anew with
 /// each view that places it.
-pub fn canvas(draw: impl Fn(&mut Painter, Size) + 'static) -> Box<Canvas> {
-    Box::new(Canvas {
+pub fn canvas(draw: impl Fn(&mut Painter, Size) + 'static) -> Rc<Canvas> {
+    Rc::new(Canvas {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -773,11 +851,19 @@ pub fn canvas(draw: impl Fn(&mut Painter, Size) + 'static) -> Box<Canvas> {
 }
 
 impl Widget for Canvas {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, _: &mut ViewCx) -> Built {
-        Built::spec(Kind::Canvas(self.draw), self.look, self.interaction)
+    fn build(&self, _: &mut ViewCx) -> Built {
+        Built::spec(
+            Kind::Canvas(Rc::clone(&self.draw)),
+            self.look.clone(),
+            self.interaction.clone(),
+        )
     }
 }

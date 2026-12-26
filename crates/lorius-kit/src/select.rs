@@ -15,6 +15,7 @@ use crate::choice::{Choice, Choices};
 use crate::menu::{check, line, list};
 use crate::theme::{control, soft, theme};
 
+#[derive(Clone)]
 pub struct Select<T> {
     common: Common,
     look: Look,
@@ -29,8 +30,8 @@ pub struct Select<T> {
 pub fn select<T: Clone + PartialEq + 'static>(
     chosen: T,
     choices: impl IntoIterator<Item = Choice<T>>,
-) -> Box<Select<T>> {
-    Box::new(Select {
+) -> Rc<Select<T>> {
+    Rc::new(Select {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
@@ -39,19 +40,16 @@ pub fn select<T: Clone + PartialEq + 'static>(
     })
 }
 
-impl<T> Select<T> {
+impl<T: Clone> Select<T> {
     /// Runs with the value of another choice when the user takes it.
-    pub fn on_change(
-        mut self: Box<Self>,
-        handler: impl Fn(T, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.choices.on_change = Some(Rc::new(handler));
+    pub fn on_change(mut self: Rc<Self>, handler: impl Fn(T, &mut EventCx) + 'static) -> Rc<Self> {
+        Rc::make_mut(&mut self).choices.on_change = Some(Rc::new(handler));
         self
     }
 
     /// Shown while what is chosen is the value of none.
-    pub fn placeholder(mut self: Box<Self>, text: impl Into<String>) -> Box<Self> {
-        self.placeholder = text.into();
+    pub fn placeholder(mut self: Rc<Self>, text: impl Into<String>) -> Rc<Self> {
+        Rc::make_mut(&mut self).placeholder = text.into();
         self
     }
 }
@@ -69,14 +67,18 @@ impl<T: Clone + PartialEq + 'static> Interact for Select<T> {
 }
 
 impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let (at, tell) = (self.choices.choose().chosen, self.choices.teller());
-        let choices = self.choices.all;
+        let choices = self.choices.all.clone();
         let mut shown: Vec<Element> = Vec::new();
         let mut value = "";
         if let Some(chosen) = at.map(|at| &choices[at]) {
@@ -84,7 +86,7 @@ impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
             shown.extend(chosen.icon.map(|shown| -> Element { icon(shown) }));
             shown.push(text(&chosen.text).max_lines(1).grow(1.0));
         } else {
-            let faint = text(self.placeholder).foreground(theme.colors.ink_faint);
+            let faint = text(&self.placeholder).foreground(theme.colors.ink_faint);
             shown.push(faint.max_lines(1).grow(1.0));
         }
         shown.push(icon(theme.icons.open));
@@ -97,8 +99,8 @@ impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
             .style(plain(&theme))
             .style(theme.control.clone())
             .style(theme.select.clone());
-        let mut element = row([]).children(shown).style(look).look(self.look);
-        *element.interaction_mut() = self.interaction;
+        let mut element = row([]).children(shown).style(look).look(self.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element
             .role("select")
             .value(value)

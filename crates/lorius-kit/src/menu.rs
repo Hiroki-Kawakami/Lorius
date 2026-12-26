@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, Built, Common, Condition, Direction, Element, ElementExt, Flex, Focusable, Insets,
@@ -14,6 +16,7 @@ use crate::divider::divider;
 use crate::float::surface;
 use crate::theme::{Theme, closing, face, soft, theme};
 
+#[derive(Clone)]
 pub struct Menu {
     common: Common,
     look: Look,
@@ -22,8 +25,8 @@ pub struct Menu {
 
 /// A menu of `items`, for [`context_menu`](lorius_ui::OpenExt::context_menu),
 /// [`drop_down`](lorius_ui::OpenExt::drop_down) or a [`popover`](lorius_ui::popover()).
-pub fn menu(items: impl IntoIterator<Item = MenuItem>) -> Box<Menu> {
-    Box::new(Menu {
+pub fn menu(items: impl IntoIterator<Item = MenuItem>) -> Rc<Menu> {
+    Rc::new(Menu {
         common: Common::default(),
         look: Look::default(),
         items: items.into_iter().collect(),
@@ -37,14 +40,18 @@ impl Paint for Menu {
 }
 
 impl Widget for Menu {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let checks = self.items.iter().any(|item| item.checked.is_some());
-        let lines = self.items.into_iter().map(|item| -> Element {
+        let lines = self.items.iter().cloned().map(|item| -> Element {
             let mut shown: Vec<Element> = Vec::new();
             if checks {
                 shown.push(check(item.checked == Some(true), &theme));
@@ -88,13 +95,16 @@ impl Widget for Menu {
                 line.submenu(move |_| menu(items.clone()))
             }
         });
-        list(lines, &theme).role("menu").look(self.look).into()
+        list(lines, &theme)
+            .role("menu")
+            .look(self.look.clone())
+            .into()
     }
 }
 
 /// The surface around the lines of a menu, which scrolls where they are more than it has room
 /// for.
-pub(crate) fn list(lines: impl IntoIterator<Item = Element>, theme: &Theme) -> Box<Scroll> {
+pub(crate) fn list(lines: impl IntoIterator<Item = Element>, theme: &Theme) -> Rc<Scroll> {
     let look = surface(theme)
         .style(theme.float.clone())
         .padding(4.0)
@@ -105,7 +115,7 @@ pub(crate) fn list(lines: impl IntoIterator<Item = Element>, theme: &Theme) -> B
     scroll(Direction::Column, column([]).children(lines)).style(look)
 }
 
-pub(crate) fn line(shown: Vec<Element>, theme: &Theme) -> Box<Flex> {
+pub(crate) fn line(shown: Vec<Element>, theme: &Theme) -> Rc<Flex> {
     let highlight = face(theme.gloss.highlight, [0.0; 3]);
     let look = soft(theme)
         .height(22.0)
@@ -135,7 +145,7 @@ pub(crate) fn check(checked: bool, theme: &Theme) -> Element {
     }
 }
 
-fn faint(element: Element, theme: &Theme) -> Box<Flex> {
+fn faint(element: Element, theme: &Theme) -> Rc<Flex> {
     row([element])
         .align(Align::Center)
         .foreground(theme.colors.ink_faint)

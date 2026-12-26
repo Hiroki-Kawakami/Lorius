@@ -44,7 +44,7 @@ pub(crate) struct Rows {
     pub(crate) max: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FieldSpec {
     pub(crate) value: String,
     pub(crate) placeholder: String,

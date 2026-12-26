@@ -18,7 +18,7 @@ use crate::core::action::{
 use crate::core::component::ViewCx;
 use crate::core::element::{
     Built, Common, Element, ElementExt, Interact, InteractExt, Interaction, IntoElement, Kind,
-    Widget, impl_widget, row,
+    Unshare, Widget, impl_widget, row,
 };
 use crate::core::flyout::{Flyout, Make, Opens, make};
 use crate::core::keymap::Action;
@@ -28,8 +28,10 @@ use crate::lorius_strings as strings;
 
 /// The menus of a menu bar: [`standard_menus`], or an array of [`item`]s, each with a
 /// [`submenu`](MenuItem::submenu). One with nothing in it is left out.
+#[derive(Clone)]
 pub struct BarMenus(Menus);
 
+#[derive(Clone)]
 enum Menus {
     Standard(StandardMenus),
     /// Only those that the system expects of every app.
@@ -79,12 +81,13 @@ impl<const N: usize> From<[MenuItem; N]> for BarMenus {
 }
 
 /// The menus that apps on the system have in common, made by [`standard_menus`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StandardMenus {
     changes: Vec<(TypeId, Change)>,
     own: Vec<MenuItem>,
 }
 
+#[derive(Clone)]
 enum Change {
     Show,
     Leave,
@@ -428,6 +431,7 @@ impl Bar {
     }
 }
 
+#[derive(Clone)]
 pub struct SystemMenuBar {
     common: Common,
     menus: BarMenus,
@@ -437,20 +441,24 @@ pub struct SystemMenuBar {
 /// that is in front. It is for where the system has a place for them, as
 /// [`WindowInfo::has_system_menu_bar`](crate::WindowInfo::has_system_menu_bar) says; elsewhere
 /// it does nothing. There is one in a window.
-pub fn system_menu_bar(menus: impl Into<BarMenus>) -> Box<SystemMenuBar> {
-    Box::new(SystemMenuBar {
+pub fn system_menu_bar(menus: impl Into<BarMenus>) -> Rc<SystemMenuBar> {
+    Rc::new(SystemMenuBar {
         common: Common::default(),
         menus: menus.into(),
     })
 }
 
 impl Widget for SystemMenuBar {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
-        let menus = self.menus.make(true, &cx.tree.app_name);
+    fn build(&self, cx: &mut ViewCx) -> Built {
+        let menus = self.menus.clone().make(true, &cx.tree.app_name);
         let interaction = Interaction {
             menus: Some(menus.into()),
             ..Interaction::default()
@@ -459,9 +467,10 @@ impl Widget for SystemMenuBar {
     }
 }
 
-type MakeTitle = Box<dyn Fn(&MenuItem) -> Box<dyn Interact>>;
+type MakeTitle = Rc<dyn Fn(&MenuItem) -> Rc<dyn Interact>>;
 type MakeMenu = Rc<dyn Fn(Vec<MenuItem>) -> Flyout>;
 
+#[derive(Clone)]
 pub struct WindowMenuBar {
     common: Common,
     look: Look,
@@ -472,11 +481,12 @@ pub struct WindowMenuBar {
     form: Form,
 }
 
+#[derive(Clone)]
 enum Form {
     Titles,
     /// With what shows while the bar is not used.
     Folded([Element; 2]),
-    Button(Box<dyn Interact>),
+    Button(Rc<dyn Interact>),
 }
 
 impl_widget!(WindowMenuBar);
@@ -493,15 +503,15 @@ impl_widget!(WindowMenuBar);
 /// there handles it, the item is disabled.
 pub fn window_menu_bar<T: Interact, F: Into<Flyout>>(
     menus: impl Into<BarMenus>,
-    title: impl Fn(&MenuItem) -> Box<T> + 'static,
+    title: impl Fn(&MenuItem) -> Rc<T> + 'static,
     menu: impl Fn(Vec<MenuItem>) -> F + 'static,
-) -> Box<WindowMenuBar> {
-    Box::new(WindowMenuBar {
+) -> Rc<WindowMenuBar> {
+    Rc::new(WindowMenuBar {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
         menus: menus.into(),
-        title: Box::new(move |menu| title(menu)),
+        title: Rc::new(move |menu| title(menu)),
         menu: Rc::new(move |items| menu(items).into()),
         form: Form::Titles,
     })
@@ -510,30 +520,34 @@ pub fn window_menu_bar<T: Interact, F: Into<Flyout>>(
 impl WindowMenuBar {
     /// Shows the titles only while the bar is used, and else `button`, which opens the first
     /// menu, with `rest` in the room after it. Both keep their state meanwhile.
-    pub fn folded<T: Interact>(
-        mut self: Box<Self>,
-        button: Box<T>,
+    pub fn folded<T: Interact + Clone>(
+        mut self: Rc<Self>,
+        button: Rc<T>,
         rest: impl IntoElement,
-    ) -> Box<Self> {
+    ) -> Rc<Self> {
         let button = button.on_press(|cx| cx.sent = Some(Rc::new(OpenMenuBar)));
-        self.form = Form::Folded([button, rest.into_element()]);
+        Rc::make_mut(&mut self).form = Form::Folded([button, rest.into_element()]);
         self
     }
 
     /// Shows `button` in place of the titles. It opens a menu with all the menus in it as
     /// submenus, and is called "Menu" unless it has a label.
-    pub fn as_button<T: Interact>(mut self: Box<Self>, button: Box<T>) -> Box<Self> {
-        self.form = Form::Button(button);
+    pub fn as_button<T: Interact>(mut self: Rc<Self>, button: Rc<T>) -> Rc<Self> {
+        Rc::make_mut(&mut self).form = Form::Button(button);
         self
     }
 }
 
 impl Widget for WindowMenuBar {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let Self {
             look,
             interaction,
@@ -542,7 +556,7 @@ impl Widget for WindowMenuBar {
             menu,
             form,
             ..
-        } = *self;
+        } = self.clone();
         let menus = menus.make(false, &cx.tree.app_name);
         let (menus, unused, mut button) = match form {
             Form::Titles => (menus, None, None),
@@ -556,12 +570,13 @@ impl Widget for WindowMenuBar {
         let titles = menus.into_iter().map(|item| {
             let mut element = button.take().unwrap_or_else(|| title(&item));
             let items: Rc<[MenuItem]> = item.submenu.into();
-            let common = element.common_mut();
+            let changed = Unshare::unshare(&mut element);
+            let common = changed.common_mut();
             common.role.get_or_insert_with(|| "menu-item".into());
             common
                 .label
                 .get_or_insert_with(|| item.text.as_str().into());
-            let on = element.interaction_mut();
+            let on = changed.interaction_mut();
             on.shown_while = shown_while;
             on.menus = Some(Rc::clone(&items));
             on.opens = Some((Opens::BarMenu, opens(items, &menu)));
@@ -573,15 +588,15 @@ impl Widget for WindowMenuBar {
         });
         let unused = unused.map(|parts| {
             let mut whole = row(parts).align(Align::Center).grow(1.0).basis(0.0).key(0);
-            whole.interaction_mut().shown_while = Some(ShownWhile::Unused);
+            Rc::make_mut(&mut whole).interaction_mut().shown_while = Some(ShownWhile::Unused);
             whole
         });
         let mut bar = row([])
             .children(unused)
-            .children(titles.map(|title| -> Box<dyn Widget> { title }))
+            .children(titles.map(|title| -> Element { title }))
             .role("menu-bar")
             .look(look);
-        *bar.interaction_mut() = Interaction {
+        *Rc::make_mut(&mut bar).interaction_mut() = Interaction {
             window_menu_bar: true,
             ..interaction
         };

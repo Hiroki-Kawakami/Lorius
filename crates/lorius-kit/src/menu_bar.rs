@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, BarMenus, Built, Common, Condition, ElementExt, Flex, Look, MenuItem, Paint, PaintExt,
@@ -12,6 +14,7 @@ use lorius_ui::{
 use crate::menu::menu;
 use crate::theme::{Theme, face, soft, theme};
 
+#[derive(Clone)]
 pub struct MenuBar {
     common: Common,
     look: Look,
@@ -23,8 +26,8 @@ pub struct MenuBar {
 ///
 /// Where the system has a place outside of windows for menu bars, it shows the menus there, and
 /// the element takes no room.
-pub fn menu_bar(menus: impl Into<BarMenus>) -> Box<MenuBar> {
-    Box::new(MenuBar {
+pub fn menu_bar(menus: impl Into<BarMenus>) -> Rc<MenuBar> {
+    Rc::new(MenuBar {
         common: Common::default(),
         look: Look::default(),
         menus: menus.into(),
@@ -38,26 +41,30 @@ impl Paint for MenuBar {
 }
 
 impl Widget for MenuBar {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let system = cx.window().has_system_menu_bar;
         if cx.read(&system) {
-            return system_menu_bar(self.menus).into();
+            return system_menu_bar(self.menus.clone()).into();
         }
         let theme = theme(cx);
         let whole = theme.menu_bar.whole.clone();
-        window_menu_bar(self.menus, move |item| title(item, &theme), menu)
+        window_menu_bar(self.menus.clone(), move |item| title(item, &theme), menu)
             .align(Align::Center)
             .style(whole)
-            .look(self.look)
+            .look(self.look.clone())
             .into()
     }
 }
 
-pub(crate) fn title(item: &MenuItem, theme: &Theme) -> Box<Flex> {
+pub(crate) fn title(item: &MenuItem, theme: &Theme) -> Rc<Flex> {
     row([text(item.text.clone())
         .max_lines(1)
         .access_key(item.access_key)])

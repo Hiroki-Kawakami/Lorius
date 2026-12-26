@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
     Align, Built, Common, Condition, Element, ElementExt, EventCx, Flyout, Interact, Interaction,
@@ -13,8 +15,9 @@ use lorius_ui::{
 use crate::menu::menu;
 use crate::theme::{Theme, control, fainter, rim, theme};
 
+#[derive(Clone)]
 pub struct TextField {
-    input: Box<TextInput>,
+    input: Rc<TextInput>,
     look: Look,
     leading: Option<Element>,
     trailing: Option<Element>,
@@ -24,8 +27,8 @@ pub struct TextField {
 /// A line of text to edit, showing `value`, which the view keeps up to date from
 /// [`on_change`](TextField::on_change). It is as wide as its text unless something else says.
 /// Its [`context_menu`](OpenExt::context_menu) is one for editing unless another is set.
-pub fn text_field(value: impl Into<String>) -> Box<TextField> {
-    Box::new(TextField {
+pub fn text_field(value: impl Into<String>) -> Rc<TextField> {
+    Rc::new(TextField {
         input: text_input(value).context_menu(edit_menu),
         look: Look::default(),
         leading: None,
@@ -36,48 +39,49 @@ pub fn text_field(value: impl Into<String>) -> Box<TextField> {
 
 impl TextField {
     /// Shown while the field is empty.
-    pub fn placeholder(mut self: Box<Self>, text: impl Into<String>) -> Box<Self> {
-        self.input = self.input.placeholder(text);
-        self
+    pub fn placeholder(self: Rc<Self>, text: impl Into<String>) -> Rc<Self> {
+        self.change(|input| input.placeholder(text))
     }
 
     /// Runs with the whole text after each edit by the user, but not while an input method
     /// composes.
-    pub fn on_change(
-        mut self: Box<Self>,
-        handler: impl Fn(&str, &mut EventCx) + 'static,
-    ) -> Box<Self> {
-        self.input = self.input.on_change(handler);
-        self
+    pub fn on_change(self: Rc<Self>, handler: impl Fn(&str, &mut EventCx) + 'static) -> Rc<Self> {
+        self.change(|input| input.on_change(handler))
     }
 
     /// Runs on Enter. Without it, Enter goes to what is around the field.
-    pub fn on_submit(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
-        self.input = self.input.on_submit(handler);
-        self
+    pub fn on_submit(self: Rc<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Rc<Self> {
+        self.change(|input| input.on_submit(handler))
     }
 
     /// Runs on Escape. Without it, Escape goes to what is around the field.
-    pub fn on_cancel(mut self: Box<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Box<Self> {
-        self.input = self.input.on_cancel(handler);
-        self
+    pub fn on_cancel(self: Rc<Self>, handler: impl Fn(&mut EventCx) + 'static) -> Rc<Self> {
+        self.change(|input| input.on_cancel(handler))
     }
 
     /// Shows `element` before the text, such as an icon.
-    pub fn leading(mut self: Box<Self>, element: Element) -> Box<Self> {
-        self.leading = Some(element);
+    pub fn leading(mut self: Rc<Self>, element: Element) -> Rc<Self> {
+        Rc::make_mut(&mut self).leading = Some(element);
         self
     }
 
     /// Shows `element` at the end of the field, such as a unit.
-    pub fn trailing(mut self: Box<Self>, element: Element) -> Box<Self> {
-        self.trailing = Some(element);
+    pub fn trailing(mut self: Rc<Self>, element: Element) -> Rc<Self> {
+        Rc::make_mut(&mut self).trailing = Some(element);
         self
     }
 
     /// Whether the field shows that its text will not do.
-    pub fn invalid(mut self: Box<Self>, invalid: bool) -> Box<Self> {
-        self.invalid = invalid;
+    pub fn invalid(mut self: Rc<Self>, invalid: bool) -> Rc<Self> {
+        Rc::make_mut(&mut self).invalid = invalid;
+        self
+    }
+
+    fn change(mut self: Rc<Self>, change: impl FnOnce(Rc<TextInput>) -> Rc<TextInput>) -> Rc<Self> {
+        let this = Rc::make_mut(&mut self);
+        // Changing one that is still held here would copy its text.
+        let taken = std::mem::replace(&mut this.input, text_input(""));
+        this.input = change(taken);
         self
     }
 }
@@ -90,28 +94,32 @@ impl Paint for TextField {
 
 impl Interact for TextField {
     fn interaction_mut(&mut self) -> &mut Interaction {
-        self.input.interaction_mut()
+        Rc::make_mut(&mut self.input).interaction_mut()
     }
 }
 
 impl Widget for TextField {
-    fn common_mut(&mut self) -> &mut Common {
-        self.input.common_mut()
+    fn common(&self) -> &Common {
+        self.input.common()
     }
 
-    fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
+    fn common_mut(&mut self) -> &mut Common {
+        Rc::make_mut(&mut self.input).common_mut()
+    }
+
+    fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let faint = |element: Element| {
             row([element])
                 .align(Align::Center)
                 .foreground(theme.colors.ink_faint)
         };
-        let mut input = self.input;
-        if let Some(element) = self.leading {
-            input = input.leading(faint(element));
+        let mut input = Rc::clone(&self.input);
+        if let Some(element) = &self.leading {
+            input = input.leading(faint(Rc::clone(element)));
         }
-        if let Some(element) = self.trailing {
-            input = input.trailing(faint(element));
+        if let Some(element) = &self.trailing {
+            input = input.trailing(faint(Rc::clone(element)));
         }
         let mut look = field(&theme)
             .style(theme.control.clone())
@@ -119,7 +127,7 @@ impl Widget for TextField {
         if self.invalid {
             look = look.style(invalid(&theme));
         }
-        input.style(look).look(self.look).into()
+        input.style(look).look(self.look.clone()).into()
     }
 }
 

@@ -168,9 +168,12 @@ macro_rules! visual_methods {
             fn style(self, style: Style) -> Self;
         }
 
-        impl<T: crate::core::element::Paint + ?Sized> PaintExt for Box<T> {
+        impl<T> PaintExt for Rc<T>
+        where
+            T: crate::core::element::Paint + crate::core::element::Unshare + ?Sized,
+        {
             $(fn $name(mut self, $($arg: $type),*) -> Self {
-                let $visual = &mut self.look_mut().visual;
+                let $visual = &mut T::unshare(&mut self).look_mut().visual;
                 $set;
                 self
             })*
@@ -180,27 +183,28 @@ macro_rules! visual_methods {
                 condition: Condition,
                 change: impl FnOnce(Visual) -> Visual,
             ) -> Self {
-                self.look_mut().change(condition, change(Visual::default()));
+                let look = T::unshare(&mut self).look_mut();
+                look.change(condition, change(Visual::default()));
                 self
             }
 
             fn animate(mut self, animation: impl Animation) -> Self {
-                animation.put(self.look_mut());
+                animation.put(T::unshare(&mut self).look_mut());
                 self
             }
 
             fn text_style(mut self, style: TextStyle) -> Self {
-                self.look_mut().text_style = Some(style);
+                T::unshare(&mut self).look_mut().text_style = Some(style);
                 self
             }
 
             fn look(mut self, look: Look) -> Self {
-                self.look_mut().put(look);
+                T::unshare(&mut self).look_mut().put(look);
                 self
             }
 
             fn style(mut self, style: Style) -> Self {
-                let layout = &mut self.common_mut().layout;
+                let layout = &mut T::unshare(&mut self).common_mut().layout;
                 *layout = style.layout.over(std::mem::take(layout));
                 self.look(style.look)
             }

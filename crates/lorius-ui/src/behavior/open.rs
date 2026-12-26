@@ -3,8 +3,10 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::rc::Rc;
+
 use crate::core::component::ViewCx;
-use crate::core::element::{Interact, InteractExt, IntoElement};
+use crate::core::element::{Interact, InteractExt, IntoElement, Unshare};
 use crate::core::flyout::{Flyout, Opens, make, make_element};
 use crate::core::focus::Focusable;
 
@@ -31,35 +33,39 @@ pub trait OpenExt: Sized {
     fn hint<E: IntoElement>(self, content: impl Fn(&mut ViewCx) -> E + 'static) -> Self;
 }
 
-impl<T: Interact + ?Sized> OpenExt for Box<T> {
+impl<T: Interact + Unshare + ?Sized> OpenExt for Rc<T> {
     fn context_menu<F: Into<Flyout>>(
         mut self,
         content: impl Fn(&mut ViewCx) -> F + 'static,
     ) -> Self {
-        let on = self.interaction_mut();
+        let on = T::unshare(&mut self).interaction_mut();
         on.on_secondary_click = None;
         on.context_menu = Some(make(content));
         self
     }
 
     fn drop_down<F: Into<Flyout>>(mut self, content: impl Fn(&mut ViewCx) -> F + 'static) -> Self {
-        self.common_mut()
+        let element = T::unshare(&mut self);
+        element
+            .common_mut()
             .role
             .get_or_insert_with(|| "button".into());
-        self.interaction_mut().opens = Some((Opens::DropDown, make(content)));
+        element.interaction_mut().opens = Some((Opens::DropDown, make(content)));
         self.focusable(Focusable::Tab).key_context("DropDown")
     }
 
     fn submenu<E: IntoElement>(mut self, content: impl Fn(&mut ViewCx) -> E + 'static) -> Self {
-        self.common_mut()
+        let element = T::unshare(&mut self);
+        element
+            .common_mut()
             .role
             .get_or_insert_with(|| "menu-item".into());
-        self.interaction_mut().opens = Some((Opens::Submenu, make_element(content)));
+        element.interaction_mut().opens = Some((Opens::Submenu, make_element(content)));
         self.focusable(Focusable::TabAndHover).key_context("Button")
     }
 
     fn hint<E: IntoElement>(mut self, content: impl Fn(&mut ViewCx) -> E + 'static) -> Self {
-        self.interaction_mut().hint = Some(make_element(content));
+        T::unshare(&mut self).interaction_mut().hint = Some(make_element(content));
         self
     }
 }

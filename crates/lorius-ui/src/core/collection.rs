@@ -87,6 +87,7 @@ fn meets(a: Rect, b: Rect) -> bool {
 }
 
 /// Items of one length in a line.
+#[derive(Clone)]
 pub struct ListLayout {
     direction: Direction,
     length: f32,
@@ -177,6 +178,7 @@ impl CollectionLayout for ListLayout {
 }
 
 /// Cells in rows, as many beside each other as leaves each at least a given width.
+#[derive(Clone)]
 pub struct GridLayout {
     min_width: f32,
     row_height: Rc<dyn Fn(f32) -> f32>,
@@ -275,9 +277,11 @@ pub(crate) type ItemBuilder = Rc<dyn Fn(usize, &mut ViewCx) -> Element>;
 pub(crate) type ItemKey = Rc<dyn Fn(usize) -> u64>;
 pub(crate) type ItemHandler = Rc<dyn Fn(usize, &mut EventCx)>;
 
+#[derive(Clone)]
 pub(crate) struct CollectionSpec {
     pub(crate) count: usize,
-    pub(crate) layout: Box<dyn CollectionLayout>,
+    /// Makes one for each place, as it keeps what it worked out for the viewport there.
+    pub(crate) layout: Rc<dyn Fn() -> Box<dyn CollectionLayout>>,
     pub(crate) item: ItemBuilder,
     pub(crate) key: ItemKey,
     pub(crate) selecting: Option<Selecting>,
@@ -293,6 +297,19 @@ pub struct Collection<K> {
     spec: CollectionSpec,
 }
 
+// Deriving it would ask for keys that are `Clone`.
+impl<K> Clone for Collection<K> {
+    fn clone(&self) -> Self {
+        Self {
+            common: self.common.clone(),
+            look: self.look.clone(),
+            interaction: self.interaction.clone(),
+            key: Rc::clone(&self.key),
+            spec: self.spec.clone(),
+        }
+    }
+}
+
 /// `items` placed by `layout`, scrolling where they run past the box, which takes the room it
 /// is given. `item` builds those in view and a little around it, those that come into view as it
 /// scrolls, and all of them again with each view. The arrow keys move the focus among them. Its
@@ -302,19 +319,19 @@ pub struct Collection<K> {
 /// range, such as `0..n`, they stay with the position.
 pub fn collection<S: KeyedItems, E: IntoElement>(
     items: S,
-    layout: impl CollectionLayout,
+    layout: impl CollectionLayout + Clone,
     item: impl Fn(&S::Item, &mut ViewCx) -> E + 'static,
-) -> Box<Collection<S::Key>> {
+) -> Rc<Collection<S::Key>> {
     let items = Rc::new(items);
     let (built, hashed, keyed) = (Rc::clone(&items), Rc::clone(&items), Rc::clone(&items));
-    Box::new(Collection {
+    Rc::new(Collection {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
         key: Rc::new(move |index| keyed.key(index)),
         spec: CollectionSpec {
             count: items.len(),
-            layout: Box::new(layout),
+            layout: Rc::new(move || Box::new(layout.clone())),
             item: Rc::new(move |index, cx| item(built.get(index).borrow(), cx).into_element()),
             key: Rc::new(move |index| hash_of(hashed.key(index))),
             selecting: None,
@@ -329,26 +346,28 @@ impl<K: 'static> Collection<K> {
     /// anything may change it. A press on something in an item that takes presses itself selects
     /// nothing.
     pub fn on_select(
-        mut self: Box<Self>,
+        mut self: Rc<Self>,
         selection: &Selection<K>,
         handler: impl Fn(Selection<K>, &mut EventCx) + 'static,
-    ) -> Box<Self>
+    ) -> Rc<Self>
     where
         K: Clone + Eq + Hash,
     {
         let key = Rc::clone(&self.key);
-        self.spec.selecting = Some(Selecting::new(selection, self.spec.count, key, handler));
+        let selecting = Selecting::new(selection, self.spec.count, key, handler);
+        Rc::make_mut(&mut self).spec.selecting = Some(selecting);
         self
     }
 
     /// Runs with the key of an item on a double click, or on Enter with the focus on it. In a
     /// dialog Enter is the dialog's.
-    pub fn on_open(mut self: Box<Self>, handler: impl Fn(K, &mut EventCx) + 'static) -> Box<Self>
+    pub fn on_open(mut self: Rc<Self>, handler: impl Fn(K, &mut EventCx) + 'static) -> Rc<Self>
     where
         K: Clone + Eq + Hash,
     {
         let key = Rc::clone(&self.key);
-        self.spec.on_open = Some(Rc::new(move |index, cx| handler(key(index), cx)));
+        let on_open: ItemHandler = Rc::new(move |index, cx| handler(key(index), cx));
+        Rc::make_mut(&mut self).spec.on_open = Some(on_open);
         self
     }
 }
@@ -366,13 +385,19 @@ impl<K: 'static> Interact for Collection<K> {
 }
 
 impl<K: 'static> Widget for Collection<K> {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
 
-    fn build(mut self: Box<Self>, _: &mut ViewCx) -> Built {
-        self.interaction.state_source |= self.spec.selecting.is_some();
-        Built::spec(Kind::Collection(self.spec), self.look, self.interaction)
+    fn build(&self, _: &mut ViewCx) -> Built {
+        let mut interaction = self.interaction.clone();
+        interaction.state_source |= self.spec.selecting.is_some();
+        let kind = Kind::Collection(self.spec.clone());
+        Built::spec(kind, self.look.clone(), interaction)
     }
 }
 
@@ -405,7 +430,7 @@ impl CollectionNode {
     pub(crate) fn new(spec: CollectionSpec, owner: ComponentId) -> Self {
         Self {
             count: spec.count,
-            layout: spec.layout,
+            layout: (spec.layout)(),
             item: spec.item,
             key: spec.key,
             selecting: spec.selecting,

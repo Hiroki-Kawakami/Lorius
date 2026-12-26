@@ -80,7 +80,7 @@ impl Test {
 }
 
 /// Text 5 points a character wide and 12 high.
-fn words(text: &str) -> Box<Text> {
+fn words(text: &str) -> Rc<Text> {
     crate::text(text).label(text).text_style(TextStyle {
         size: 10.0,
         line_height: 12.0,
@@ -88,7 +88,7 @@ fn words(text: &str) -> Box<Text> {
     })
 }
 
-fn boxed(label: &str, width: f32, height: f32) -> Box<Flex> {
+fn boxed(label: &str, width: f32, height: f32) -> Rc<Flex> {
     row([]).label(label).size(width, height)
 }
 
@@ -456,6 +456,9 @@ fn what_is_selected_scrolls_while_the_pointer_is_past_its_end() {
     }
 }
 
+#[derive(PartialEq)]
+struct Given(String);
+
 struct Reader;
 
 impl Component for Reader {
@@ -464,10 +467,8 @@ impl Component for Reader {
     fn init(&self, _: &mut InitCx) {}
 
     fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
-        words(
-            &cx.find::<Rc<str>>()
-                .map_or("none".into(), |s| s.to_string()),
-        )
+        let given = cx.find::<Given>();
+        words(given.as_ref().map_or("none", |given| &given.0))
     }
 }
 
@@ -475,7 +476,7 @@ impl Component for Reader {
 fn provided_values_reach_those_below() {
     let mut test = Test::new(100.0, 100.0, |value, cx| {
         if value < 2 {
-            cx.provide::<Rc<str>>(format!("given {value}").into());
+            cx.provide(Given(format!("given {value}")));
         }
         column([component(Reader)])
     });
