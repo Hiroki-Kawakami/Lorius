@@ -36,7 +36,7 @@ pub(crate) enum ShownWhile {
 /// A menu bar in the window that has the keyboard.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BarUse {
-    strip: usize,
+    window_bar: usize,
     /// Where the focus was.
     pub(crate) back: Option<usize>,
 }
@@ -131,7 +131,7 @@ impl Tree {
 
     /// What the system is to show outside of the window, with the items its entries stand for
     /// by their ids.
-    fn outside_menus(&self) -> (Vec<MenuEntry>, Vec<MenuItem>) {
+    fn system_menus(&self) -> (Vec<MenuEntry>, Vec<MenuItem>) {
         fn add(
             tree: &Tree,
             items: &[MenuItem],
@@ -171,7 +171,7 @@ impl Tree {
             }
             entries
         }
-        let placed = self.outside_bar.filter(|&index| self.is_live(index));
+        let placed = self.system_bar.filter(|&index| self.is_live(index));
         let menus = placed.and_then(|index| self.node(index).on.menus.clone());
         let menus = menus.unwrap_or_else(|| BarMenus::least().make(true, &self.app_name).into());
         let mut all = Vec::new();
@@ -199,9 +199,9 @@ impl Tree {
         opens.is_some_and(|(opens, _)| *opens == Opens::BarMenu)
     }
 
-    fn strip(&self) -> Option<usize> {
-        self.strip
-            .filter(|&index| self.is_live(index) && self.node(index).on.menu_strip)
+    fn window_bar(&self) -> Option<usize> {
+        self.window_bar
+            .filter(|&index| self.is_live(index) && self.node(index).on.window_menu_bar)
     }
 
     /// Whether node `index` is a part of a menu bar that does not show now.
@@ -220,7 +220,9 @@ impl Tree {
 
     /// The titles of the menu bar in the window whose menus can be opened.
     fn titles(&self) -> Vec<usize> {
-        let titles = self.strip().map(|strip| self.node(strip).children.iter());
+        let titles = self
+            .window_bar()
+            .map(|window_bar| self.node(window_bar).children.iter());
         let titles = titles.into_iter().flatten().copied();
         titles
             .filter(|&index| self.is_title(index) && self.takes_focus(index))
@@ -240,12 +242,12 @@ impl Tree {
     }
 
     fn enter_bar(&mut self) -> bool {
-        let Some(strip) = self.strip() else {
+        let Some(window_bar) = self.window_bar() else {
             return false;
         };
         if self.bar.is_none() {
             let back = self.focus;
-            self.set_bar(Some(BarUse { strip, back }));
+            self.set_bar(Some(BarUse { window_bar, back }));
         }
         true
     }
@@ -273,9 +275,9 @@ impl Tree {
         };
         let inside = |focus| {
             let path = self.path_to(focus);
-            path.contains(&bar.strip) && !path.iter().any(|&index| self.is_hidden(index))
+            path.contains(&bar.window_bar) && !path.iter().any(|&index| self.is_hidden(index))
         };
-        if !self.is_live(bar.strip) || !self.focus.is_some_and(inside) {
+        if !self.is_live(bar.window_bar) || !self.focus.is_some_and(inside) {
             self.set_bar(None);
         }
     }
@@ -338,6 +340,9 @@ impl Tree {
     /// false without one.
     pub(crate) fn step_title(&mut self, forward: bool, cx: &mut EventCx) -> bool {
         let titles = self.titles();
+        if titles.len() < 2 {
+            return false;
+        }
         let open = self.open_title();
         let at = open.or(self.focus);
         let Some(at) = titles.iter().position(|&title| Some(title) == at) else {
@@ -355,7 +360,7 @@ impl Tree {
 
     /// Whether access keys do anything in the window.
     pub(crate) fn has_access_keys(&self) -> bool {
-        !self.metrics.menu_bar_outside
+        !self.metrics.has_system_menu_bar
     }
 
     pub(crate) fn shows_access_keys(&self) -> bool {
@@ -423,14 +428,14 @@ impl Window {
     /// Tells the system what to show outside of the window, where that changed.
     pub(super) fn sync_menus(&mut self, platform: &dyn Platform) {
         self.tree.menus_dirty = false;
-        if !self.tree.metrics.menu_bar_outside {
+        if !self.tree.metrics.has_system_menu_bar {
             return;
         }
-        let (entries, items) = self.tree.outside_menus();
-        self.outside_items = items;
-        if entries != self.outside_menus {
+        let (entries, items) = self.tree.system_menus();
+        self.system_items = items;
+        if entries != self.system_menus {
             platform.set_menu_bar(self.id, &entries);
-            self.outside_menus = entries;
+            self.system_menus = entries;
         }
     }
 
@@ -496,7 +501,7 @@ mod tests {
             if self.menus {
                 let shown = item("Find").sends(Find).shortcut("mod-k");
                 let menus = standard_menus().with(Save).replace(Find, shown);
-                page = column([page, outside_menu_bar(menus)]);
+                page = column([page, system_menu_bar(menus)]);
             }
             if let Some(zooms) = self.zooms.clone() {
                 page = page.on_action(move |_: &Zoom, _| zooms.update(|n| *n += 1));
@@ -513,7 +518,7 @@ mod tests {
             menus,
         };
         let mut app = open(page, 200.0, 100.0);
-        app.set_menu_bar_outside(true);
+        app.set_has_system_menu_bar(true);
         (app, text)
     }
 

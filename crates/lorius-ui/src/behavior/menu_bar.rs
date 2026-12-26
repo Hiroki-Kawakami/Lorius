@@ -415,23 +415,23 @@ impl Bar {
     }
 }
 
-pub struct OutsideMenuBar {
+pub struct SystemMenuBar {
     common: Common,
     menus: BarMenus,
 }
 
 /// Shows nothing and takes no room, but has the system show `menus` outside the window while
-/// that is in front. It is for where
-/// [`WindowInfo::menu_bar_outside`](crate::WindowInfo::menu_bar_outside) says that the system
-/// has a place for them; elsewhere it does nothing. There is one in a window.
-pub fn outside_menu_bar(menus: impl Into<BarMenus>) -> Box<OutsideMenuBar> {
-    Box::new(OutsideMenuBar {
+/// that is in front. It is for where the system has a place for them, as
+/// [`WindowInfo::has_system_menu_bar`](crate::WindowInfo::has_system_menu_bar) says; elsewhere
+/// it does nothing. There is one in a window.
+pub fn system_menu_bar(menus: impl Into<BarMenus>) -> Box<SystemMenuBar> {
+    Box::new(SystemMenuBar {
         common: Common::default(),
         menus: menus.into(),
     })
 }
 
-impl Widget for OutsideMenuBar {
+impl Widget for SystemMenuBar {
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
@@ -449,17 +449,24 @@ impl Widget for OutsideMenuBar {
 type MakeTitle = Box<dyn Fn(&MenuItem) -> Box<dyn Interact>>;
 type MakeMenu = Rc<dyn Fn(Vec<MenuItem>) -> Flyout>;
 
-pub struct MenuStrip {
+pub struct WindowMenuBar {
     common: Common,
     look: Look,
     interaction: Interaction,
     menus: BarMenus,
     title: MakeTitle,
     menu: MakeMenu,
-    unused: Option<[Element; 2]>,
+    form: Form,
 }
 
-impl_widget!(MenuStrip);
+enum Form {
+    Titles,
+    /// With what shows while the bar is not used.
+    Folded([Element; 2]),
+    Button(Box<dyn Interact>),
+}
+
+impl_widget!(WindowMenuBar);
 
 /// A menu bar in the window. `title` makes the element for each menu, and `menu` shows its items
 /// when it opens. There is one in a window.
@@ -471,23 +478,23 @@ impl_widget!(MenuStrip);
 ///
 /// What an item [`sends`](MenuItem::sends) goes to what had the focus before. While nothing
 /// there handles it, the item is disabled.
-pub fn menu_strip<T: Interact, F: Into<Flyout>>(
+pub fn window_menu_bar<T: Interact, F: Into<Flyout>>(
     menus: impl Into<BarMenus>,
     title: impl Fn(&MenuItem) -> Box<T> + 'static,
     menu: impl Fn(Vec<MenuItem>) -> F + 'static,
-) -> Box<MenuStrip> {
-    Box::new(MenuStrip {
+) -> Box<WindowMenuBar> {
+    Box::new(WindowMenuBar {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
         menus: menus.into(),
         title: Box::new(move |menu| title(menu)),
         menu: Rc::new(move |items| menu(items).into()),
-        unused: None,
+        form: Form::Titles,
     })
 }
 
-impl MenuStrip {
+impl WindowMenuBar {
     /// Shows the titles only while the bar is used, and else `button`, which opens the first
     /// menu, with `rest` in the room after it. Both keep their state meanwhile.
     pub fn folded<T: Interact>(
@@ -496,12 +503,19 @@ impl MenuStrip {
         rest: impl IntoElement,
     ) -> Box<Self> {
         let button = button.on_press(|cx| cx.sent = Some(Rc::new(OpenMenuBar)));
-        self.unused = Some([button, rest.into_element()]);
+        self.form = Form::Folded([button, rest.into_element()]);
+        self
+    }
+
+    /// Shows `button` in place of the titles. It opens a menu with all the menus in it as
+    /// submenus, and is called "Menu" unless it has a label.
+    pub fn as_button<T: Interact>(mut self: Box<Self>, button: Box<T>) -> Box<Self> {
+        self.form = Form::Button(button);
         self
     }
 }
 
-impl Widget for MenuStrip {
+impl Widget for WindowMenuBar {
     fn common_mut(&mut self) -> &mut Common {
         &mut self.common
     }
@@ -513,31 +527,34 @@ impl Widget for MenuStrip {
             menus,
             title,
             menu,
-            unused,
+            form,
             ..
         } = *self;
+        let menus = menus.make(false, &cx.tree.app_name);
+        let (menus, unused, mut button) = match form {
+            Form::Titles => (menus, None, None),
+            Form::Folded(parts) => (menus, Some(parts), None),
+            Form::Button(button) => (vec![item("Menu").submenu(menus)], None, Some(button)),
+        };
         let shown_while = unused.is_some().then_some(ShownWhile::Used);
-        let titles = menus
-            .make(false, &cx.tree.app_name)
-            .into_iter()
-            .map(|item| {
-                let mut element = title(&item);
-                let items: Rc<[MenuItem]> = item.submenu.into();
-                let common = element.common_mut();
-                common.role.get_or_insert_with(|| "menu-item".into());
-                common
-                    .label
-                    .get_or_insert_with(|| item.text.as_str().into());
-                let on = element.interaction_mut();
-                on.shown_while = shown_while;
-                on.menus = Some(Rc::clone(&items));
-                on.opens = Some((Opens::BarMenu, opens(items, &menu)));
-                element
-                    .disabled(item.disabled)
-                    .access_key(item.access_key)
-                    .key_context("MenuBar")
-                    .key(&item.text)
-            });
+        let titles = menus.into_iter().map(|item| {
+            let mut element = button.take().unwrap_or_else(|| title(&item));
+            let items: Rc<[MenuItem]> = item.submenu.into();
+            let common = element.common_mut();
+            common.role.get_or_insert_with(|| "menu-item".into());
+            common
+                .label
+                .get_or_insert_with(|| item.text.as_str().into());
+            let on = element.interaction_mut();
+            on.shown_while = shown_while;
+            on.menus = Some(Rc::clone(&items));
+            on.opens = Some((Opens::BarMenu, opens(items, &menu)));
+            element
+                .disabled(item.disabled)
+                .access_key(item.access_key)
+                .key_context("MenuBar")
+                .key(&item.text)
+        });
         let unused = unused.map(|parts| {
             let mut whole = row(parts).align(Align::Center).grow(1.0).basis(0.0).key(0);
             whole.interaction_mut().shown_while = Some(ShownWhile::Unused);
@@ -549,7 +566,7 @@ impl Widget for MenuStrip {
             .role("menu-bar")
             .look(look);
         *bar.interaction_mut() = Interaction {
-            menu_strip: true,
+            window_menu_bar: true,
             ..interaction
         };
         bar.into()

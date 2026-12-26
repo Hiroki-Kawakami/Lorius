@@ -85,7 +85,7 @@ impl Tree {
             && node.on.menus.is_some()
         {
             // Of several, the last is shown.
-            if self.outside_bar == Some(index) && self.metrics.menu_bar_outside {
+            if self.system_bar == Some(index) && self.metrics.has_system_menu_bar {
                 out.push(Item {
                     role: "menu-bar".into(),
                     node: Some(index),

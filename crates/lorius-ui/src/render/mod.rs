@@ -49,19 +49,9 @@ fn text_color(appearance: Appearance) -> Color {
     }
 }
 
-/// Of text right in the title bar.
+/// Of text right in the title bar under the window buttons at the end.
 pub(crate) fn title_bar_color(tree: &Tree) -> Color {
-    let title_bar = tree.nodes.iter().position(|node| {
-        let node = node.as_ref().filter(|node| !node.gone);
-        let kind = node.map(|node| &node.kind);
-        matches!(
-            kind,
-            Some(NodeKind::Flex {
-                title_bar: true,
-                ..
-            })
-        )
-    });
+    let title_bar = tree.under_controls.filter(|&index| tree.is_live(index));
     foreground_from(tree, title_bar.or(tree.root))
 }
 
@@ -153,8 +143,26 @@ impl Drawer<'_> {
             source: Condition::NONE,
         };
         visit(self.tree, index, &mut painter, from);
+        draw_lowered(self.tree, index, &mut painter);
         draw_handles(self.tree, index, &mut painter);
         draw_carried(self.tree, index, &mut painter);
+    }
+}
+
+/// Title bars that gave way to the system, over all else in the window.
+fn draw_lowered(tree: &Tree, root: usize, painter: &mut Painter) {
+    if tree.root != Some(root) {
+        return;
+    }
+    for &bar in tree.lowered.iter().filter(|&&bar| tree.is_live(bar)) {
+        let parent = tree.node(bar).parent;
+        let from = Inherited {
+            opacity: 1.0,
+            foreground: foreground_from(tree, parent),
+            selection: selection_from(tree, parent),
+            source: Condition::NONE,
+        };
+        visit(tree, bar, painter, from);
     }
 }
 
@@ -296,7 +304,7 @@ fn draw_node(
             painter.origin = origin;
         }
         for &child in &node.children {
-            if !tree.is_popover(child) && !tree.is_hidden(child) {
+            if !tree.is_popover(child) && !tree.is_hidden(child) && !tree.is_lowered(child) {
                 visit(tree, child, painter, inherited);
             }
         }

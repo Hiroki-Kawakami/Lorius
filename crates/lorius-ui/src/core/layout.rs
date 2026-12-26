@@ -104,7 +104,10 @@ impl Tree {
         let reach = Reach {
             area: self.metrics.safe_area,
             controls: self.metrics.controls,
+            covered: self.metrics.covered_top,
         };
+        self.lowered.clear();
+        self.under_controls = None;
         let mut pass = Pass {
             tree: self,
             shaper,
@@ -472,8 +475,20 @@ impl<'p> Pass<'p> {
         (main, axes(direction, size).1)
     }
 
-    pub(crate) fn place(&mut self, index: usize, frame: Rect, reach: Reach) {
+    pub(crate) fn place(&mut self, index: usize, mut frame: Rect, reach: Reach) {
         let (padding, inner) = self.tree.insets(index, reach);
+        if let NodeKind::Flex {
+            title_bar: true, ..
+        } = self.tree.node(index).kind
+        {
+            if reach.covered > 0.0 {
+                frame.y += reach.covered;
+                self.tree.lowered.push(index);
+            }
+            if reach.controls.trailing > 0.0 {
+                self.tree.under_controls.get_or_insert(index);
+            }
+        }
         let node = self.tree.node_mut(index);
         node.frame = frame;
         node.padding = padding;

@@ -153,7 +153,7 @@ impl Platform for Headless {
                 trailing: 0.0,
             },
             appearance: Appearance::Light,
-            menu_bar_outside: cfg!(target_os = "macos"),
+            has_system_menu_bar: cfg!(target_os = "macos"),
             ..Metrics::default()
         };
         let id = self.add(Rect::new(0.0, 0.0, width, height), Some(metrics));

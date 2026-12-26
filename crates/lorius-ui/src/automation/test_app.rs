@@ -71,7 +71,7 @@ impl TestApp {
     }
 
     #[cfg(test)]
-    fn first_window(&self) -> &crate::core::window::Window {
+    pub(crate) fn first_window(&self) -> &crate::core::window::Window {
         self.runtime.windows.values().next().unwrap()
     }
 
@@ -230,13 +230,19 @@ impl TestApp {
 
     /// Whether the system has a place outside of windows for menu bars, to try both on any.
     /// Without it, that is as on the system the test runs on.
-    pub fn set_menu_bar_outside(&mut self, outside: bool) {
-        self.change(|metrics| metrics.menu_bar_outside = outside);
+    pub fn set_has_system_menu_bar(&mut self, has: bool) {
+        self.change(|metrics| metrics.has_system_menu_bar = has);
     }
 
     /// Has the buttons of the system reach so far into the title bar.
     pub fn set_controls(&mut self, controls: Controls) {
         self.change(|metrics| metrics.controls = controls);
+    }
+
+    /// Has the system lie over the content for a moment, down to `covered`, as with bars that
+    /// come and go in full screen.
+    pub fn set_covered_top(&mut self, covered: f32) {
+        self.change(|metrics| metrics.covered_top = covered);
     }
 
     /// Has the system lie over the edges of the window.

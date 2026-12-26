@@ -17,8 +17,8 @@ mod text;
 pub use behavior::choose::{Choose, ChooseExt};
 pub use behavior::menu::{MenuItem, Menus, Shortcut, item, separator};
 pub use behavior::menu_bar::{
-    BarMenus, MenuStrip, OutsideMenuBar, StandardMenus, menu_strip, outside_menu_bar,
-    standard_menus,
+    BarMenus, StandardMenus, SystemMenuBar, WindowMenuBar, standard_menus, system_menu_bar,
+    window_menu_bar,
 };
 pub use behavior::open::OpenExt;
 pub use behavior::press::PressExt;

@@ -539,13 +539,14 @@ pub(super) fn window_changed(id: WindowId) {
             leading: 0.0,
             trailing: buttons::WIDTH * buttons.len() as f32,
         },
+        covered_top: 0.0,
         appearance: appearance(),
         reduced_motion: reduced_motion(),
         scrollbars: scrollbars::shown(),
         scroll_buttons: Some(scrollbars::buttons(proc::wheel_notch(id, hwnd, false))),
         // Bars keep far enough from the ends for the corners there are.
         corners: Corners::SQUARE,
-        menu_bar_outside: false,
+        has_system_menu_bar: false,
     };
     let event = WindowEvent::Changed(metrics);
     dispatch(Event::Window { window: id, event });

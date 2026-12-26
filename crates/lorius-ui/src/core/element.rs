@@ -202,7 +202,7 @@ pub struct Interaction {
     pub(crate) inherit: Condition,
     pub(crate) access_key: Option<char>,
     /// It is a menu bar, with a title in it for each menu.
-    pub(crate) menu_strip: bool,
+    pub(crate) window_menu_bar: bool,
     /// In a menu bar that shows its titles only while it is used.
     pub(crate) shown_while: Option<ShownWhile>,
     /// The items of the menu a title is for, or the menus of the bar outside the window.
@@ -476,9 +476,10 @@ pub fn spacer() -> Box<Flex> {
 }
 
 /// A row that stands for the title bar of a window opened with
-/// [`content_title_bar`](crate::WindowOptions::content_title_bar): it is at least as high, its
+/// [`hidden_title_bar`](crate::WindowOptions::hidden_title_bar): it is at least as high, its
 /// children keep clear of the system's buttons where it lies under them, and dragging it moves
-/// the window.
+/// the window. While bars of the system come over the top in full screen, it moves down over the
+/// content, which shows through it unless it has a background.
 pub fn title_bar<const N: usize>(children: [Element; N]) -> Box<Flex> {
     let mut bar = row(children).align(Align::Center).window_drag();
     bar.title_bar = true;

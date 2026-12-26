@@ -224,8 +224,8 @@ pub struct WindowInfo {
     /// A [`title_bar`](crate::title_bar) keeps clear of them by itself.
     pub controls: State<Controls>,
     /// Whether the system has a place outside of windows where it shows the menu bar of the app
-    /// in front. [`outside_menu_bar`](crate::outside_menu_bar) puts one there.
-    pub menu_bar_outside: State<bool>,
+    /// in front. [`system_menu_bar`](crate::system_menu_bar) puts one there.
+    pub has_system_menu_bar: State<bool>,
 }
 
 /// Given to event handlers.

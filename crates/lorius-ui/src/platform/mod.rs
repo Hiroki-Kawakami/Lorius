@@ -80,10 +80,10 @@ impl WindowOptions {
         self
     }
 
-    /// Fills the window with its content up to the top, where a band of `height` stands for the
-    /// title bar: the system's buttons lie over it, and it counts to the safe area. The title
-    /// is not shown. See [`title_bar`](crate::title_bar).
-    pub fn content_title_bar(mut self, height: f32) -> Self {
+    /// Does without the system's title bar: the content fills the window up to the top. The
+    /// system's buttons lie over it in a band of `height`, which counts to the safe area. See
+    /// [`title_bar`](crate::title_bar) for what to put there.
+    pub fn hidden_title_bar(mut self, height: f32) -> Self {
         self.title_bar = Some(height);
         self
     }
@@ -121,6 +121,8 @@ pub(crate) struct Metrics {
     pub(crate) scale: f32,
     pub(crate) safe_area: SafeArea,
     pub(crate) controls: Controls,
+    /// How far down the system lies over the content for now, for title bars to give way.
+    pub(crate) covered_top: f32,
     pub(crate) appearance: Appearance,
     /// The user asked the system for less to move about.
     pub(crate) reduced_motion: bool,
@@ -130,7 +132,7 @@ pub(crate) struct Metrics {
     /// How round the system has the corners of the content.
     pub(crate) corners: Corners,
     /// The system has a place outside of windows for the menu bar of the app in front.
-    pub(crate) menu_bar_outside: bool,
+    pub(crate) has_system_menu_bar: bool,
 }
 
 /// What systems do by themselves to a window or an app, or in text fields of their own.

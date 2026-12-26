@@ -1066,9 +1066,9 @@ fn show_barred() -> (TestApp, State<Theme>) {
 #[test]
 fn a_menu_bar_is_in_the_window_only_where_the_system_has_no_place_for_it() {
     let (mut app, theme) = show_barred();
-    app.set_menu_bar_outside(true);
+    app.set_has_system_menu_bar(true);
     assert_eq!(app.find("'field'").frame().y, 0.0);
-    app.set_menu_bar_outside(false);
+    app.set_has_system_menu_bar(false);
     assert_eq!(app.find("'field'").frame().y, 22.0);
     theme.update(|theme| theme.menu_bar.item = style().height(30.0));
     assert_eq!(app.find("menu-item 'File'").frame().height, 30.0);
@@ -1078,7 +1078,7 @@ fn a_menu_bar_is_in_the_window_only_where_the_system_has_no_place_for_it() {
 #[test]
 fn menus_of_the_bar_show_keys() {
     let (mut app, _) = show_barred();
-    app.set_menu_bar_outside(false);
+    app.set_has_system_menu_bar(false);
     app.find("menu-item 'File'").click();
     let keys = if cfg!(target_os = "macos") {
         "⌘S"
@@ -1117,9 +1117,9 @@ fn show_titled(height: f32, menus: bool, controls: Controls) -> TestApp {
     let mut app = TestApp::start(move |app| {
         load_fonts(app).unwrap();
         let options = window("Test").size(420.0, 260.0);
-        app.open(options.content_title_bar(height), Titled(menus));
+        app.open(options.hidden_title_bar(height), Titled(menus));
     });
-    app.set_menu_bar_outside(false);
+    app.set_has_system_menu_bar(false);
     app.set_controls(controls);
     app
 }
@@ -1163,7 +1163,7 @@ fn a_title_bar_shows_menus_in_place_of_what_is_in_it() {
     app.find("'field'").click();
     assert_eq!(app.count("text 'Kit'") + app.count("button 'Share'"), 2);
 
-    app.set_menu_bar_outside(true);
+    app.set_has_system_menu_bar(true);
     assert_eq!(app.count("button 'Menu'"), 0);
     assert_eq!(app.count("menu-item 'File'"), 1);
 }

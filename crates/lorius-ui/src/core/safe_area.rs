@@ -17,6 +17,8 @@ pub(crate) struct Reach {
     pub(crate) area: SafeArea,
     /// The window buttons over the top.
     pub(crate) controls: Controls,
+    /// How far down the system lies over the top for now.
+    pub(crate) covered: f32,
 }
 
 impl Reach {
@@ -37,6 +39,7 @@ impl Reach {
                 leading: control(Sides::LEFT, self.controls.leading),
                 trailing: control(Sides::RIGHT, self.controls.trailing),
             },
+            covered: control(Sides::TOP, self.covered),
         }
     }
 
@@ -158,5 +161,102 @@ impl Tree {
                 | at(edges.right, Sides::RIGHT)
                 | at(edges.bottom, Sides::BOTTOM),
         )
+    }
+}
+
+#[cfg(all(test, feature = "automation"))]
+mod tests {
+    use lorius_gfx::Color;
+
+    use crate::automation::{TestApp, open_window};
+    use crate::render::title_bar_color;
+    use crate::*;
+
+    const RED: Color = Color::rgb(0xff0000);
+    const GREEN: Color = Color::rgb(0x00ff00);
+    const BLUE: Color = Color::rgb(0x0000ff);
+
+    /// A title bar over each of two regions side by side, and one further down.
+    struct Split(State<&'static str>);
+
+    impl Component for Split {
+        type State = ();
+
+        fn init(&self, _: &mut InitCx) {}
+
+        fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+            let press = |name: &'static str| {
+                let pressed = self.0.clone();
+                row([])
+                    .label(name)
+                    .size(20.0, 20.0)
+                    .on_press(move |_| pressed.set(name))
+            };
+            row([
+                column([
+                    title_bar([press("left")]).label("left bar").foreground(RED),
+                    press("under left").height(60.0),
+                ])
+                .width(100.0),
+                column([
+                    title_bar([press("right")])
+                        .label("right bar")
+                        .background(GREEN)
+                        .foreground(BLUE),
+                    press("under right").height(60.0),
+                    title_bar([]).label("low bar"),
+                ])
+                .background(RED)
+                .grow(1.0),
+            ])
+        }
+    }
+
+    fn show() -> (TestApp, State<&'static str>) {
+        let pressed = state("");
+        let options = window("Split").size(200.0, 200.0).hidden_title_bar(40.0);
+        let mut app = open_window(options, Split(pressed.clone()));
+        app.set_controls(Controls {
+            leading: 0.0,
+            trailing: 30.0,
+        });
+        (app, pressed)
+    }
+
+    #[test]
+    fn title_bars_at_the_top_give_way_over_the_content() {
+        let (mut app, pressed) = show();
+        app.set_covered_top(50.0);
+        for bar in ["'left bar'", "'right bar'"] {
+            assert_eq!(app.find(bar).frame().y, 50.0);
+            assert_eq!(app.find(bar).frame().height, 40.0);
+        }
+        assert_eq!(app.find("'under right'").frame().y, 40.0);
+        assert_eq!(app.find("'low bar'").frame().y, 100.0);
+        app.find("'right'").click();
+        assert_eq!(pressed.get(), "right");
+        app.find("'left'").click();
+        assert_eq!(pressed.get(), "left");
+
+        app.set_covered_top(0.0);
+        assert_eq!(app.find("'left bar'").frame().y, 0.0);
+        app.find("'under left'").click();
+        assert_eq!(pressed.get(), "under left");
+    }
+
+    #[test]
+    fn a_title_bar_that_gave_way_shows_over_the_content() {
+        let (mut app, _) = show();
+        app.set_covered_top(50.0);
+        let [before, bar, after] = app.colors([(150.0, 45.0), (150.0, 55.0), (150.0, 95.0)]);
+        assert_eq!((before[1], before[2]), (0, 255));
+        assert_eq!((bar[1], bar[2]), (255, 0));
+        assert_eq!((after[1], after[2]), (0, 255));
+    }
+
+    #[test]
+    fn window_buttons_look_as_the_title_bar_under_them() {
+        let (app, _) = show();
+        assert_eq!(title_bar_color(&app.first_window().tree), BLUE);
     }
 }

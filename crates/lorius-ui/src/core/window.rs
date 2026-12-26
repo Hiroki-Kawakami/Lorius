@@ -142,8 +142,8 @@ pub(crate) struct Window {
     caret_shown: bool,
     /// What the system was last told to show in the menu bar outside of the window, and the
     /// items its entries stand for.
-    pub(super) outside_menus: Vec<MenuEntry>,
-    pub(super) outside_items: Vec<MenuItem>,
+    pub(super) system_menus: Vec<MenuEntry>,
+    pub(super) system_items: Vec<MenuItem>,
     /// One of those menus is open.
     menus_held: bool,
 }
@@ -196,8 +196,8 @@ impl Window {
             over: None,
             cursor: (id, Cursor::Arrow),
             caret_shown: false,
-            outside_menus: Vec::new(),
-            outside_items: Vec::new(),
+            system_menus: Vec::new(),
+            system_items: Vec::new(),
             menus_held: false,
         }
     }
@@ -290,7 +290,7 @@ impl Window {
                 return true;
             }
             WindowEvent::MenuChosen(id) => {
-                let item = self.outside_items.get(id).cloned();
+                let item = self.system_items.get(id).cloned();
                 return item.is_none_or(|item| self.choose(&item, shared.platform));
             }
             #[cfg(feature = "automation")]
@@ -416,9 +416,9 @@ impl Window {
         self.tree.window.reduced_motion.set(metrics.reduced_motion);
         self.tree.window.safe_area.set(metrics.safe_area);
         self.tree.window.controls.set(metrics.controls);
-        let outside = metrics.menu_bar_outside;
-        self.tree.window.menu_bar_outside.set(outside);
-        self.tree.menus_dirty |= outside != self.tree.metrics.menu_bar_outside;
+        let system = metrics.has_system_menu_bar;
+        self.tree.window.has_system_menu_bar.set(system);
+        self.tree.menus_dirty |= system != self.tree.metrics.has_system_menu_bar;
         // Such as an on-screen keyboard, which came for the field.
         if metrics.safe_area.hidden.bottom > self.tree.metrics.safe_area.hidden.bottom {
             self.tree.reveal = self.tree.focused_field().or(self.tree.reveal);

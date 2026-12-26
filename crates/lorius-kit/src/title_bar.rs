@@ -6,8 +6,8 @@
 use lorius_gfx::{Rect, Size};
 use lorius_ui::{
     Align, Arrange, BarMenus, Built, Children, Common, Element, ElementExt, Insets, Justify, Look,
-    Paint, PaintExt, TextStyle, ViewCx, Widget, arranged, icon, menu_strip, outside_menu_bar, row,
-    text,
+    Paint, PaintExt, TextStyle, ViewCx, Widget, arranged, icon, row, system_menu_bar, text,
+    window_menu_bar,
 };
 
 use crate::menu::menu;
@@ -30,8 +30,9 @@ pub struct TitleBar {
 }
 
 /// The title bar of a window opened with
-/// [`content_title_bar`](lorius_ui::WindowOptions::content_title_bar), at the top of its view.
-/// It is as high as said there, and dragging it moves the window.
+/// [`hidden_title_bar`](lorius_ui::WindowOptions::hidden_title_bar), at the top of its view.
+/// It is as high as said there, and dragging it moves the window. It has no background of its
+/// own, but needs one in full screen; see [`lorius_ui::title_bar`].
 pub fn title_bar(title: impl Into<String>) -> Box<TitleBar> {
     Box::new(TitleBar {
         common: Common::default(),
@@ -87,7 +88,7 @@ impl Widget for TitleBar {
         } = *self;
         let theme = theme(cx);
         let window = cx.window();
-        let outside = cx.read(&window.menu_bar_outside);
+        let system = cx.read(&window.has_system_menu_bar);
         let controls = cx.read(&window.controls);
 
         let title = text(title)
@@ -107,17 +108,17 @@ impl Widget for TitleBar {
         shown.extend(trailing);
 
         let mut bar = lorius_ui::title_bar([]).gap(GAP);
-        let (menus_outside, menus) = match menus {
-            Some(menus) if outside => (Some(menus), None),
+        let (system_menus, menus) = match menus {
+            Some(menus) if system => (Some(menus), None),
             menus => (None, menus),
         };
         if let Some(menus) = menus {
-            let strip = folded(menus, shown, &theme);
+            let window_bar = folded(menus, shown, &theme);
             bar = bar.children([if controls.leading > 0.0 {
-                strip.grow(1.0).basis(0.0)
+                window_bar.grow(1.0).basis(0.0)
             } else {
                 let height = menu_bar::item_look(&theme).layout.height;
-                inset(strip, height).grow(1.0).basis(0.0)
+                inset(window_bar, height).grow(1.0).basis(0.0)
             }]);
         } else {
             if controls.leading == 0.0 {
@@ -137,7 +138,7 @@ impl Widget for TitleBar {
         } else {
             MARGIN_END
         };
-        bar.children(menus_outside.map(outside_menu_bar))
+        bar.children(system_menus.map(system_menu_bar))
             .padding_insets(Insets {
                 right: end,
                 ..Insets::ZERO
@@ -167,7 +168,7 @@ fn folded(menus: BarMenus, shown: Vec<Element>, theme: &Theme) -> Element {
         .grow(1.0)
         .basis(0.0);
     let of = theme.clone();
-    menu_strip(menus, move |item| menu_bar::title(item, &of), menu)
+    window_menu_bar(menus, move |item| menu_bar::title(item, &of), menu)
         .align(Align::Center)
         .style(theme.menu_bar.whole.clone())
         .folded(button, rest)

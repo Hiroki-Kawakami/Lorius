@@ -279,7 +279,9 @@ impl Component for Kit {
         let (next, previous) = (s.files.clone(), s.files.clone());
         let (new, saved, about) = (s.files.clone(), s.pressed.clone(), s.pressed.clone());
         column([
-            title_bar("Kit").menu(s.menu_bar(cx)),
+            title_bar("Kit")
+                .menu(s.menu_bar(cx))
+                .background(theme.colors.surface),
             divider(),
             scroll(Direction::Column, self.parts(s, &theme, cx))
                 .padding(16.0)
@@ -1010,7 +1012,7 @@ fn main() -> lorius::gfx::Result<()> {
         let options = window("Kit")
             .size(660.0, 700.0)
             .min_size(480.0, 240.0)
-            .content_title_bar(TITLE_BAR);
+            .hidden_title_bar(TITLE_BAR);
         app.open(options, Kit)
     })
 }

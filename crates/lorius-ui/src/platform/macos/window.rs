@@ -19,6 +19,7 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::{CAAutoresizingMask, CADisplayLink};
 
+use super::cover::Cover;
 use super::stage::Stage;
 use super::view::View;
 use super::{KEY_PANELS, WINDOWS, dispatch, menu};
@@ -38,6 +39,8 @@ pub(super) struct OpenWindow {
     display_link: Option<Retained<CADisplayLink>>,
     /// The height of the title bar where the content reaches under it.
     title_bar: Option<f32>,
+    /// What lies over the content in full screen, where the content is under the title bar.
+    cover: Option<Cover>,
     closable_panel: bool,
     /// The size of a panel while it shows at another.
     unscaled: Option<Size>,
@@ -179,6 +182,7 @@ impl OpenWindow {
             _delegate: delegate,
             display_link: None,
             title_bar: None,
+            cover: None,
             closable_panel: false,
             unscaled: None,
             cursor: Cursor::Arrow,
@@ -207,6 +211,16 @@ impl OpenWindow {
         self.window.close();
     }
 
+    /// Whether what lies over the content reaches another way down than it did.
+    pub(super) fn follow_cover(&mut self) -> bool {
+        let Some(cover) = &mut self.cover else {
+            return false;
+        };
+        let before = cover.ahead;
+        cover.follow(&self.window);
+        cover.ahead != before
+    }
+
     fn metrics(&self) -> Metrics {
         let size = self.view.bounds().size;
         let mut safe_area = SafeArea::default();
@@ -232,6 +246,7 @@ impl OpenWindow {
             scale: self.window.backingScaleFactor() as f32,
             safe_area,
             controls,
+            covered_top: self.cover.as_ref().map_or(0.0, |cover| cover.ahead as f32),
             appearance: if dark {
                 Appearance::Dark
             } else {
@@ -244,7 +259,7 @@ impl OpenWindow {
             },
             scroll_buttons: None,
             corners: self.corners(),
-            menu_bar_outside: true,
+            has_system_menu_bar: true,
         }
     }
 
@@ -452,7 +467,19 @@ define_class!(
 
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn window_did_enter_full_screen(&self, _notification: &NSNotification) {
+            self.set_covered(true);
             window_changed(self.mtm(), *self.ivars());
+        }
+
+        #[unsafe(method(windowWillExitFullScreen:))]
+        fn window_will_exit_full_screen(&self, _notification: &NSNotification) {
+            self.set_covered(false);
+            window_changed(self.mtm(), *self.ivars());
+        }
+
+        #[unsafe(method(windowDidFailToExitFullScreen:))]
+        fn window_did_fail_to_exit_full_screen(&self, _window: &NSWindow) {
+            self.set_covered(true);
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
@@ -466,6 +493,21 @@ impl WindowDelegate {
     fn new(mtm: MainThreadMarker, id: WindowId) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(id);
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Whether AppKit may move its bars over the content from now on.
+    fn set_covered(&self, covered: bool) {
+        let (mtm, id) = (self.mtm(), *self.ivars());
+        WINDOWS.with(|windows| {
+            let Ok(mut windows) = windows.try_borrow_mut() else {
+                eprintln!("[lorius] full screen: the windows are in use");
+                return;
+            };
+            if let Some(open) = windows.get_mut(&id) {
+                let covered = covered && open.title_bar.is_some();
+                open.cover = covered.then(|| Cover::new(mtm, id));
+            }
+        });
     }
 
     fn send(&self, event: WindowEvent) {

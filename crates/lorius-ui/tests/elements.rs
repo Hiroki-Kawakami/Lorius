@@ -632,7 +632,7 @@ fn title_bars_keep_clear_of_the_systems_buttons() {
             ])
         }
     }
-    let options = window("Titled").size(300.0, 200.0).content_title_bar(40.0);
+    let options = window("Titled").size(300.0, 200.0).hidden_title_bar(40.0);
     let mut app = open_window(options, Titled);
     assert_eq!(app.find("'body'").frame().y, 40.0);
     assert!(app.find("'Title'").frame().x > 60.0);

@@ -5,6 +5,7 @@
 
 //! AppKit: one `NSWindow` for each window and panel, filled by one view.
 
+mod cover;
 mod cursor;
 mod keys;
 mod menu;

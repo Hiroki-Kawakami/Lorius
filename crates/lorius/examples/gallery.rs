@@ -128,7 +128,8 @@ impl Component for Gallery {
                     .drop_down(move |_| menu_items(&["New", "Open…", "Save"], colors)),
             ])
             .gap(8.0)
-            .padding_xy(12.0, 0.0),
+            .padding_xy(12.0, 0.0)
+            .background(colors.ground),
             line(colors).height(1.0),
             row([
                 self.list(s, colors, cx),
@@ -340,7 +341,7 @@ fn main() -> lorius::gfx::Result<()> {
         let options = window("Gallery")
             .size(720.0, 520.0)
             .min_size(480.0, 320.0)
-            .content_title_bar(TITLE_BAR);
+            .hidden_title_bar(TITLE_BAR);
         app.open(options, Gallery)
     })
 }

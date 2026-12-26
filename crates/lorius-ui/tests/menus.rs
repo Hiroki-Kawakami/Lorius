@@ -5,6 +5,8 @@
 
 //! Menu bars, in the window and outside of it.
 
+use std::time::Duration;
+
 use lorius_ui::automation::{Operation, TestApp, open};
 use lorius_ui::*;
 
@@ -23,11 +25,11 @@ impl Component for Page {
 
     fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
         let values = self.0.clone();
-        let outside = cx.window().menu_bar_outside;
+        let outside = cx.window().has_system_menu_bar;
         let bar: Element = if cx.read(&outside) {
-            outside_menu_bar(menus(&values))
+            system_menu_bar(menus(&values))
         } else {
-            menu_strip(menus(&values), title, |items| {
+            window_menu_bar(menus(&values), title, |items| {
                 column([]).children(items.into_iter().map(line))
             })
         };
@@ -96,7 +98,7 @@ fn show(outside: bool) -> (TestApp, Values) {
         field: state("some words".into()),
     };
     let mut app = open(Page(values.clone()), 500.0, 400.0);
-    app.set_menu_bar_outside(outside);
+    app.set_has_system_menu_bar(outside);
     (app, values)
 }
 
@@ -220,7 +222,7 @@ fn a_bound_key_wins_over_an_access_key() {
         fn view(&self, _: &(), _: &mut ViewCx) -> Element {
             let done = self.0.clone();
             let device = item("Device").access_key('d').submenu([item("Pair")]);
-            let bar = menu_strip([device], title, |items| {
+            let bar = window_menu_bar([device], title, |items| {
                 column([]).children(items.into_iter().map(line))
             });
             column([bar]).on_action(move |_: &New, _| done.set(true))
@@ -233,7 +235,7 @@ fn a_bound_key_wins_over_an_access_key() {
         app.set_keymap(keymap().bind("alt-d", New, ""));
         app.open(window("Test").size(300.0, 200.0), Bound(shown));
     });
-    app.set_menu_bar_outside(false);
+    app.set_has_system_menu_bar(false);
     app.key("alt-d");
     assert!(done.get());
     assert_eq!(app.count("popover"), 0);
@@ -292,7 +294,7 @@ impl Component for Folded {
             .track(search)
             .on_change(move |text, _| typed.set(text.into()))
             .size(100.0, 20.0);
-        let bar = menu_strip(menus(&self.0), title, |items| {
+        let bar = window_menu_bar(menus(&self.0), title, |items| {
             column([]).children(items.into_iter().map(line))
         });
         column([
@@ -313,7 +315,7 @@ fn show_folded() -> (TestApp, Values) {
         field: state("some words".into()),
     };
     let mut app = open(Folded(values.clone()), 500.0, 400.0);
-    app.set_menu_bar_outside(false);
+    app.set_has_system_menu_bar(false);
     (app, values)
 }
 
@@ -392,6 +394,65 @@ fn items_of_a_folded_bar_can_be_found_and_chosen() {
     assert!(app.try_run(&file).unwrap_err().contains("while"));
 }
 
+struct OneButton(Values);
+
+impl Component for OneButton {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let typed = self.0.field.clone();
+        let bar = window_menu_bar(menus(&self.0), title, |items| {
+            column([]).children(items.into_iter().map(line))
+        });
+        column([
+            bar.as_button(row([]).size(20.0, 20.0)),
+            text_input(cx.read(&self.0.field))
+                .label("name")
+                .on_change(move |text, _| typed.set(text.into()))
+                .size(200.0, 20.0),
+        ])
+        .align(Align::Start)
+    }
+}
+
+#[test]
+fn a_bar_as_a_button_has_its_menus_in_one() {
+    let values = Values {
+        done: state(String::new()),
+        field: state("some words".into()),
+    };
+    let mut app = open(OneButton(values.clone()), 500.0, 400.0);
+    app.set_has_system_menu_bar(false);
+    app.find("menu-item 'Scan'").click();
+    assert_eq!(values.done.get(), "scan");
+    assert_eq!(app.count("popover"), 0);
+
+    app.find("'name'").click();
+    app.key("mod-a");
+    app.find("menu-item 'Menu'").click();
+    assert!(is_open(&mut app, "Menu"));
+    app.find("popover > menu-item 'Edit'").hover();
+    app.advance(Duration::from_secs(1));
+    app.find("popover > menu-item 'Cut'").click();
+    assert_eq!(values.field.get(), "");
+    assert_eq!(app.count("popover"), 0);
+    assert!(app.find("'name'").is("focused"));
+
+    app.key("f10");
+    assert!(app.find("menu-item 'Menu'").is("focused"));
+    app.key("enter");
+    app.key("right");
+    assert_eq!(app.count("popover"), 2);
+    app.key("left");
+    assert_eq!(app.count("popover"), 1);
+    app.key("d");
+    app.key("p");
+    assert_eq!(values.done.get(), "pair");
+    assert_eq!(app.count("popover"), 0);
+}
+
 #[test]
 fn outside_the_window_it_takes_no_room() {
     let (mut app, _) = show(true);
@@ -399,6 +460,6 @@ fn outside_the_window_it_takes_no_room() {
     app.key("f10");
     app.key("alt-d");
     assert_eq!(app.count("popover"), 0);
-    app.set_menu_bar_outside(false);
+    app.set_has_system_menu_bar(false);
     assert_eq!(app.find("'name'").frame().y, 20.0);
 }

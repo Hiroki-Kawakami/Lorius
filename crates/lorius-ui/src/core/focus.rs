@@ -393,7 +393,7 @@ impl Tree {
             at = match self.how(index) {
                 Some(How::Menu(_)) => self.menu_return,
                 Some(_) => parent,
-                None => match self.bar.filter(|_| self.node(index).on.menu_strip) {
+                None => match self.bar.filter(|_| self.node(index).on.window_menu_bar) {
                     Some(BarUse { back: None, .. }) => None,
                     Some(BarUse {
                         back: Some(back), ..

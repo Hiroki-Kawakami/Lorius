@@ -24,7 +24,7 @@ use objc2_quartz_core::CADisplayLink;
 
 use super::keys::{edit_command, key_of, modifiers_of};
 use super::{
-    KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, cursor, dispatch, window_changed,
+    KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, cover, cursor, dispatch, window_changed,
 };
 use crate::platform::queue::is_busy;
 use crate::platform::{
@@ -45,6 +45,7 @@ define_class!(
     impl View {
         #[unsafe(method(tick:))]
         fn tick(&self, _link: &CADisplayLink) {
+            cover::follow(self.mtm(), *self.ivars());
             self.send(WindowEvent::Frame);
         }
 

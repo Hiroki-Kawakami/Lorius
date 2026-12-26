@@ -225,7 +225,22 @@ What the system puts over the edges of a window, such as a title bar's buttons o
 - `scroll` and `collection` always pad their content, and scroll it under.
 - `covered_by` adds an area of one's own, such as a toolbar over a list.
 
-`window(…).content_title_bar(height)` gives the content the whole window. Put a `title_bar` at its top: it keeps clear of the system's buttons, and dragging it moves the window. On macOS the buttons are centered in that height, as far in from the left as from the top, but at most 19 points: in a higher title bar they stay near the corner. On Windows they are as high as the title bar, and their symbols are light or dark as its text is. `WindowInfo::controls` tells how far they reach into it, for a layout that depends on that.
+### Title bars
+
+A window has the title bar of the system, unless it is opened with `window(…).hidden_title_bar(height)`. The content then fills the window up to the top, and only the system's buttons lie over it, in a band of that height. On macOS they are centered in it, as far in from the left as from the top, but at most 19 points: in a higher band they stay near the corner. On Windows they are as high as the band.
+
+A `title_bar` is a row without a look for the top of such a window. It is at least as high as the band, keeps clear of the buttons where it lies under them, and dragging it moves the window. There can be one over the whole width, or one for each region that goes up to the top:
+
+```rust
+row([
+    column([title_bar([]), sidebar]),
+    column([title_bar([text("Notes")]).background(ground), page]),
+])
+```
+
+Only those under the buttons keep clear of them, whichever these are as the sidebar comes and goes. Without any `title_bar`, `safe_area()` keeps clear of the band, `window_drag()` has an element move the window, and `WindowInfo::controls` tells how far the buttons reach in from each side. On Windows, their symbols are light or dark as the text of the title bar under them is.
+
+In full screen, macOS brings its menu bar and title bar over the top of the window when the pointer goes there. Each `title_bar` at the top moves down with them, over the content, which stays where it is. Give it a background for that, or the content shows through. A line below it stays with the content.
 
 ### Scrollbars
 
@@ -409,15 +424,17 @@ standard_menus()
 
 What an item `sends` goes to what has the focus, and from there outward, as a key does. While nothing on that way handles the action, the item is disabled. While a dialog is open, so is all that belongs to the window behind it.
 
-macOS shows menus outside of windows, and `WindowInfo::menu_bar_outside` tells so. There, `outside_menu_bar` has it show them while the window is in front. It takes no room. A window without one gets the menus of the app, "Edit" and "Window". Icons and `danger` do not show there. The system adds what it adds to every app, such as dictation.
+What the menus are is one thing, and where they show another. macOS shows menus outside of windows, and `WindowInfo::has_system_menu_bar` tells so. There, `system_menu_bar` has it show them while the window is in front. It takes no room. A window without one gets the menus of the app, "Edit" and "Window". Icons and `danger` do not show there. The system adds what it adds to every app, such as dictation. On Windows, `system_menu_bar` does nothing.
 
-Elsewhere, `menu_strip` is a menu bar in the window without a look. It can be in a `title_bar`. A component library chooses between the two, as the [`menu_bar`](kit.md#menu-bars) of lorius-kit does.
+`window_menu_bar` is a menu bar in the window without a look. It can be in a `title_bar`. A component library chooses between the two, as the [`menu_bar`](kit.md#menu-bars) of lorius-kit does.
 
 - A press on a title opens its menu. While one is open, the pointer opens the next by coming on its title.
 - F10, or Alt alone, moves the keyboard to the bar and back. Arrows go through the menus, Enter or down opens one, and Escape leads back out.
 - Alt with the `access_key` of a title opens its menu; then the letter of an item is enough. Keys that are bound to something the focus handles come before that.
 
 `folded(button, rest)` has the bar show its titles only while it is used, and else a button that opens the first menu, with something after it. These stay as they are meanwhile: a text field among them keeps its text, and gets the focus back.
+
+`as_button(button)` has a button in place of the titles, for where there is no room for them. It opens one menu that has the others in it as submenus. F10 and Alt move the keyboard to it. The letters of the menus work once it is open.
 
 A window has one menu bar of each kind.
 
@@ -445,7 +462,7 @@ On macOS, a window shows IOSurfaces as the contents of a `CALayer`. While a wind
 
 macOS draws what is its own, such as window buttons, by the SDK an app is linked against: before 26, in the old design and smaller. The development shell of this repository has a newer one; an app that uses Lorius has to see to its own.
 
-On Windows, a window shows a swap chain through DirectComposition, and a change of size waits until the picture for it is on the screen. Text comes from DirectWrite, without colored edges, and input methods work through the Text Services Framework. The library draws the window buttons of `content_title_bar`; a press on them, snap layouts included, is the system's. An Interaction Context tells what fingers do and how scrolling goes on after them. It also shows the square of a long press, where that is a click of the secondary button.
+On Windows, a window shows a swap chain through DirectComposition, and a change of size waits until the picture for it is on the screen. Text comes from DirectWrite, without colored edges, and input methods work through the Text Services Framework. The library draws the window buttons of `hidden_title_bar`; a press on them, snap layouts included, is the system's. An Interaction Context tells what fingers do and how scrolling goes on after them. It also shows the square of a long press, where that is a click of the secondary button.
 
 ## Checking
 

@@ -182,17 +182,18 @@ column([
 
 On macOS, the system shows the menus at the top of the screen, and the element takes no room. On Windows, they show where the element is. The app writes them once: what `standard_menus` has and how to change it is in [ui.md](ui.md#menu-bars), and so is what keys do.
 
-For a menu bar that looks different on Windows, choose with `cfg`: `menu_strip` and `drop_down` of lorius-ui are what to make one of.
+For a menu bar that looks different on Windows, choose with `cfg`: `window_menu_bar` and `drop_down` of lorius-ui are what to make one of.
 
 ## Title bars
 
-`title_bar` goes to the top of a window opened with `content_title_bar(height)`:
+`title_bar` goes over the whole width at the top of a window opened with `hidden_title_bar(height)`:
 
 ```rust
 column([
     title_bar("Notes")
         .menu(standard_menus().with(Save))
-        .trailing([button("Share").on_press(|cx| share(cx))]),
+        .trailing([button("Share").on_press(|cx| share(cx))])
+        .background(theme.colors.surface),
     divider(),
     page,
 ])
@@ -202,7 +203,14 @@ column([
 
 On Windows, `menu` puts a button at the start. A press on it shows the titles of the menus in place of all else in the bar but the window buttons, and opens the first. F10 and Alt show them too. They go away once a choice is made, with Escape or with a click elsewhere.
 
-For a bar with something else in it, there is the `title_bar` of [lorius-ui](ui.md#the-safe-area), which is a row without a look.
+It draws no background and no line below it. It needs a background where the window can be in full screen on macOS, as it [moves over the content](ui.md#title-bars) there.
+
+For content that goes up to the top of the window, such as a sidebar, or a bar with something else in it, make one of the parts of [lorius-ui](ui.md#title-bars): its `title_bar` is a row without a look. There, a menu bar on Windows can be a single button:
+
+```rust
+window_menu_bar(standard_menus(), |item| row([text(&item.text)]), menu)
+    .as_button(button("").icon(icons::MENU).quiet())
+```
 
 ## Themes
 

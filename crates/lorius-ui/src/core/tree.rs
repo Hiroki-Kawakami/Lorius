@@ -368,6 +368,10 @@ pub(crate) struct Tree {
     pub(crate) window: WindowInfo,
     pub(crate) metrics: Metrics,
     pub(crate) dialog_title_bar: (f32, Controls),
+    /// Title bars that gave way to the system, over what is where they are now.
+    pub(crate) lowered: Vec<usize>,
+    /// The title bar under the window buttons at the end.
+    pub(crate) under_controls: Option<usize>,
     /// Where popovers may go, in the window. Without it, the window.
     pub(crate) screen: Option<Rect>,
     pub(crate) now: Duration,
@@ -426,8 +430,8 @@ pub(crate) struct Tree {
     /// What the system does when asked.
     pub(crate) performs: Vec<SystemAction>,
     /// The menu bar in the window, and what holds the menus of the one outside.
-    pub(crate) strip: Option<usize>,
-    pub(crate) outside_bar: Option<usize>,
+    pub(crate) window_bar: Option<usize>,
+    pub(crate) system_bar: Option<usize>,
     /// The menus outside the window may say something else.
     pub(crate) menus_dirty: bool,
     pub(crate) bar: Option<BarUse>,
@@ -452,10 +456,12 @@ impl Tree {
                 reduced_motion: state(false),
                 safe_area: state(Default::default()),
                 controls: state(Default::default()),
-                menu_bar_outside: state(false),
+                has_system_menu_bar: state(false),
             },
             metrics: Metrics::default(),
             dialog_title_bar: Default::default(),
+            lowered: Vec::new(),
+            under_controls: None,
             screen: None,
             now: Duration::ZERO,
             layouts: 0,
@@ -487,8 +493,8 @@ impl Tree {
             keymap: Rc::default(),
             app_name: "".into(),
             performs: Vec::new(),
-            strip: None,
-            outside_bar: None,
+            window_bar: None,
+            system_bar: None,
             menus_dirty: true,
             bar: None,
             alt_held: false,
@@ -682,8 +688,10 @@ impl Tree {
         self.newly_selected.retain(|&selected| selected != index);
         self.carried.take_if(|carried| carried.source == index);
         self.menu_return.take_if(|back| *back == index);
-        self.strip.take_if(|strip| *strip == index);
-        self.menus_dirty |= self.outside_bar.take_if(|bar| *bar == index).is_some();
+        self.window_bar.take_if(|bar| *bar == index);
+        self.lowered.retain(|&bar| bar != index);
+        self.under_controls.take_if(|bar| *bar == index);
+        self.menus_dirty |= self.system_bar.take_if(|bar| *bar == index).is_some();
         if let Some(bar) = &mut self.bar {
             bar.back.take_if(|back| *back == index);
         }
@@ -892,10 +900,10 @@ impl Tree {
         look: Look,
         mut on: Interaction,
     ) -> Vec<Element> {
-        if on.menu_strip {
-            self.strip = Some(index);
+        if on.window_menu_bar {
+            self.window_bar = Some(index);
         } else if on.menus.is_some() && matches!(self.node(index).kind, NodeKind::Empty) {
-            self.outside_bar = Some(index);
+            self.system_bar = Some(index);
             self.menus_dirty = true;
         }
         let node = self.node_mut(index);
@@ -1184,7 +1192,7 @@ impl Tree {
             let depth = path.len();
             let mut fallback = None;
             for &child in node.children.iter().rev() {
-                if tree.is_popover(child) || tree.is_hidden(child) {
+                if tree.is_popover(child) || tree.is_hidden(child) || tree.is_lowered(child) {
                     continue;
                 }
                 if visit(tree, child, point, path) {
@@ -1200,11 +1208,24 @@ impl Tree {
             path.extend(fallback.into_iter().flatten());
             taken
         }
+        let Some(root) = self.pointer_root(point) else {
+            return Vec::new();
+        };
+        let lowered = self.lowered.iter().copied().rfind(|&bar| {
+            self.root == Some(root) && self.is_live(bar) && self.node(bar).frame.contains(point)
+        });
         let mut path = Vec::new();
-        if let Some(root) = self.pointer_root(point) {
-            visit(self, root, point, &mut path);
+        if let Some(bar) = lowered {
+            path = self.path_to(bar);
+            path.pop();
         }
+        visit(self, lowered.unwrap_or(root), point, &mut path);
         path
+    }
+
+    /// Whether node `index` is a title bar that gave way to the system.
+    pub(crate) fn is_lowered(&self, index: usize) -> bool {
+        self.lowered.contains(&index)
     }
 
     /// The innermost node at `point` that takes clicks or changes with the pointer.
@@ -1305,13 +1326,15 @@ impl Tree {
         let mut shown = self.node(index).frame;
         let mut around = self.node(index).parent;
         let mut over_window = self.is_popover(index);
-        while let Some(at) = around.filter(|_| !over_window) {
+        let mut over_all = self.is_lowered(index);
+        while let Some(at) = around.filter(|_| !over_window && !over_all) {
             let node = self.node(at);
             let visual = node.look.at(node.condition);
             if let Some((clip, _)) = node.clip_shape(&visual, node.frame) {
                 shown = shown.intersection(clip);
             }
             over_window = self.is_popover(at);
+            over_all = self.is_lowered(at);
             around = node.parent;
         }
         if !over_window {

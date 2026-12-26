@@ -6,7 +6,7 @@
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, BarMenus, Built, Common, Condition, ElementExt, Flex, Look, MenuItem, Paint, PaintExt,
-    Style, ViewCx, Widget, menu_strip, outside_menu_bar, row, text,
+    Style, ViewCx, Widget, row, system_menu_bar, text, window_menu_bar,
 };
 
 use crate::menu::menu;
@@ -43,13 +43,13 @@ impl Widget for MenuBar {
     }
 
     fn build(self: Box<Self>, cx: &mut ViewCx) -> Built {
-        let outside = cx.window().menu_bar_outside;
-        if cx.read(&outside) {
-            return outside_menu_bar(self.menus).into();
+        let system = cx.window().has_system_menu_bar;
+        if cx.read(&system) {
+            return system_menu_bar(self.menus).into();
         }
         let theme = theme(cx);
         let whole = theme.menu_bar.whole.clone();
-        menu_strip(self.menus, move |item| title(item, &theme), menu)
+        window_menu_bar(self.menus, move |item| title(item, &theme), menu)
             .align(Align::Center)
             .style(whole)
             .look(self.look)
