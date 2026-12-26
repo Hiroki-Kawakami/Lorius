@@ -13,6 +13,10 @@ pub fn about(app: &str) -> String {
         .replace("{app}", app)
 }
 
+pub fn all_files() -> &'static str {
+    lorius_string("all_files").unwrap_or("All Files")
+}
+
 pub fn bring_all_to_front() -> &'static str {
     lorius_string("bring_all_to_front").unwrap_or("Bring All to Front")
 }

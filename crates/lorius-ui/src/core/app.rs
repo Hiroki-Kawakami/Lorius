@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::hash::Hash;
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use lorius_gfx::{Result, Size};
@@ -19,8 +20,10 @@ use crate::core::events::CloseRequest;
 use crate::core::keymap::Keymap;
 use crate::core::language;
 use crate::core::window::{Drawing, Shared, Window};
+use crate::files::FileHandle;
+use crate::files::work::{Answer, FileWork};
 use crate::image::decode::Decoder;
-use crate::platform::{self, Event, Platform, WindowEvent, WindowId, WindowOptions};
+use crate::platform::{self, Event, PickerId, Platform, WindowEvent, WindowId, WindowOptions};
 
 /// Stands for one window or dialog, from when a handler asks for it. Holds whether it has opened.
 pub(crate) type Token = Rc<Cell<bool>>;
@@ -44,6 +47,10 @@ fn request(request: Request) {
 
 pub(crate) fn request_quit(ask: bool) {
     request(Request::Quit { ask });
+}
+
+pub(crate) fn request_activate(token: Token) {
+    request(Request::Activate(token));
 }
 
 pub(crate) fn request_close(token: Token) {
@@ -132,10 +139,10 @@ impl Open for NewWindow {
     }
 }
 
-/// Names a window, a dialog or an alert: what [`EventCx::open`] returned it for, or what was last
-/// opened with it, such as by [`Dialog::track`](crate::Dialog::track). What it is asked happens
-/// once the handler has returned, and nothing does while it names nothing that is open. Clones
-/// name the same.
+/// Names a window, a dialog, an alert or a file picker: what [`EventCx::open`] returned it for, or
+/// what was last opened with it, such as by [`Dialog::track`](crate::Dialog::track). What it is
+/// asked happens once the handler has returned, and nothing does while it names nothing that is
+/// open. Clones name the same.
 #[derive(Clone, Default)]
 pub struct WindowHandle(Rc<RefCell<Weak<Cell<bool>>>>);
 
@@ -187,10 +194,18 @@ impl WindowHandle {
 
 type Start = Box<dyn FnOnce(&mut App)>;
 
+/// What a [`WindowHandle`] can name.
+enum Named {
+    Window,
+    Dialog(usize),
+    Picker(PickerId),
+}
+
 pub(crate) struct Runtime {
     start: Option<Start>,
     pub(crate) windows: BTreeMap<WindowId, Window>,
     pub(crate) drawing: Drawing,
+    pub(crate) files: FileWork,
     keymap: Rc<Keymap>,
     reopen: Option<Box<dyn FnMut()>>,
     languages: &'static [&'static str],
@@ -287,6 +302,7 @@ impl Runtime {
             start: Some(start),
             windows: BTreeMap::new(),
             drawing: Drawing::new(),
+            files: FileWork::default(),
             keymap: Rc::new(Keymap::defaults()),
             reopen: None,
             languages: &[],
@@ -307,6 +323,7 @@ impl Runtime {
                         let waker = waker.clone();
                         self.server = crate::automation::server::Server::from_env(waker);
                     }
+                    self.files.start(waker.clone());
                     self.drawing.images.start(waker);
                 }
                 if let Some(start) = self.start.take() {
@@ -337,11 +354,48 @@ impl Runtime {
                     self.close(platform, id);
                 }
             }
+            Event::Picked { picker, chosen } => self.picked(platform, picker, chosen),
             Event::Window { window, event } => self.window_event(platform, window, event),
         }
         self.do_requests(platform);
+        while let Some(answer) = self.files.receive() {
+            self.answer(platform, answer);
+            self.do_requests(platform);
+        }
+        for window in self.windows.values_mut() {
+            window.sync_pickers(platform);
+        }
         if self.start.is_none() && self.windows.is_empty() {
+            self.files.finish();
             platform.quit();
+        }
+    }
+
+    fn picked(&mut self, platform: &dyn Platform, picker: PickerId, chosen: Option<Vec<PathBuf>>) {
+        let mut windows = self.windows.iter_mut();
+        let Some((&id, window)) =
+            windows.find(|(_, window)| window.tree.shown_pickers().any(|shown| shown == picker))
+        else {
+            return;
+        };
+        window.tree.now = platform.now();
+        let chosen = chosen.map(|paths| paths.into_iter().map(FileHandle::from).collect());
+        if !window.tree.end_picker(picker, chosen) {
+            self.close(platform, id);
+        }
+    }
+
+    /// Hands what came of work with files to its handler.
+    fn answer(&mut self, platform: &dyn Platform, answer: Answer) {
+        let mut windows = self.windows.iter_mut();
+        let Some((&id, window)) = windows.find(|(_, window)| answer.is_for(&window.tree.token))
+        else {
+            return;
+        };
+        window.tree.now = platform.now();
+        let origin = answer.origin.and_then(|origin| window.tree.at(origin));
+        if !window.tree.tell(origin, answer.tell) {
+            self.close(platform, id);
         }
     }
 
@@ -385,14 +439,14 @@ impl Runtime {
         mut token: Token,
     ) {
         match self.named(&token) {
-            Some((id, None)) => {
+            Some((id, Named::Window)) => {
                 if let Some(open) = self.windows.get_mut(&id) {
                     open.show(window);
                 }
                 self.activate(platform, &token);
                 return;
             }
-            Some((_, Some(_))) => {
+            Some(_) => {
                 self.close_named(platform, &token);
                 token = Token::default();
                 handle.name(&token);
@@ -400,24 +454,35 @@ impl Runtime {
             None => {}
         }
         let images = self.drawing.images.clone();
-        let window = Window::open(platform, window, images, token);
+        let mut window = Window::open(platform, window, images, token);
+        window.tree.files = self.files.clone();
         self.windows.insert(window.id, window);
     }
 
-    /// The window `token` stands for, or that of the dialog it stands for, with that.
-    fn named(&self, token: &Token) -> Option<(WindowId, Option<usize>)> {
+    /// What `token` stands for, with the window that is or is over.
+    fn named(&self, token: &Token) -> Option<(WindowId, Named)> {
         self.windows.iter().find_map(|(&id, window)| {
-            if Rc::ptr_eq(&window.tree.token, token) {
-                return Some((id, None));
+            let tree = &window.tree;
+            if Rc::ptr_eq(&tree.token, token) {
+                return Some((id, Named::Window));
             }
-            let dialog = window.tree.dialog_named(token)?;
-            Some((id, Some(dialog)))
+            let dialog = tree.dialog_named(token).map(Named::Dialog);
+            let named = dialog.or_else(|| tree.picker_named(token).map(Named::Picker))?;
+            Some((id, named))
         })
     }
 
     fn activate(&mut self, platform: &dyn Platform, token: &Token) {
-        let Some((id, dialog)) = self.named(token) else {
+        let Some((id, named)) = self.named(token) else {
             return;
+        };
+        let dialog = match named {
+            Named::Window => None,
+            Named::Dialog(dialog) => Some(dialog),
+            Named::Picker(picker) => {
+                platform.activate_picker(picker);
+                return;
+            }
         };
         let window = self.windows.get_mut(&id);
         if window.is_some_and(|window| !window.activate(dialog, platform)) {
@@ -426,14 +491,20 @@ impl Runtime {
     }
 
     fn close_named(&mut self, platform: &dyn Platform, token: &Token) {
-        match self.named(token) {
-            Some((id, Some(dialog))) => {
-                if let Some(window) = self.windows.get_mut(&id) {
-                    window.tree.close_dialog(dialog);
-                }
+        let Some((id, named)) = self.named(token) else {
+            return;
+        };
+        let window = self.windows.get_mut(&id);
+        let stays = window.is_some_and(|window| match named {
+            Named::Window => false,
+            Named::Dialog(dialog) => {
+                window.tree.close_dialog(dialog);
+                true
             }
-            Some((id, None)) => self.close(platform, id),
-            None => {}
+            Named::Picker(picker) => window.tree.cancel_picker(picker),
+        });
+        if !stays {
+            self.close(platform, id);
         }
     }
 
@@ -487,6 +558,7 @@ impl Runtime {
         for window in std::mem::take(&mut self.windows).into_values() {
             window.close(platform);
         }
+        self.files.finish();
         platform.quit();
         true
     }

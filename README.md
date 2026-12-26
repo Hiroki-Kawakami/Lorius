@@ -59,6 +59,7 @@ In a copy of this repository, `cargo run -p kit` shows every part of the kit, `-
 
 - Buttons, text fields, sliders, choices, tabs, lists, menus and dialogs, light and dark, with a theme to change them
 - Menu bars, by the system on macOS and in the window on Windows, from one description
+- The system's dialogs to open and save files, with reading and writing on other threads
 - Components with state, which run again only where what they read changed
 - Text by the system, with input methods, selection and many lines
 - Mouse, keyboard, pen and touch

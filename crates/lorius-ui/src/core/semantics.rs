@@ -23,8 +23,9 @@ pub(crate) struct Item {
     pub(crate) value: Option<String>,
     pub(crate) states: Vec<&'static str>,
     pub(crate) frame: Rect,
-    /// `None` for the window itself.
+    /// `None` for the window itself and for file pickers.
     pub(crate) node: Option<usize>,
+    pub(crate) is_picker: bool,
     /// Of an item that no element shows now: its place in each of the menus of the node.
     pub(crate) in_menus: Vec<usize>,
     pub(crate) children: Vec<Item>,
@@ -34,7 +35,7 @@ pub(crate) struct Item {
 const PLAIN: &str = "element";
 
 impl Tree {
-    /// The window with everything in it, popovers and dialogs last.
+    /// The window with everything in it, popovers, dialogs and file pickers last.
     pub(crate) fn describe(&self, title: &str) -> Item {
         let size = self.metrics.size;
         let mut children = Vec::new();
@@ -43,6 +44,20 @@ impl Tree {
         }
         for popover in self.popovers() {
             children.push(self.describe_popover(popover));
+        }
+        for picker in &self.pickers {
+            let options = &picker.spec.options;
+            let role = match options.saves {
+                Some(_) => "save-picker",
+                None => "file-picker",
+            };
+            children.push(Item {
+                role: role.into(),
+                name: options.title.clone().unwrap_or_default(),
+                value: options.saves.clone(),
+                is_picker: true,
+                ..Item::default()
+            });
         }
         Item {
             role: "window".into(),
@@ -71,6 +86,7 @@ impl Tree {
         }
         Item {
             in_menus: Vec::new(),
+            is_picker: false,
             role: node.role.as_deref().unwrap_or(role).into(),
             name: node.label.as_deref().unwrap_or(title).into(),
             value: None,
@@ -160,6 +176,7 @@ impl Tree {
         }
         out.push(Item {
             in_menus: Vec::new(),
+            is_picker: false,
             role: role.into(),
             name,
             value,

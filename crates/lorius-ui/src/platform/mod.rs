@@ -22,6 +22,7 @@ pub(crate) use windows::run;
 use std::any::Any;
 use std::cell::Cell;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -35,10 +36,15 @@ use crate::core::cursor::Cursor;
 use crate::core::geometry::{RectExt, SafeArea};
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::Icon;
+use crate::files::picker::PickerOptions;
 use crate::text::lines::{Lines, Spot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct WindowId(pub(crate) u64);
+
+/// Names a file picker, by the app, for as long as it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct PickerId(pub(crate) u64);
 
 /// How a window opens.
 #[derive(Debug, Clone)]
@@ -547,6 +553,11 @@ pub(crate) enum Event {
     Reopen,
     /// A [`Waker`] was called.
     Woken,
+    /// The user is done with a file picker, which is gone: they chose these, or nothing.
+    Picked {
+        picker: PickerId,
+        chosen: Option<Vec<PathBuf>>,
+    },
     Window {
         window: WindowId,
         event: WindowEvent,
@@ -648,6 +659,17 @@ pub(crate) trait Platform {
     /// Brings `window`, or a dialog with its window, to the front with the keyboard, and the app
     /// with it.
     fn activate_window(&self, window: WindowId);
+
+    /// Has the user pick files with the system's dialog for that, over `window` or a dialog of
+    /// one, which takes no input until then. [`Event::Picked`] tells what they picked. While
+    /// something else drives the app, nothing shows.
+    fn open_picker(&self, picker: PickerId, over: WindowId, options: &PickerOptions);
+
+    /// Brings `picker` to the front with the keyboard.
+    fn activate_picker(&self, picker: PickerId);
+
+    /// Takes `picker` away. If [`Event::Picked`] still comes of it, it means nothing.
+    fn close_picker(&self, picker: PickerId);
 
     /// Moves the window with the pointer, for a button that just went down on it.
     fn drag_window(&self, window: WindowId);

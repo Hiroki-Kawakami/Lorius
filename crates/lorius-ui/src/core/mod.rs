@@ -25,6 +25,7 @@ pub(crate) mod language;
 pub(crate) mod layout;
 pub(crate) mod menus;
 pub(crate) mod moving;
+pub(crate) mod pickers;
 pub(crate) mod popover;
 pub(crate) mod safe_area;
 pub(crate) mod scroll;

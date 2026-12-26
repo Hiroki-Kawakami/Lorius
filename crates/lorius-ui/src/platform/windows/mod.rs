@@ -9,6 +9,7 @@ mod buttons;
 mod cursor;
 mod gesture;
 mod keys;
+mod picker;
 mod proc;
 mod screen_keyboard;
 mod scrollbars;
@@ -50,11 +51,12 @@ use windows::core::{BOOL, HSTRING, PWSTR, w};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, Platform, SystemAction,
-    TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, PickerId, Platform,
+    SystemAction, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::behavior::edit::EditCommand;
 use crate::core::cursor::Cursor;
+use crate::files::picker::PickerOptions;
 
 type Work = Box<dyn FnOnce() + Send>;
 
@@ -299,6 +301,20 @@ impl Platform for System {
             }
             let _ = SetForegroundWindow(hwnd);
         });
+    }
+
+    fn open_picker(&self, picker: PickerId, over: WindowId, options: &PickerOptions) {
+        if !automated() {
+            picker::open(picker, over, options);
+        }
+    }
+
+    fn activate_picker(&self, picker: PickerId) {
+        picker::activate(picker);
+    }
+
+    fn close_picker(&self, picker: PickerId) {
+        picker::close(picker);
     }
 
     fn drag_window(&self, window: WindowId) {

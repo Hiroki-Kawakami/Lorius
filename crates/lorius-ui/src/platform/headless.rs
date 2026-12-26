@@ -13,10 +13,12 @@ use lorius_gfx::{Device, Rect, Result, Size};
 
 use super::{
     Appearance, Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Metrics, Panel, PanelPose,
-    Platform, SystemAction, TextEvent, TextState, Waker, WindowEvent, WindowId, WindowOptions,
+    PickerId, Platform, SystemAction, TextEvent, TextState, Waker, WindowEvent, WindowId,
+    WindowOptions,
 };
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
+use crate::files::picker::PickerOptions;
 
 const SCREEN: Size = Size {
     width: 1600.0,
@@ -47,6 +49,9 @@ pub(crate) struct Headless {
     activated: Cell<Option<WindowId>>,
     dragged: Cell<Option<WindowId>>,
     titled: RefCell<Option<(WindowId, String)>>,
+    /// With what each is over.
+    pickers: RefCell<BTreeMap<PickerId, (WindowId, PickerOptions)>>,
+    activated_picker: Cell<Option<PickerId>>,
 }
 
 #[cfg(test)]
@@ -78,6 +83,19 @@ impl Headless {
     /// The title set since the last call.
     pub(crate) fn titled(&self) -> Option<(WindowId, String)> {
         self.titled.take()
+    }
+
+    /// The file pickers that are open, with what each is over.
+    pub(crate) fn pickers(&self) -> Vec<(PickerId, WindowId, PickerOptions)> {
+        let pickers = self.pickers.borrow();
+        let all = pickers.iter();
+        all.map(|(&id, (over, options))| (id, *over, options.clone()))
+            .collect()
+    }
+
+    /// The file picker brought to the front since the last call.
+    pub(crate) fn activated_picker(&self) -> Option<PickerId> {
+        self.activated_picker.take()
     }
 
     /// What the system was asked to do since the last call.
@@ -291,6 +309,19 @@ impl Platform for Headless {
 
     fn activate_window(&self, window: WindowId) {
         self.activated.set(Some(window));
+    }
+
+    fn open_picker(&self, picker: PickerId, over: WindowId, options: &PickerOptions) {
+        let mut pickers = self.pickers.borrow_mut();
+        pickers.insert(picker, (over, options.clone()));
+    }
+
+    fn activate_picker(&self, picker: PickerId) {
+        self.activated_picker.set(Some(picker));
+    }
+
+    fn close_picker(&self, picker: PickerId) {
+        self.pickers.borrow_mut().remove(&picker);
     }
 
     fn drag_window(&self, window: WindowId) {

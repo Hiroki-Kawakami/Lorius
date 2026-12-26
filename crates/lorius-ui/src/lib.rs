@@ -10,6 +10,7 @@
 pub mod automation;
 mod behavior;
 mod core;
+mod files;
 mod image;
 #[doc(hidden)]
 #[path = "generated/strings.rs"]
@@ -68,6 +69,10 @@ pub use core::style::{
     Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,
     Style, TextStyle, Visual, style,
 };
+pub use files::picker::{
+    FileFilter, FilePicker, SavePicker, any_file, extensions, file_picker, folders, save_picker,
+};
+pub use files::{FileHandle, FileKind, Stat};
 pub use image::decode::{Decoder, Encoded, Picture};
 pub use image::pixels::{PixelFormat, Pixels, Plane};
 pub use image::{Fit, Image, ImageStatus, Variant};

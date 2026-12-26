@@ -20,7 +20,8 @@ use crate::core::events::CloseRequest;
 use crate::core::popover::{Form, PopoverSpec};
 use crate::core::state::{ComponentId, State};
 use crate::core::style::{Layout, Look};
-use crate::core::tree::Tree;
+use crate::core::tree::{Place, Tree};
+use crate::files::picker::PickerSpec;
 
 /// Makes something for each view.
 type Making<T> = dyn Fn(&mut ViewCx) -> T;
@@ -160,13 +161,13 @@ macro_rules! impl_dialog {
 
         impl Open for $type {
             fn open(self, cx: &mut EventCx) -> WindowHandle {
-                cx.open_dialog(self.0)
+                cx.open_over(self.into_openable())
             }
         }
 
         impl OpenFrom for $type {
-            fn into_spec(self) -> DialogSpec {
-                self.0
+            fn into_openable(self) -> Openable {
+                Openable::Dialog(Rc::new(self.0))
             }
         }
     };
@@ -177,55 +178,73 @@ impl_dialog!(Alert);
 
 pub trait Sealed {}
 
-/// What [`EventCx::open`] opens: a [`window`](crate::window()), a [`dialog`] or an [`alert`].
+/// What [`EventCx::open`] opens: a [`window`](crate::window()), a [`dialog`], an [`alert`], a
+/// [`file_picker`](crate::file_picker) or a [`save_picker`](crate::save_picker).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is nothing to open",
-    note = "`window(…)`, `dialog(…)` and `alert(…)` are"
+    note = "`window(…)`, `dialog(…)`, `alert(…)`, `file_picker(…)` and `save_picker(…)` are"
 )]
 pub trait Open: Sealed {
     #[doc(hidden)]
     fn open(self, cx: &mut EventCx) -> WindowHandle;
 }
 
-/// What [`opens`](crate::ElementExt::opens) opens as well: a [`dialog`] or an [`alert`].
+/// What [`opens`](crate::ElementExt::opens) opens as well: all but a [`window`](crate::window()).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be open for as long as a state says",
-    note = "`dialog(…)` and `alert(…)` can; a window opens with `cx.open(…)`"
+    note = "dialogs, alerts and file pickers can; a window opens with `cx.open(…)`"
 )]
 pub trait OpenFrom: Open {
     #[doc(hidden)]
-    fn into_spec(self) -> DialogSpec;
+    fn into_openable(self) -> Openable;
 }
 
-/// A dialog that a handler asked for.
+/// What opens over a window and goes with it.
+#[derive(Clone)]
+pub enum Openable {
+    Dialog(Rc<DialogSpec>),
+    Picker(Rc<PickerSpec>),
+}
+
+/// What a handler asked for.
 pub(crate) struct Asked {
-    spec: Rc<DialogSpec>,
+    what: Openable,
     token: Token,
 }
 
 /// A dialog bound to a state, as a view said it.
 pub(crate) struct Bound {
     /// The dialog, while there is to be one.
-    show: Box<Making<Option<Rc<DialogSpec>>>>,
+    show: Box<Making<Option<Openable>>>,
     /// Tells the state that the dialog closed.
     closed: Rc<dyn Fn()>,
 }
 
 impl Bound {
-    pub(crate) fn when(shown: &State<bool>, dialog: impl OpenFrom) -> Self {
-        let spec = Rc::new(dialog.into_spec());
+    pub(crate) fn when(shown: &State<bool>, what: impl OpenFrom) -> Self {
+        let what = what.into_openable();
         let (shown, closed) = (shown.clone(), shown.clone());
         Self {
-            show: Box::new(move |cx| cx.read(&shown).then(|| Rc::clone(&spec))),
+            show: Box::new(move |cx| cx.read(&shown).then(|| what.clone())),
             closed: Rc::new(move || closed.set(false)),
         }
     }
 }
 
-enum Opener {
+pub(crate) enum Opener {
     Handler,
     /// The place among those of the element, and what tells the state.
     State(usize, Rc<dyn Fn()>),
+}
+
+impl Opener {
+    pub(crate) fn is_at(&self, place: usize) -> bool {
+        matches!(self, Self::State(at, _) if *at == place)
+    }
+
+    pub(crate) fn is_past(&self, count: usize) -> bool {
+        matches!(self, Self::State(at, _) if *at >= count)
+    }
 }
 
 pub(crate) struct OpenDialog {
@@ -257,25 +276,27 @@ impl Back {
 }
 
 impl EventCx {
-    /// Opens `what` once the handler returns. A dialog goes with the component the handler is
-    /// in, or for one in a menu, the component the menu was opened from.
+    /// Opens `what` once the handler returns. All but a window goes with the component the
+    /// handler is in, or for one in a menu, the component the menu was opened from.
     pub fn open(&mut self, what: impl Open) -> WindowHandle {
         what.open(self)
     }
 
-    fn open_dialog(&mut self, spec: DialogSpec) -> WindowHandle {
-        let handle = spec.handle.clone();
-        self.dialogs.push(Asked {
-            token: handle.claim(),
-            spec: Rc::new(spec),
-        });
+    pub(crate) fn open_over(&mut self, what: Openable) -> WindowHandle {
+        let handle = match &what {
+            Openable::Dialog(spec) => spec.handle.clone(),
+            Openable::Picker(spec) => spec.handle.clone(),
+        };
+        let token = handle.claim();
+        self.dialogs.push(Asked { what, token });
         handle
     }
 }
 
 impl Tree {
-    /// The node of the component that keeps what a handler of node `from` opens.
-    pub(crate) fn dialog_host(&self, from: Option<usize>) -> Option<usize> {
+    /// The node that what a handler of node `from` asks for comes from: that, or what the menu
+    /// it is in was opened from.
+    pub(crate) fn origin(&self, from: Option<usize>) -> Option<usize> {
         let from = from.filter(|&from| self.is_live(from));
         let from = from.or(self.focus).or(self.root)?;
         let path = self.path_to(from);
@@ -284,11 +305,19 @@ impl Tree {
         // A menu is gone by the time the dialog shows.
         let menu = inside.find(|&&i| self.how(i).is_some());
         let opener = menu.and_then(|&menu| self.node(menu).parent);
-        self.component_around(opener.unwrap_or(from))
+        Some(opener.unwrap_or(from))
     }
 
-    pub(crate) fn show_dialogs(&mut self, host: usize, asked: Vec<Asked>) {
-        for Asked { spec, mut token } in asked {
+    /// Opens what handlers of node `origin` asked for, to go with the component of node `host`.
+    pub(crate) fn show_dialogs(&mut self, origin: Option<Place>, host: usize, asked: Vec<Asked>) {
+        for Asked { what, mut token } in asked {
+            let spec = match what {
+                Openable::Dialog(spec) => spec,
+                Openable::Picker(spec) => {
+                    self.show_picker(origin, host, spec, token);
+                    continue;
+                }
+            };
             match self.dialog_named(&token) {
                 Some(open) if self.becomes(open, &spec) => {
                     self.replace_dialog(open, host, spec);
@@ -454,12 +483,18 @@ impl Tree {
     pub(crate) fn reconcile_bound(&mut self, host: usize, bound: Vec<Bound>, owner: ComponentId) {
         let count = bound.len();
         for (place, Bound { show, closed }) in bound.into_iter().enumerate() {
-            let spec = show(&mut ViewCx {
+            let what = show(&mut ViewCx {
                 tree: self,
                 id: owner,
             });
+            let (spec, picker) = match what {
+                Some(Openable::Dialog(spec)) => (Some(spec), None),
+                Some(Openable::Picker(spec)) => (None, Some(spec)),
+                None => (None, None),
+            };
+            self.reconcile_picker(host, place, picker, &closed);
             let mut dialogs = self.node(host).dialogs.iter();
-            let at = dialogs.position(|dialog| dialog.is_at(place));
+            let at = dialogs.position(|dialog| dialog.opener.is_at(place));
             let open = at.map(|at| &self.node(host).dialogs[at]);
             let Some(spec) = spec else {
                 if let Some(popover) = open.map(|open| open.popover) {
@@ -490,10 +525,11 @@ impl Tree {
             }
         }
         let dialogs = self.node(host).dialogs.iter();
-        let left = dialogs.filter(|dialog| dialog.is_past(count));
+        let left = dialogs.filter(|dialog| dialog.opener.is_past(count));
         for popover in left.map(|dialog| dialog.popover).collect::<Vec<_>>() {
             self.close_quietly(popover);
         }
+        self.close_pickers_past(host, count);
     }
 
     /// Closes dialog `index` without asking it, and gives the focus back.
@@ -532,16 +568,6 @@ impl Tree {
         }
         let mut inside = node.children.iter().filter(|&&i| !self.is_popover(i));
         inside.find_map(|&child| self.confirming(child))
-    }
-}
-
-impl OpenDialog {
-    fn is_at(&self, place: usize) -> bool {
-        matches!(self.opener, Opener::State(at, _) if at == place)
-    }
-
-    fn is_past(&self, count: usize) -> bool {
-        matches!(self.opener, Opener::State(at, _) if at >= count)
     }
 }
 

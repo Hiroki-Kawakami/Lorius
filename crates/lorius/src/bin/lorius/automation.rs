@@ -31,6 +31,8 @@ pub(crate) const USAGE: &str = "  \
   key KEY                    such as mod-shift-s or enter, or alt alone
   type TEXT                  into the field with the focus
   compose TEXT               as an input method does before it is typed
+  choose-files PATH...       in the file picker that opened last
+  cancel-files               close it without choosing
   snapshot PATH [WINDOW]     write a picture as PNG
 
 TARGET is role 'name' state..., each optional, inside others with >:
@@ -137,6 +139,15 @@ pub(crate) fn parse(args: &[String]) -> Option<Command> {
         ["key", key] => Operation::Key { key: key.into() },
         ["type", text] => Operation::Type { text: text.into() },
         ["compose", text] => Operation::Compose { text: text.into() },
+        // The app may run in another directory.
+        ["choose-files", ref paths @ ..] if !paths.is_empty() => Operation::ChooseFiles {
+            paths: paths
+                .iter()
+                .map(std::path::absolute)
+                .collect::<Result<_, _>>()
+                .ok()?,
+        },
+        ["cancel-files"] => Operation::CancelFiles,
         ["snapshot", path] => snapshot(path, None)?,
         ["snapshot", path, window] => snapshot(path, Some(window.into()))?,
         _ => return None,

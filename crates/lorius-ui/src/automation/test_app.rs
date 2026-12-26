@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lorius_gfx::{Rect, Size};
@@ -198,6 +198,20 @@ impl TestApp {
     #[track_caller]
     pub fn compose(&mut self, text: &str) {
         self.run(Operation::Compose { text: text.into() });
+    }
+
+    /// Picks `paths` in the file picker that opened last. For one that saves, that is where to.
+    #[track_caller]
+    pub fn choose_files<P: Into<PathBuf>>(&mut self, paths: impl IntoIterator<Item = P>) {
+        self.run(Operation::ChooseFiles {
+            paths: paths.into_iter().map(Into::into).collect(),
+        });
+    }
+
+    /// Closes the file picker that opened last without picking.
+    #[track_caller]
+    pub fn cancel_files(&mut self) {
+        self.run(Operation::CancelFiles);
     }
 
     /// Writes a picture of the window as PNG, as it is amid what moves. It needs a GPU.

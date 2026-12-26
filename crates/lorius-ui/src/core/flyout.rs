@@ -285,16 +285,22 @@ impl Tree {
         self.dismiss(outermost)
     }
 
-    /// Does what a handler asked `cx` for about what it was in and dialogs to open.
+    /// Does what a handler asked `cx` for about what it was in, dialogs to open and files.
     pub(crate) fn follow(&mut self, cx: &mut EventCx) {
         loop {
             let closes = std::mem::take(&mut cx.closes);
             let sent = cx.sent.take();
             let dialogs = std::mem::take(&mut cx.dialogs);
-            if !closes && sent.is_none() && dialogs.is_empty() {
+            let files = std::mem::take(&mut cx.files);
+            if !closes && sent.is_none() && dialogs.is_empty() && files.is_empty() {
                 return;
             }
-            let host = self.dialog_host(cx.from);
+            let origin = self.origin(cx.from);
+            let host = origin.and_then(|origin| self.component_around(origin));
+            let origin = origin.map(|origin| self.place(origin));
+            for ask in files {
+                self.files.ask(ask, &self.token, origin);
+            }
             let from = match cx.from {
                 Some(from) => Some(from).filter(|&from| self.is_live(from)),
                 None => self.focus.or_else(|| self.key_dialog()).or(self.root),
@@ -328,7 +334,7 @@ impl Tree {
             if !dialogs.is_empty() {
                 let mut hosts = host.into_iter().chain(behind).chain(self.root);
                 if let Some(host) = hosts.find(|&host| self.is_live(host)) {
-                    self.show_dialogs(host, dialogs);
+                    self.show_dialogs(origin, host, dialogs);
                 }
             }
         }

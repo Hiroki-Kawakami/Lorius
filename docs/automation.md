@@ -62,7 +62,7 @@ window "Counter" 480x320
 
 Each line is an element: its role, its name, its value after `=`, and which of `focusable`, `focused`, `selected`, `open` and `disabled` it is. Elements that say nothing are left out, and what is in them moves up.
 
-- The role is what `role` sets. Without it, it is `text`, `image`, `text-input`, `text-area`, `list`, `popover`, `dialog`, `alert` or `window`, or `element` for something else that has a label or responds to the user.
+- The role is what `role` sets. Without it, it is `text`, `image`, `text-input`, `text-area`, `list`, `popover`, `dialog`, `alert`, `file-picker`, `save-picker` or `window`, or `element` for something else that has a label or responds to the user.
 - The name is what `label` sets, else the text in it. A text field is named after its placeholder.
 - The value is what `value` sets, or the text of a field.
 
@@ -91,6 +91,12 @@ A click can be made with keys held down: `click_holding("shift")` in a test, `lo
 
 Before the pointer goes to an element, what it is in scrolls to show it. The operation fails if the element is disabled or if something covers it.
 
+## File pickers
+
+The system's dialogs for [files](ui.md#files) do not show while an app is driven. The outline has a `file-picker` or a `save-picker` in their place, named by its `title`, and what it is over takes no input until it is answered. `choose_files(["a.png"])` picks files in the one that opened last, and `cancel_files()` picks nothing. From outside, that is `lorius choose-files a.png` and `lorius cancel-files`. It fails if the picker would not take these, by its filters or by how many there are.
+
+In a test, files are read and written at once, on the thread of the test.
+
 ## Fingers
 
 These work on a computer without a touch screen too:
@@ -109,4 +115,4 @@ What is different for fingers is in [ui.md](ui.md#fingers). What simulated finge
 
 Everything else tells how things are once [motions](ui.md#motion) have ended. From outside, `snapshot` waits for that too, but not for what repeats without an end. In a test, it shows what is amid a motion; `advance` goes on to its end.
 
-It waits for [images](ui.md#images) that are still read, too. In a test there is nothing to wait for: they are read at once, on the thread of the test.
+It waits for [images](ui.md#images) and files that are still read or written, too. In a test there is nothing to wait for: they are read at once, on the thread of the test.

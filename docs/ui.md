@@ -376,7 +376,7 @@ What is in them is any element. The closure runs again with each view, so they f
 
 `cx.close()` closes the innermost thing around the handler: the menu it is in, else the dialog, else the window. `cx.window_handle()` names the window.
 
-A `WindowHandle` names a window, a dialog or an alert, to use from anywhere: `activate()` brings it to the front with the keyboard, and `close()` closes it. While it names nothing that is open, both do nothing. `cx.open` returns one, or `track` takes one made before:
+A `WindowHandle` names a window, a dialog, an alert or a [file picker](#files), to use from anywhere: `activate()` brings it to the front with the keyboard, and `close()` closes it. While it names nothing that is open, both do nothing. `cx.open` returns one, or `track` takes one made before:
 
 ```rust
 let exporting = WindowHandle::new(); // kept in the state of the component
@@ -479,6 +479,51 @@ What the menus are is one thing, and where they show another. macOS shows menus 
 
 A window has one menu bar of each kind.
 
+## Files
+
+The system's own dialogs have the user pick files:
+
+```rust
+.on_press(|cx| {
+    cx.open(file_picker(|files, cx| show(files)).multiple());
+    cx.open(file_picker(|files, cx| show(files)).filter(extensions("Images", ["png", "jpg"])));
+    cx.open(file_picker(|folders, cx| list(folders)).filter(folders()));
+    cx.open(save_picker("Untitled.txt", |file, cx| save(file)));
+})
+```
+
+What a `file_picker` picks is up to `filter`: files with some `extensions`, `folders()`, or `any_file()`, which is what it picks without a filter. Several add up. `title` tells what it is for and `confirm_label` what the button says. When the user picks nothing, only `on_cancel` runs.
+
+With `start_in`, it starts in that folder every time. With `start_default`, it starts where the user last picked something in the app, and in that folder only if they have not yet. On macOS, that lasts until the app ends. Without either, the system chooses.
+
+A picker opens as a dialog does, with `cx.open` or `opens`, and goes with what opened it. The window or dialog it is opened from takes no input until it closes. Closing it through a handle counts as picking nothing, but turning the state of `opens` to `false` runs no handler. Opening one with a handle that names a picker over the same window brings that one to the front and leaves it as it is.
+
+| | macOS | Windows |
+|---|---|---|
+| place | a sheet on the window | a window over it |
+| several filters | together; to save, the user chooses a type | the user chooses one |
+| files and folders | either | only folders |
+| `title` | a line in the sheet | the title |
+
+### File handles
+
+What the user picks comes as a `FileHandle`, which names a file or a folder. An app can make one from a path, too, and `join` makes one for something in a folder. None of this looks at the disk: whether something is there, and what, `stat` tells.
+
+```rust
+let file = folder.join("notes.txt");
+file.write(notes, cx, |written, cx| …);
+file.read(cx, |bytes, cx| …);
+file.read_range(0..4096, cx, |bytes, cx| …);
+file.stat(cx, |stat, cx| …);      // its kind, size and time of change
+folder.entries(cx, |entries, cx| …);
+```
+
+These run on other threads, so the window goes on meanwhile, and hand an `io::Result` to the closure. It runs even if the dialog it was asked in has closed, but not once the window has. What is done to the same path happens in the order it was asked for, and the app does not end before everything is written. What does not fit, such as reading a folder, is an error.
+
+- `name()` is for showing. `path()` gives the path as it is, for other libraries. It is an `Option`, as not every system tells apps of paths.
+- `==` compares the paths as they are written. Two that differ can still name the same file, which `is_same` finds out.
+- `absolute()` makes a relative path start at the root, at once and without looking at the disk. `canonicalize` finds the one path without links and `..`. On Windows, it is without `\\?\` where it means the same.
+
 ## Images
 
 ```rust
@@ -530,6 +575,7 @@ crates/lorius-ui/src/
   core/        elements, the tree, state, layout, focus and keys
   behavior/    pressing, sliding, menus and text fields, without a look
   text/        shaping and rasterizing with the system's fonts
+  files/       file handles, reading and writing, and what picks files
   image/       reading, decoding and keeping pictures
   render/      from the tree to a gfx canvas
   platform/    the boundary to the system, and one without a screen

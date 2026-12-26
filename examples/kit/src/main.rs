@@ -200,6 +200,7 @@ impl KitState {
         ]);
         standard_menus()
             .with(action::New)
+            .with(action::Open)
             .with(action::Save)
             .with(action::Print)
             .after(action::Save, [choose("Export…").access_key('e')])
@@ -281,7 +282,8 @@ impl Component for Kit {
         }
         cx.provide(theme.clone());
         let (next, previous) = (s.files.clone(), s.files.clone());
-        let (new, saved, about) = (s.files.clone(), s.pressed.clone(), s.pressed.clone());
+        let (new, notes) = (s.files.clone(), s.notes.clone());
+        let (opened, saved, about) = (s.pressed.clone(), s.pressed.clone(), s.pressed.clone());
         column([
             title_bar("Kit")
                 .menu(s.menu_bar(cx))
@@ -299,7 +301,12 @@ impl Component for Kit {
         .on_action(move |_: &action::NextTab, _| next.step(1))
         .on_action(move |_: &action::PreviousTab, _| previous.step(-1))
         .on_action(move |_: &action::New, _| new.add())
-        .on_action(move |_: &action::Save, _| saved.set("Save was chosen".into()))
+        .on_action(move |_: &action::Open, cx| {
+            cx.open(open_files(&opened));
+        })
+        .on_action(move |_: &action::Save, cx| {
+            cx.open(save_notes(&notes, &saved));
+        })
         .on_action(move |_: &action::About, _| about.set("About was chosen".into()))
     }
 }
@@ -457,6 +464,7 @@ impl Kit {
             divider(),
             self.list(s, theme, cx),
             self.dialogs(s, theme),
+            self.pickers(s, theme),
             divider(),
             part(
                 "Field",
@@ -616,6 +624,26 @@ impl Kit {
                 }),
                 button("Export…").on_press(move |cx| {
                     cx.open(export(&delay, &level).track(&exporting));
+                }),
+            ],
+        )
+    }
+
+    fn pickers(&self, s: &KitState, theme: &Theme) -> Element {
+        let (opened, listed, saved) = (s.pressed.clone(), s.pressed.clone(), s.pressed.clone());
+        let notes = s.notes.clone();
+        part(
+            "Files",
+            theme,
+            [
+                button("Open…").on_press(move |cx| {
+                    cx.open(open_files(&opened));
+                }),
+                button("Choose a folder…").on_press(move |cx| {
+                    cx.open(list_folder(&listed));
+                }),
+                button("Save the notes…").on_press(move |cx| {
+                    cx.open(save_notes(&notes, &saved));
                 }),
             ],
         )
@@ -923,6 +951,69 @@ fn ask_to_delete(
         .gap(theme.gap)
     });
     cx.open(ask.width(300.0));
+}
+
+fn cancelled(told: &State<String>) -> impl Fn(&mut EventCx) + 'static {
+    let told = told.clone();
+    move |_| told.set("No file was chosen".into())
+}
+
+fn open_files(told: &State<String>) -> FilePicker {
+    let on_cancel = cancelled(told);
+    let told = told.clone();
+    file_picker(move |files, cx| {
+        let of = files.len();
+        for file in files {
+            let (told, name) = (told.clone(), file.name());
+            file.read(cx, move |bytes, _| {
+                told.set(match bytes {
+                    Ok(bytes) => format!("{name}, 1 of {of}, has {} bytes", bytes.len()),
+                    Err(e) => format!("{name}: {e}"),
+                });
+            });
+        }
+    })
+    .multiple()
+    .filter(extensions("Text", ["txt", "md"]))
+    .filter(extensions("Images", ["png", "jpg"]))
+    .title("Tells how long files are")
+    .on_cancel(on_cancel)
+}
+
+fn list_folder(told: &State<String>) -> FilePicker {
+    let on_cancel = cancelled(told);
+    let told = told.clone();
+    file_picker(move |folders, cx| {
+        for folder in folders {
+            let (told, name) = (told.clone(), folder.name());
+            folder.entries(cx, move |entries, _| {
+                told.set(match entries {
+                    Ok(entries) => format!("{name} has {} entries", entries.len()),
+                    Err(e) => format!("{name}: {e}"),
+                });
+            });
+        }
+    })
+    .filter(folders())
+    .confirm_label("Choose")
+    .on_cancel(on_cancel)
+}
+
+fn save_notes(notes: &State<String>, told: &State<String>) -> SavePicker {
+    let on_cancel = cancelled(told);
+    let (notes, told) = (notes.clone(), told.clone());
+    save_picker("Notes.txt", move |file, cx| {
+        let (told, name) = (told.clone(), file.name());
+        file.write(notes.get(), cx, move |written, _| {
+            told.set(match written {
+                Ok(()) => format!("{name} was saved"),
+                Err(e) => format!("{name}: {e}"),
+            });
+        });
+    })
+    .filter(extensions("Text", ["txt"]))
+    .filter(extensions("Markdown", ["md"]))
+    .on_cancel(on_cancel)
 }
 
 fn changes(pressed: &State<String>) -> Alert {

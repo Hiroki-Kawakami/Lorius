@@ -9,6 +9,7 @@ mod cover;
 mod cursor;
 mod keys;
 mod menu;
+mod picker;
 mod signals;
 mod stage;
 mod view;
@@ -38,10 +39,11 @@ use window::{OpenWindow, native, rect_of, window_changed};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, Platform, SystemAction,
-    TextState, WindowId, WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, PickerId, Platform,
+    SystemAction, TextState, WindowId, WindowOptions,
 };
 use crate::core::cursor::Cursor;
+use crate::files::picker::PickerOptions;
 
 thread_local! {
     static STARTED: OnceCell<Instant> = const { OnceCell::new() };
@@ -301,6 +303,21 @@ impl Platform for System {
         whole.orderFront(None);
         window.makeKeyAndOrderFront(None);
         self.activate();
+    }
+
+    fn open_picker(&self, picker: PickerId, over: WindowId, options: &PickerOptions) {
+        if !automated() {
+            picker::open(self.mtm, picker, over, options);
+        }
+    }
+
+    fn activate_picker(&self, picker: PickerId) {
+        picker::activate(picker);
+        self.activate();
+    }
+
+    fn close_picker(&self, picker: PickerId) {
+        picker::close(picker);
     }
 
     fn drag_window(&self, window: WindowId) {

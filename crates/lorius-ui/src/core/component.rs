@@ -17,6 +17,7 @@ use crate::core::geometry::SafeArea;
 use crate::core::keymap::AnyAction;
 use crate::core::state::{ComponentId, State};
 use crate::core::tree::Tree;
+use crate::files::work::Ask;
 use crate::image::{Image, ImageStatus};
 use crate::platform::{Appearance, Controls};
 
@@ -259,6 +260,7 @@ pub struct EventCx {
     /// By a menu, to what it was opened on.
     pub(crate) sent: Option<Rc<dyn AnyAction>>,
     pub(crate) dialogs: Vec<Asked>,
+    pub(crate) files: Vec<Ask>,
     /// The node whose handler ran last; without one, where the focus is.
     pub(crate) from: Option<usize>,
     /// What a drag handler keeps for the next event of the same drag.
@@ -287,6 +289,7 @@ impl EventCx {
             end_drag: false,
             sent: None,
             dialogs: Vec::new(),
+            files: Vec::new(),
             from,
             held: None,
             window: Rc::clone(window),

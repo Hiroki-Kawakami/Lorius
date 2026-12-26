@@ -36,14 +36,16 @@ use crate::core::language::language;
 use crate::core::layout::Measured;
 use crate::core::menus::BarUse;
 use crate::core::moving::Leaving;
+use crate::core::pickers::OpenPicker;
 use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
 use crate::core::state::{ComponentId, Dirty, State, Subscriber, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
+use crate::files::work::FileWork;
 use crate::image::store::{Changes, Entry, Images, Progress, Showing};
 use crate::image::{Image, Placing, Surroundings};
-use crate::platform::{Appearance, Controls, Metrics, SystemAction};
+use crate::platform::{Appearance, Controls, Metrics, PickerId, SystemAction};
 use crate::text::lines::Lines;
 
 pub(crate) enum NodeKind {
@@ -115,7 +117,16 @@ pub(crate) struct TextNode {
     pub(crate) lines: Option<Rc<Lines>>,
 }
 
+/// Names a node for longer than its index does, which another node may get.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Place {
+    node: usize,
+    born: u64,
+}
+
 pub(crate) struct Node {
+    /// Tells it apart from others that had its index.
+    born: u64,
     pub(crate) kind: NodeKind,
     pub(crate) key: Option<u64>,
     pub(crate) parent: Option<usize>,
@@ -166,6 +177,7 @@ pub(crate) struct Node {
 impl Node {
     fn new(kind: NodeKind, key: Option<u64>, text_style: TextStyle) -> Self {
         Self {
+            born: 0,
             kind,
             key,
             place: 0,
@@ -397,6 +409,7 @@ impl Drop for Slot {
 pub(crate) struct Tree {
     pub(crate) nodes: Vec<Option<Node>>,
     free: Vec<usize>,
+    next_born: u64,
     pub(crate) root: Option<usize>,
     pub(crate) layout_dirty: bool,
     pub(crate) paint_dirty: bool,
@@ -486,6 +499,10 @@ pub(crate) struct Tree {
     pub(crate) menus_dirty: bool,
     pub(crate) bar: Option<BarUse>,
     pub(crate) alt_held: bool,
+    pub(crate) pickers: Vec<OpenPicker>,
+    /// Those the system still has.
+    pub(crate) closed_pickers: Vec<PickerId>,
+    pub(crate) files: FileWork,
     pub(crate) images: Images,
     /// As of the last frame.
     images_seen: Changes,
@@ -497,6 +514,7 @@ impl Tree {
         Self {
             nodes: Vec::new(),
             free: Vec::new(),
+            next_born: 0,
             root: None,
             layout_dirty: true,
             paint_dirty: true,
@@ -557,6 +575,9 @@ impl Tree {
             menus_dirty: true,
             bar: None,
             alt_held: false,
+            pickers: Vec::new(),
+            closed_pickers: Vec::new(),
+            files: FileWork::default(),
             images: Images::default(),
             images_seen: Changes::default(),
             surroundings: state(Surroundings {
@@ -579,6 +600,17 @@ impl Tree {
     pub(crate) fn is_live(&self, index: usize) -> bool {
         let node = self.nodes.get(index).and_then(Option::as_ref);
         node.is_some_and(|node| !node.gone)
+    }
+
+    pub(crate) fn place(&self, node: usize) -> Place {
+        let born = self.node(node).born;
+        Place { node, born }
+    }
+
+    /// The node `place` names, while a view places it.
+    pub(crate) fn at(&self, place: Place) -> Option<usize> {
+        let live = self.is_live(place.node) && self.node(place.node).born == place.born;
+        live.then_some(place.node)
     }
 
     /// Shows `component` as the whole window.
@@ -751,7 +783,9 @@ impl Tree {
         }
     }
 
-    fn insert(&mut self, node: Node) -> usize {
+    fn insert(&mut self, mut node: Node) -> usize {
+        node.born = self.next_born;
+        self.next_born += 1;
         match self.free.pop() {
             Some(index) => {
                 self.nodes[index] = Some(node);
@@ -1569,6 +1603,18 @@ impl Tree {
         }
         self.apply_focus_request(true);
         allowed || cx.close_window
+    }
+
+    /// Runs a handler of node `from` that nothing the user does in the window brings about, or
+    /// without one of a node that is gone. Returns false when it asked to close the window.
+    pub(crate) fn tell(&mut self, from: Option<usize>, run: impl FnOnce(&mut EventCx)) -> bool {
+        let mut cx = self.event_cx(from);
+        run(&mut cx);
+        // What it was in is gone already.
+        cx.closes &= from.is_some();
+        self.follow(&mut cx);
+        self.apply_focus_request(true);
+        !cx.close_window
     }
 
     /// For a handler of node `from`, or without one of where the focus is.

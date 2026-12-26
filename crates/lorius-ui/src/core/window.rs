@@ -267,7 +267,26 @@ impl Window {
         self.overlays.values().any(|overlay| overlay.id == surface)
     }
 
+    /// Has the system show the file pickers there are to be, and no others.
+    pub(crate) fn sync_pickers(&mut self, platform: &dyn Platform) {
+        let (overlays, id) = (&self.overlays, self.id);
+        let changes = self
+            .tree
+            .picker_changes(|dialog| overlays.contains_key(&dialog));
+        for picker in changes.closed {
+            platform.close_picker(picker);
+        }
+        for (picker, dialog, spec) in changes.opened {
+            let over = dialog.and_then(|dialog| self.overlay_of(dialog));
+            platform.open_picker(picker, over.map_or(id, |over| over.id), &spec.options);
+        }
+    }
+
     pub(crate) fn close(self, platform: &dyn Platform) {
+        let closed = self.tree.closed_pickers.iter().copied();
+        for picker in self.tree.shown_pickers().chain(closed) {
+            platform.close_picker(picker);
+        }
         for &surface in &self.blocked {
             platform.set_blocked(surface, false);
         }

@@ -96,6 +96,11 @@ pub enum Operation {
     Type { text: String },
     /// Has an input method compose `text` in the field with the focus.
     Compose { text: String },
+    /// Picks `paths` in the file picker that opened last. The system's does not show while an
+    /// app is driven.
+    ChooseFiles { paths: Vec<PathBuf> },
+    /// Closes it without picking.
+    CancelFiles,
     /// Writes a picture of a window as PNG. Asked from outside the app, it waits for motions that
     /// have an end.
     Snapshot {
@@ -168,9 +173,9 @@ impl Operator<'_> {
         windows.any(|window| window.tree.moving)
     }
 
-    /// Whether an image is still read or drawn.
+    /// Whether a file is still read or written, or an image drawn.
     pub(super) fn is_loading(&self) -> bool {
-        self.runtime.drawing.images.is_loading()
+        self.runtime.drawing.images.is_loading() || self.runtime.files.is_busy()
     }
 
     fn try_run(&mut self, operation: &Operation) -> Result<Reply, String> {
@@ -332,6 +337,8 @@ impl Operator<'_> {
                     selected: text.len()..text.len(),
                 }))?;
             }
+            Operation::ChooseFiles { paths } => self.answer_picker(Some(paths))?,
+            Operation::CancelFiles => self.answer_picker(None)?,
             Operation::Snapshot { path, target } => {
                 let window = match target {
                     Some(target) => self.find(target)?.0,
@@ -411,6 +418,36 @@ impl Operator<'_> {
         Ok(true)
     }
 
+    fn answer_picker(&mut self, paths: Option<&Vec<PathBuf>>) -> Result<(), String> {
+        let windows = self.runtime.windows.iter();
+        let open =
+            windows.flat_map(|(&id, window)| window.tree.pickers.iter().map(move |p| (id, p)));
+        let Some((window, picker)) = open.max_by_key(|(_, picker)| picker.id) else {
+            return Err(format!("no file picker is open\n{}", self.outline()));
+        };
+        if let Some(paths) = paths {
+            picker.spec.options.check(paths)?;
+        }
+        let picker = picker.id;
+        self.runtime.front = Some(window);
+        self.platform.close_picker(picker);
+        let chosen = paths.cloned();
+        self.runtime
+            .handle(self.platform, Event::Picked { picker, chosen });
+        Ok(())
+    }
+
+    /// Fails where a file picker keeps input from `dialog` of `window`, or from that itself.
+    fn check_picker(&mut self, window: WindowId, dialog: Option<usize>) -> Result<(), String> {
+        if self.window(window)?.tree.waits_for_picker(dialog) {
+            return Err(format!(
+                "a file picker is to be answered first\n{}",
+                self.outline()
+            ));
+        }
+        Ok(())
+    }
+
     /// The middle of the part of `target` that shows, scrolled into view, where the pointer
     /// reaches it.
     fn point_at(&mut self, target: &str, enabled: bool) -> Result<(WindowId, Point), String> {
@@ -424,6 +461,12 @@ impl Operator<'_> {
                 item.line()
             ));
         }
+        if item.is_picker {
+            return Err(format!("{} takes only files", item.line()));
+        }
+        let tree = &self.window(id)?.tree;
+        let dialog = item.node.and_then(|node| tree.dialog_around(node));
+        self.check_picker(id, dialog)?;
         let window = self.window(id)?;
         let Some(node) = item.node else {
             return Ok((id, item.frame.center()));
@@ -488,6 +531,8 @@ impl Operator<'_> {
 
     fn type_event(&mut self, event: WindowEvent) -> Result<(), String> {
         let front = self.front()?;
+        let dialog = self.window(front)?.tree.key_dialog();
+        self.check_picker(front, dialog)?;
         let surface = self.window(front)?.key_surface();
         self.send(surface, event);
         Ok(())

@@ -14,6 +14,8 @@
   quit = "Quit {app}",
   exit = "Exit",
 
+  all_files = "All Files",
+
   new = "New",
   open = "Open…",
   close = "Close",

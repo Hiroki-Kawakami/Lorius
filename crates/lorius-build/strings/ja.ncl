@@ -15,6 +15,8 @@ fun { os, .. } =>
   quit = "{app}を終了",
   exit = "終了",
 
+  all_files = "すべてのファイル",
+
   new = os { macos = "新規", windows = "新規作成" },
   open = os { macos = "開く…", windows = "開く" },
   close = "閉じる",
