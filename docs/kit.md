@@ -60,6 +60,7 @@ What can be set on any element works on all of them too, with the same methods: 
 | `actions` | the buttons at the end of a dialog |
 | `menu` | what can be done, in a `context_menu` or a `drop_down` |
 | `menu_bar` | the [menu bar](#menu-bars) of the window, or of the app where the system shows it |
+| `title_bar` | the [title bar](#title-bars) of a window that has its content there, with a title and the menus |
 | `float` | the same surface around anything else |
 | `tooltip` | set on a part or any element: words that show when a mouse rests on it |
 | `badge` | a word that marks what it is beside: plain, `ok`, `warn` or `danger` |
@@ -168,11 +169,11 @@ Where any item can be checked, all leave room for the mark. An icon stands right
 
 ## Menu bars
 
-`menu_bar` is put in the view of each window, at its top or in its `title_bar`:
+A window with a [title bar](#title-bars) of its own gives the menus to that. Any other has a `menu_bar` at the top of its view:
 
 ```rust
 column([
-    title_bar([menu_bar(standard_menus().with(Save).with(Settings)), text("Notes").grow(1.0)]),
+    menu_bar(standard_menus().with(Save).with(Settings)),
     page,
 ])
 .on_action(move |_: &Save, _| save())
@@ -180,6 +181,28 @@ column([
 ```
 
 On macOS, the system shows the menus at the top of the screen, and the element takes no room. On Windows, they show where the element is. The app writes them once: what `standard_menus` has and how to change it is in [ui.md](ui.md#menu-bars), and so is what keys do.
+
+For a menu bar that looks different on Windows, choose with `cfg`: `menu_strip` and `drop_down` of lorius-ui are what to make one of.
+
+## Title bars
+
+`title_bar` goes to the top of a window opened with `content_title_bar(height)`:
+
+```rust
+column([
+    title_bar("Notes")
+        .menu(standard_menus().with(Save))
+        .trailing([button("Share").on_press(|cx| share(cx))]),
+    divider(),
+    page,
+])
+```
+
+`leading` puts elements before the title, `trailing` at the end. What comes first is as far from the side as from the top, but at most 19 points, or follows the window buttons where they are on that side.
+
+On Windows, `menu` puts a button at the start. A press on it shows the titles of the menus in place of all else in the bar but the window buttons, and opens the first. F10 and Alt show them too. They go away once a choice is made, with Escape or with a click elsewhere.
+
+For a bar with something else in it, there is the `title_bar` of [lorius-ui](ui.md#the-safe-area), which is a row without a look.
 
 ## Themes
 
@@ -233,7 +256,8 @@ if cx.read(&reduced) {
 | `meter` | for `track` and `filled` |
 | `float` | for the surface of what is over the window |
 | `menu` | for `whole`, over `float`, whose padding it leaves out, and for each `item` and `separator`. The list of a select takes them too |
-| `menu_bar` | for `whole`, and for the `item` that is the title of each menu, where the bar is in the window |
+| `menu_bar` | for `whole`, and for the `item` that is the title of each menu, where the bar is in the window. The button for the menus in a title bar takes `item` too |
+| `title_bar` | for `whole` and `title` |
 | `badge`, `divider`, `tooltip` | a `Style` |
 | `menus` | what shows the [menus](#menus) of parts |
 

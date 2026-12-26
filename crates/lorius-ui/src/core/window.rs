@@ -415,6 +415,7 @@ impl Window {
         self.tree.window.appearance.set(metrics.appearance);
         self.tree.window.reduced_motion.set(metrics.reduced_motion);
         self.tree.window.safe_area.set(metrics.safe_area);
+        self.tree.window.controls.set(metrics.controls);
         let outside = metrics.menu_bar_outside;
         self.tree.window.menu_bar_outside.set(outside);
         self.tree.menus_dirty |= outside != self.tree.metrics.menu_bar_outside;

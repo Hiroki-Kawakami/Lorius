@@ -25,6 +25,7 @@ use crate::core::flyout::{Make, Opens};
 use crate::core::focus::{Focusable, NodeHandle};
 use crate::core::geometry::{Insets, SafeArea, Sides};
 use crate::core::keymap::Action;
+use crate::core::menus::ShownWhile;
 use crate::core::popover::PopoverSpec;
 use crate::core::scroll::Way;
 use crate::core::scrollbar::Scrollbars;
@@ -202,6 +203,8 @@ pub struct Interaction {
     pub(crate) access_key: Option<char>,
     /// It is a menu bar, with a title in it for each menu.
     pub(crate) menu_strip: bool,
+    /// In a menu bar that shows its titles only while it is used.
+    pub(crate) shown_while: Option<ShownWhile>,
     /// The items of the menu a title is for, or the menus of the bar outside the window.
     pub(crate) menus: Option<Rc<[MenuItem]>>,
 }

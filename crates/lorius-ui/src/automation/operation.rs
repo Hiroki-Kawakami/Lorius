@@ -423,6 +423,12 @@ impl Operator<'_> {
         let Some(node) = item.node else {
             return Ok((id, item.frame.center()));
         };
+        if window.tree.is_hidden(node) {
+            return Err(format!(
+                "{} shows only while the menu bar is used",
+                item.line()
+            ));
+        }
         // One with the focus would scroll back to its caret.
         if window.tree.shown_part(node) != window.tree.node(node).frame {
             window.tree.reveal = Some(node);

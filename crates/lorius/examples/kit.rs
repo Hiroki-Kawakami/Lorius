@@ -7,8 +7,8 @@
 
 use lorius::kit::{
     Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
-    divider, float, icons, list_row, menu, menu_bar, meter, radio_group, segmented, select, slider,
-    switch, tab, tabs, text_area, text_field,
+    divider, float, icons, list_row, menu, meter, radio_group, segmented, select, slider, switch,
+    tab, tabs, text_area, text_field, title_bar,
 };
 use lorius::*;
 
@@ -279,9 +279,7 @@ impl Component for Kit {
         let (next, previous) = (s.files.clone(), s.files.clone());
         let (new, saved, about) = (s.files.clone(), s.pressed.clone(), s.pressed.clone());
         column([
-            title_bar([menu_bar(s.menu_bar(cx)), text("Kit").grow(1.0)])
-                .gap(8.0)
-                .padding_xy(12.0, 0.0),
+            title_bar("Kit").menu(s.menu_bar(cx)),
             divider(),
             scroll(Direction::Column, self.parts(s, &theme, cx))
                 .padding(16.0)

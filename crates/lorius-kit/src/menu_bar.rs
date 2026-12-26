@@ -6,7 +6,7 @@
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, BarMenus, Built, Common, Condition, ElementExt, Flex, Look, MenuItem, Paint, PaintExt,
-    ViewCx, Widget, menu_strip, outside_menu_bar, row, text,
+    Style, ViewCx, Widget, menu_strip, outside_menu_bar, row, text,
 };
 
 use crate::menu::menu;
@@ -57,9 +57,16 @@ impl Widget for MenuBar {
     }
 }
 
-fn title(item: &MenuItem, theme: &Theme) -> Box<Flex> {
+pub(crate) fn title(item: &MenuItem, theme: &Theme) -> Box<Flex> {
+    row([text(item.text.clone())
+        .max_lines(1)
+        .access_key(item.access_key)])
+    .style(item_look(theme))
+}
+
+pub(crate) fn item_look(theme: &Theme) -> Style {
     let highlight = face(theme.gloss.highlight, [0.0; 3]);
-    let look = soft(theme)
+    soft(theme)
         .height(22.0)
         .padding_xy(8.0, 0.0)
         .align(Align::Center)
@@ -70,10 +77,6 @@ fn title(item: &MenuItem, theme: &Theme) -> Box<Flex> {
         .when(Condition::FOCUSED, |v| v.background(highlight))
         .when(Condition::DISABLED, |v| {
             v.foreground(theme.colors.ink_faint)
-        });
-    row([text(item.text.clone())
-        .max_lines(1)
-        .access_key(item.access_key)])
-    .style(look)
-    .style(theme.menu_bar.item.clone())
+        })
+        .style(theme.menu_bar.item.clone())
 }

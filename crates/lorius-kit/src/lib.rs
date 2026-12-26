@@ -28,6 +28,7 @@ mod tabs;
 mod text_area;
 mod text_field;
 mod theme;
+mod title_bar;
 mod tooltip;
 
 use lorius_ui::App;
@@ -55,8 +56,9 @@ pub use text_field::{TextField, copy_menu, text_field};
 pub use theme::{
     ButtonGroupStyles, CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuBarStyles,
     MenuStyles, MeterStyles, Motions, RadioStyles, SegmentedStyles, SliderStyles, SwitchStyles,
-    TabStyles, TabsStyles, Theme, theme,
+    TabStyles, TabsStyles, Theme, TitleBarStyles, theme,
 };
+pub use title_bar::{TitleBar, title_bar};
 pub use tooltip::TooltipExt;
 
 /// Makes the fonts of the parts and the [`icons`] known to the app. Without it, the system's

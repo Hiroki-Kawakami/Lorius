@@ -15,10 +15,23 @@ use crate::behavior::menu_bar::BarMenus;
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::ActionHandler;
 use crate::core::flyout::{How, Opens};
-use crate::core::keymap::{Activate, AnyAction};
+use crate::core::keymap::{Action, Activate, AnyAction};
 use crate::core::tree::{NodeKind, Tree};
 use crate::core::window::Window;
 use crate::platform::{Key, KeyEvent, MenuEntry, Platform, SystemAction};
+
+/// Opens the first menu of the menu bar in the window.
+#[derive(Clone, PartialEq)]
+pub(crate) struct OpenMenuBar;
+
+impl Action for OpenMenuBar {}
+
+/// When a part of the menu bar in the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShownWhile {
+    Used,
+    Unused,
+}
 
 /// A menu bar in the window that has the keyboard.
 #[derive(Debug, Clone, Copy)]
@@ -191,6 +204,20 @@ impl Tree {
             .filter(|&index| self.is_live(index) && self.node(index).on.menu_strip)
     }
 
+    /// Whether node `index` is a part of a menu bar that does not show now.
+    pub(crate) fn is_hidden(&self, index: usize) -> bool {
+        match self.node(index).on.shown_while {
+            Some(ShownWhile::Used) => self.bar.is_none(),
+            Some(ShownWhile::Unused) => self.bar.is_some(),
+            None => false,
+        }
+    }
+
+    fn set_bar(&mut self, bar: Option<BarUse>) {
+        self.layout_dirty |= self.bar.is_some() != bar.is_some();
+        self.bar = bar;
+    }
+
     /// The titles of the menu bar in the window whose menus can be opened.
     fn titles(&self) -> Vec<usize> {
         let titles = self.strip().map(|strip| self.node(strip).children.iter());
@@ -218,7 +245,7 @@ impl Tree {
         };
         if self.bar.is_none() {
             let back = self.focus;
-            self.bar = Some(BarUse { strip, back });
+            self.set_bar(Some(BarUse { strip, back }));
         }
         true
     }
@@ -229,9 +256,10 @@ impl Tree {
         if let Some(open) = self.open_title() {
             self.close_flyout(open);
         }
-        let Some(bar) = self.bar.take() else {
+        let Some(bar) = self.bar else {
             return false;
         };
+        self.set_bar(None);
         self.paint_dirty = true;
         let back = bar.back.filter(|&back| self.takes_focus(back));
         self.return_focus(back);
@@ -243,9 +271,12 @@ impl Tree {
         let Some(bar) = self.bar else {
             return;
         };
-        let inside = |focus| self.path_to(focus).contains(&bar.strip);
+        let inside = |focus| {
+            let path = self.path_to(focus);
+            path.contains(&bar.strip) && !path.iter().any(|&index| self.is_hidden(index))
+        };
         if !self.is_live(bar.strip) || !self.focus.is_some_and(inside) {
-            self.bar = None;
+            self.set_bar(None);
         }
     }
 
@@ -273,6 +304,14 @@ impl Tree {
             self.close_flyout(open);
         }
         self.open_flyout(title, How::BarMenu, true, cx);
+    }
+
+    pub(crate) fn open_first_menu(&mut self, cx: &mut EventCx) -> bool {
+        let first = self.titles().first().copied();
+        if let Some(first) = first {
+            self.open_bar_menu(first, cx);
+        }
+        first.is_some()
     }
 
     pub(crate) fn press_title(&mut self, title: usize, cx: &mut EventCx) {

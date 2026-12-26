@@ -9,9 +9,11 @@ use std::any::{TypeId, type_name};
 use std::rc::Rc;
 
 use crate::behavior::menu::{FilledMenu, MenuItem, item, separator};
+use crate::behavior::press::PressExt;
 use crate::core::component::ViewCx;
 use crate::core::element::{
-    Built, Common, ElementExt, Interact, InteractExt, Interaction, Kind, Widget, impl_widget, row,
+    Built, Common, Element, ElementExt, Interact, InteractExt, Interaction, IntoElement, Kind,
+    Widget, impl_widget, row,
 };
 use crate::core::flyout::{Flyout, Make, Opens, make};
 use crate::core::keymap::{
@@ -19,7 +21,8 @@ use crate::core::keymap::{
     Open, Paste, Print, Quit, Redo, Save, SaveAs, SelectAll, Settings, ShowAll, ToggleFullScreen,
     Undo, Zoom,
 };
-use crate::core::style::{Look, PaintExt};
+use crate::core::menus::{OpenMenuBar, ShownWhile};
+use crate::core::style::{Align, Look, PaintExt};
 
 /// The menus of a menu bar: [`standard_menus`], or an array of [`item`]s, each with a
 /// [`submenu`](MenuItem::submenu). One with nothing in it is left out.
@@ -453,6 +456,7 @@ pub struct MenuStrip {
     menus: BarMenus,
     title: MakeTitle,
     menu: MakeMenu,
+    unused: Option<[Element; 2]>,
 }
 
 impl_widget!(MenuStrip);
@@ -479,7 +483,22 @@ pub fn menu_strip<T: Interact, F: Into<Flyout>>(
         menus: menus.into(),
         title: Box::new(move |menu| title(menu)),
         menu: Rc::new(move |items| menu(items).into()),
+        unused: None,
     })
+}
+
+impl MenuStrip {
+    /// Shows the titles only while the bar is used, and else `button`, which opens the first
+    /// menu, with `rest` in the room after it. Both keep their state meanwhile.
+    pub fn folded<T: Interact>(
+        mut self: Box<Self>,
+        button: Box<T>,
+        rest: impl IntoElement,
+    ) -> Box<Self> {
+        let button = button.on_press(|cx| cx.sent = Some(Rc::new(OpenMenuBar)));
+        self.unused = Some([button, rest.into_element()]);
+        self
+    }
 }
 
 impl Widget for MenuStrip {
@@ -494,8 +513,10 @@ impl Widget for MenuStrip {
             menus,
             title,
             menu,
+            unused,
             ..
         } = *self;
+        let shown_while = unused.is_some().then_some(ShownWhile::Used);
         let titles = menus
             .make(false, &cx.tree.app_name)
             .into_iter()
@@ -508,14 +529,22 @@ impl Widget for MenuStrip {
                     .label
                     .get_or_insert_with(|| item.text.as_str().into());
                 let on = element.interaction_mut();
+                on.shown_while = shown_while;
                 on.menus = Some(Rc::clone(&items));
                 on.opens = Some((Opens::BarMenu, opens(items, &menu)));
                 element
                     .disabled(item.disabled)
                     .access_key(item.access_key)
+                    .key_context("MenuBar")
                     .key(&item.text)
             });
+        let unused = unused.map(|parts| {
+            let mut whole = row(parts).align(Align::Center).grow(1.0).basis(0.0).key(0);
+            whole.interaction_mut().shown_while = Some(ShownWhile::Unused);
+            whole
+        });
         let mut bar = row([])
+            .children(unused)
             .children(titles.map(|title| -> Box<dyn Widget> { title }))
             .role("menu-bar")
             .look(look);
@@ -523,7 +552,7 @@ impl Widget for MenuStrip {
             menu_strip: true,
             ..interaction
         };
-        bar.key_context("MenuBar").into()
+        bar.into()
     }
 }
 

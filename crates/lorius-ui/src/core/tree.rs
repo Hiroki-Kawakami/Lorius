@@ -451,6 +451,7 @@ impl Tree {
                 appearance: state(Default::default()),
                 reduced_motion: state(false),
                 safe_area: state(Default::default()),
+                controls: state(Default::default()),
                 menu_bar_outside: state(false),
             },
             metrics: Metrics::default(),
@@ -1144,7 +1145,7 @@ impl Tree {
     /// Whether node `index` takes no part in its parent's flow.
     pub(crate) fn out_of_flow(&self, index: usize) -> bool {
         let node = self.node(index);
-        if node.marks.is_some() {
+        if node.marks.is_some() || self.is_hidden(index) {
             return true;
         }
         match node.kind {
@@ -1183,7 +1184,7 @@ impl Tree {
             let depth = path.len();
             let mut fallback = None;
             for &child in node.children.iter().rev() {
-                if tree.is_popover(child) {
+                if tree.is_popover(child) || tree.is_hidden(child) {
                     continue;
                 }
                 if visit(tree, child, point, path) {
@@ -1231,7 +1232,7 @@ impl Tree {
         fn visit(tree: &Tree, index: usize, point: Point, nearest: &mut Option<(f32, usize)>) {
             let node = tree.node(index);
             for &child in &node.children {
-                if tree.is_popover(child) {
+                if tree.is_popover(child) || tree.is_hidden(child) {
                     continue;
                 }
                 let node = tree.node(child);

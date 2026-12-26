@@ -225,7 +225,7 @@ What the system puts over the edges of a window, such as a title bar's buttons o
 - `scroll` and `collection` always pad their content, and scroll it under.
 - `covered_by` adds an area of one's own, such as a toolbar over a list.
 
-`window(…).content_title_bar(height)` gives the content the whole window. Put a `title_bar` at its top: it keeps clear of the system's buttons, and dragging it moves the window. On macOS the buttons are centered in that height, as far in from the left as from the top, but at most 19 points: in a higher title bar they stay near the corner. On Windows they are as high as the title bar, and their symbols are light or dark as its text is.
+`window(…).content_title_bar(height)` gives the content the whole window. Put a `title_bar` at its top: it keeps clear of the system's buttons, and dragging it moves the window. On macOS the buttons are centered in that height, as far in from the left as from the top, but at most 19 points: in a higher title bar they stay near the corner. On Windows they are as high as the title bar, and their symbols are light or dark as its text is. `WindowInfo::controls` tells how far they reach into it, for a layout that depends on that.
 
 ### Scrollbars
 
@@ -416,6 +416,8 @@ Elsewhere, `menu_strip` is a menu bar in the window without a look. It can be in
 - A press on a title opens its menu. While one is open, the pointer opens the next by coming on its title.
 - F10, or Alt alone, moves the keyboard to the bar and back. Arrows go through the menus, Enter or down opens one, and Escape leads back out.
 - Alt with the `access_key` of a title opens its menu; then the letter of an item is enough. Keys that are bound to something the focus handles come before that.
+
+`folded(button, rest)` has the bar show its titles only while it is used, and else a button that opens the first menu, with something after it. These stay as they are meanwhile: a text field among them keeps its text, and gets the focus back.
 
 A window has one menu bar of each kind.
 

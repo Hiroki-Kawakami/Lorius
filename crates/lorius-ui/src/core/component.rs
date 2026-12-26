@@ -17,7 +17,7 @@ use crate::core::geometry::SafeArea;
 use crate::core::keymap::AnyAction;
 use crate::core::state::{ComponentId, State};
 use crate::core::tree::Tree;
-use crate::platform::{Appearance, WindowOptions};
+use crate::platform::{Appearance, Controls, WindowOptions};
 
 /// A part of a window with state of its own. Its fields are what its parent gives it; place it
 /// with [`component`].
@@ -221,6 +221,8 @@ pub struct WindowInfo {
     /// Layout keeps clear of it with [`safe_area`](crate::ElementExt::safe_area) without
     /// running views again.
     pub safe_area: State<SafeArea>,
+    /// A [`title_bar`](crate::title_bar) keeps clear of them by itself.
+    pub controls: State<Controls>,
     /// Whether the system has a place outside of windows where it shows the menu bar of the app
     /// in front. [`outside_menu_bar`](crate::outside_menu_bar) puts one there.
     pub menu_bar_outside: State<bool>,

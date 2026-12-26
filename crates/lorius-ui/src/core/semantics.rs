@@ -11,6 +11,7 @@ use lorius_gfx::Rect;
 
 use crate::behavior::menu::MenuItem;
 use crate::core::focus::Focusable;
+use crate::core::menus::ShownWhile;
 use crate::core::popover::{Form, PopoverNode};
 use crate::core::style::Condition;
 use crate::core::tree::{Node, NodeKind, Tree};
@@ -99,7 +100,12 @@ impl Tree {
         }
         let mut children = Vec::new();
         for &child in &node.children {
-            self.describe_node(child, &mut children);
+            if self.node(child).on.shown_while != Some(ShownWhile::Unused) {
+                self.describe_node(child, &mut children);
+            } else if !self.is_hidden(child) {
+                // It is beside the menu bar rather than one of its menus.
+                self.describe_node(child, out);
+            }
         }
         let on = &node.on;
         let responds = on.on_click.is_some()

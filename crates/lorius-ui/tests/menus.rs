@@ -275,6 +275,123 @@ fn items_of_closed_menus_can_be_found_and_chosen() {
     }
 }
 
+struct Folded(Values);
+
+impl Component for Folded {
+    type State = NodeHandle;
+
+    fn init(&self, cx: &mut InitCx) -> NodeHandle {
+        cx.node_handle()
+    }
+
+    fn view(&self, search: &NodeHandle, cx: &mut ViewCx) -> Element {
+        let (typed, asked) = (self.0.field.clone(), search.clone());
+        let button = row([]).label("menu").size(20.0, 20.0);
+        let rest = text_input(cx.read(&self.0.field))
+            .label("search")
+            .track(search)
+            .on_change(move |text, _| typed.set(text.into()))
+            .size(100.0, 20.0);
+        let bar = menu_strip(menus(&self.0), title, |items| {
+            column([]).children(items.into_iter().map(line))
+        });
+        column([
+            bar.folded(button, rest),
+            row([]).label("page").height(100.0),
+            row([text("Find")])
+                .label("find")
+                .size(60.0, 20.0)
+                .on_press(|_| {}),
+        ])
+        .on_action(move |_: &New, _| asked.focus())
+    }
+}
+
+fn show_folded() -> (TestApp, Values) {
+    let values = Values {
+        done: state(String::new()),
+        field: state("some words".into()),
+    };
+    let mut app = open(Folded(values.clone()), 500.0, 400.0);
+    app.set_menu_bar_outside(false);
+    (app, values)
+}
+
+#[test]
+fn a_folded_bar_shows_its_titles_while_it_is_used() {
+    let (mut app, _) = show_folded();
+    app.find("'menu'").click();
+    assert!(is_open(&mut app, "File"));
+    assert_eq!(app.find("menu-item 'File'").frame().x, 0.0);
+    assert_eq!(app.count("'menu'") + app.count("'search'"), 0);
+    app.find("menu-item 'Edit'").hover();
+    assert!(is_open(&mut app, "Edit"));
+    app.key("escape");
+    app.key("escape");
+    assert_eq!(app.count("popover"), 0);
+    assert_eq!(app.count("'menu'") + app.count("'search'"), 2);
+
+    app.find("'menu'").click();
+    app.find("'page'").click();
+    assert_eq!(app.count("popover"), 0);
+    assert_eq!(app.count("'menu'"), 1);
+
+    app.key("f10");
+    assert_eq!(app.count("popover") + app.count("'menu'"), 0);
+    app.find("'page'").click();
+    assert_eq!(app.count("'menu'"), 1);
+
+    app.key("alt-d");
+    assert!(is_open(&mut app, "Device"));
+    app.key("p");
+    assert_eq!(app.count("'menu'"), 1);
+}
+
+#[test]
+fn what_a_folded_bar_stands_in_for_keeps_the_focus() {
+    let (mut app, values) = show_folded();
+    app.find("'search'").click();
+    app.key("mod-a");
+    app.key("f10");
+    app.key("right");
+    app.key("enter");
+    app.find("menu-item 'Cut'").click();
+    assert_eq!(values.field.get(), "");
+    assert_eq!(app.clipboard().as_deref(), Some("some words"));
+    assert!(app.find("'search'").is("focused"));
+
+    app.type_text("ab");
+    app.key("left");
+    app.type_text("c");
+    assert_eq!(values.field.get(), "acb");
+
+    app.key("f10");
+    app.key("mod-n");
+    assert!(app.find("'search'").is("focused"));
+
+    app.key("shift-tab");
+    assert!(app.find("'menu'").is("focused"));
+    app.key("enter");
+    assert!(is_open(&mut app, "File"));
+    app.key("escape");
+    app.key("escape");
+    assert!(app.find("'menu'").is("focused"));
+}
+
+#[test]
+fn items_of_a_folded_bar_can_be_found_and_chosen() {
+    let (mut app, values) = show_folded();
+    app.find("menu-item 'Scan'").click();
+    assert_eq!(values.done.get(), "scan");
+    let file = Operation::Click {
+        target: "menu-item 'File'".into(),
+        count: 1,
+        secondary: false,
+        held: String::new(),
+    };
+    assert!(app.try_run(&file).unwrap_err().contains("while"));
+}
+
 #[test]
 fn outside_the_window_it_takes_no_room() {
     let (mut app, _) = show(true);

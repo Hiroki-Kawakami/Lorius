@@ -99,9 +99,9 @@ pub enum Appearance {
 /// How far the system's window buttons reach into a title bar from its start and its end, with
 /// the room around them.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct Controls {
-    pub(crate) leading: f32,
-    pub(crate) trailing: f32,
+pub struct Controls {
+    pub leading: f32,
+    pub trailing: f32,
 }
 
 /// The buttons that scrollbars have at their ends.

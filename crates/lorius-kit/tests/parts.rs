@@ -12,7 +12,7 @@ use lorius_gfx::Rect;
 use lorius_kit::{
     Theme, TooltipExt, actions, badge, button, button_group, checkbox, choice, copy_menu, dialog,
     divider, float, icons, list_row, load_fonts, menu, menu_bar, meter, radio_group, segmented,
-    select, slider, switch, tab, tabs, text_area, text_field,
+    select, slider, switch, tab, tabs, text_area, text_field, title_bar,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -1093,6 +1093,79 @@ fn menus_of_the_bar_show_keys() {
         "Ctrl+Shift+P"
     };
     assert_eq!(app.count(&format!("text '{given}'")), 1);
+}
+
+struct Titled(bool);
+
+impl Component for Titled {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let theme = Theme::light();
+        cx.provide(theme.clone());
+        let mut bar = title_bar("Kit").trailing([button("Share").on_press(|_| {})]);
+        if self.0 {
+            bar = bar.menu(standard_menus());
+        }
+        column([bar.label("bar"), text_field("").label("field")]).text_style(theme.text)
+    }
+}
+
+fn show_titled(height: f32, menus: bool, controls: Controls) -> TestApp {
+    let mut app = TestApp::start(move |app| {
+        load_fonts(app).unwrap();
+        let options = window("Test").size(420.0, 260.0);
+        app.open(options.content_title_bar(height), Titled(menus));
+    });
+    app.set_menu_bar_outside(false);
+    app.set_controls(controls);
+    app
+}
+
+#[test]
+fn a_title_is_as_far_from_the_side_as_from_the_top() {
+    for (height, most) in [(32.0, 19.0), (44.0, 19.0), (80.0, 19.0)] {
+        let mut app = show_titled(height, false, Controls::default());
+        let title = app.find("text 'Kit'").frame();
+        assert_eq!(app.find("'field'").frame().y, height);
+        assert!((title.x - title.y.min(most)).abs() < 0.01, "{title:?}");
+        assert!((title.y - (height - title.height) / 2.0).abs() < 0.01);
+    }
+    let controls = Controls {
+        leading: 72.0,
+        trailing: 0.0,
+    };
+    let mut app = show_titled(44.0, false, controls);
+    assert_eq!(app.find("text 'Kit'").frame().x, 72.0);
+    let controls = Controls {
+        leading: 0.0,
+        trailing: 138.0,
+    };
+    let mut app = show_titled(44.0, false, controls);
+    let share = app.find("button 'Share'").frame();
+    assert!(share.x + share.width < 420.0 - 138.0);
+}
+
+#[test]
+fn a_title_bar_shows_menus_in_place_of_what_is_in_it() {
+    let mut app = show_titled(44.0, true, Controls::default());
+    let menu = app.find("button 'Menu'").frame();
+    assert_eq!((menu.x, menu.y), (11.0, 11.0));
+    assert!(app.find("text 'Kit'").frame().x > menu.x + menu.width);
+    app.find("button 'Menu'").click();
+    let file = app.find("menu-item 'File'");
+    let frame = file.frame();
+    assert_eq!((frame.x, frame.y), (11.0, 11.0));
+    assert!(app.find("menu-item 'File'").is("open"));
+    assert_eq!(app.count("text 'Kit'") + app.count("button 'Share'"), 0);
+    app.find("'field'").click();
+    assert_eq!(app.count("text 'Kit'") + app.count("button 'Share'"), 2);
+
+    app.set_menu_bar_outside(true);
+    assert_eq!(app.count("button 'Menu'"), 0);
+    assert_eq!(app.count("menu-item 'File'"), 1);
 }
 
 #[test]

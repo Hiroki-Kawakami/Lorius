@@ -78,6 +78,7 @@ pub struct Theme {
     /// Also of what a `select` opens.
     pub menu: MenuStyles,
     pub menu_bar: MenuBarStyles,
+    pub title_bar: TitleBarStyles,
     pub tooltip: Style,
     /// What shows the menus that parts have by themselves, such as that of a text field.
     pub menus: Menus,
@@ -184,6 +185,8 @@ pub struct Icons {
     pub submenu: Icon,
     /// In a tab that can be closed.
     pub close: Icon,
+    /// In a title bar, for the menus of the window.
+    pub menu: Icon,
 }
 
 /// How parts go from one look to another. With [`Motion::NONE`], they do at once.
@@ -292,8 +295,15 @@ pub struct MenuStyles {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MenuBarStyles {
     pub whole: Style,
-    /// The title of each menu.
+    /// The title of each menu, and the button that shows them in a title bar.
     pub item: Style,
+}
+
+/// Of what a title bar is made of.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TitleBarStyles {
+    pub whole: Style,
+    pub title: Style,
 }
 
 /// Of what a dialog is made of.
@@ -417,6 +427,7 @@ impl Theme {
                 open: icons::SELECTOR,
                 submenu: icons::CHEVRON_RIGHT,
                 close: icons::X,
+                menu: icons::MENU_2,
             },
             motion: Motions {
                 color: lasting(100),
@@ -448,6 +459,7 @@ impl Theme {
             float: Style::default(),
             menu: MenuStyles::default(),
             menu_bar: MenuBarStyles::default(),
+            title_bar: TitleBarStyles::default(),
             tooltip: Style::default(),
             menus: Menus::default(),
         };

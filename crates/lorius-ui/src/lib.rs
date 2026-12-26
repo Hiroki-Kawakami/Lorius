@@ -68,5 +68,7 @@ pub use core::style::{
     Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,
     Style, TextStyle, Visual, style,
 };
-pub use platform::{Appearance, Button, Key, Modifiers, PointerKind, WindowOptions, window};
+pub use platform::{
+    Appearance, Button, Controls, Key, Modifiers, PointerKind, WindowOptions, window,
+};
 pub use render::Painter;

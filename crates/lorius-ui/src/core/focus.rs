@@ -25,6 +25,7 @@ use crate::core::keymap::{
     FocusMenuBar, FocusNext, FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp,
     NextMenu, OpenItem, OpenMenu, OpenSubmenu, PreviousMenu, Quit, SelectAll,
 };
+use crate::core::menus::{BarUse, OpenMenuBar};
 use crate::core::state::{State, state};
 use crate::core::style::Condition;
 use crate::core::tree::{NodeKind, Tree};
@@ -253,7 +254,7 @@ impl Tree {
             out.push(index);
         }
         for &child in &node.children {
-            if !self.is_popover(child) {
+            if !self.is_popover(child) && !self.is_hidden(child) {
                 self.tab_order(child, out);
             }
         }
@@ -392,8 +393,13 @@ impl Tree {
             at = match self.how(index) {
                 Some(How::Menu(_)) => self.menu_return,
                 Some(_) => parent,
-                None if self.node(index).on.menu_strip => self.bar.and_then(|bar| bar.back),
-                None => parent.filter(|_| !self.is_popover(index)),
+                None => match self.bar.filter(|_| self.node(index).on.menu_strip) {
+                    Some(BarUse { back: None, .. }) => None,
+                    Some(BarUse {
+                        back: Some(back), ..
+                    }) if !self.path_to(back).contains(&index) => Some(back),
+                    _ => parent.filter(|_| !self.is_popover(index)),
+                },
             };
         }
     }
@@ -613,6 +619,8 @@ impl Tree {
             self.dismiss(submenu);
         } else if any.is::<FocusMenuBar>() {
             return self.toggle_bar();
+        } else if any.is::<OpenMenuBar>() {
+            return self.open_first_menu(cx);
         } else if any.is::<NextMenu>() {
             return self.step_title(true, cx);
         } else if any.is::<PreviousMenu>() {

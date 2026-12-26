@@ -296,7 +296,7 @@ fn draw_node(
             painter.origin = origin;
         }
         for &child in &node.children {
-            if !tree.is_popover(child) {
+            if !tree.is_popover(child) && !tree.is_hidden(child) {
                 visit(tree, child, painter, inherited);
             }
         }

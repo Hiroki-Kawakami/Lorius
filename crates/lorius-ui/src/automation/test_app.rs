@@ -15,7 +15,7 @@ use crate::core::cursor::Cursor;
 use crate::core::geometry::SafeArea;
 use crate::core::scrollbar::Scrollbars;
 use crate::platform::headless::Headless;
-use crate::platform::{Appearance, Event, Metrics, Platform, WindowOptions, window};
+use crate::platform::{Appearance, Controls, Event, Metrics, Platform, WindowOptions, window};
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -232,6 +232,11 @@ impl TestApp {
     /// Without it, that is as on the system the test runs on.
     pub fn set_menu_bar_outside(&mut self, outside: bool) {
         self.change(|metrics| metrics.menu_bar_outside = outside);
+    }
+
+    /// Has the buttons of the system reach so far into the title bar.
+    pub fn set_controls(&mut self, controls: Controls) {
+        self.change(|metrics| metrics.controls = controls);
     }
 
     /// Has the system lie over the edges of the window.
