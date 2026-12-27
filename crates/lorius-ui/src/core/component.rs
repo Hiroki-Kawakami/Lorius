@@ -10,6 +10,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use lorius_gfx::Size;
+
 use crate::core::app::{self, Token, WindowHandle};
 use crate::core::dialogs::Asked;
 use crate::core::element::{Built, Common, Element, Kind, Widget};
@@ -254,6 +256,12 @@ impl ViewCx<'_> {
 /// What a component can know of its window, as state to [`read`](ViewCx::read).
 #[derive(Clone)]
 pub struct WindowInfo {
+    /// Of all that elements can be in, in points. Until the window has opened, it is the size
+    /// that was asked for.
+    pub size: State<Size>,
+    /// How many pixels of the display there are to a point, along each side. Until the window
+    /// has opened, it is 1.
+    pub scale: State<f32>,
     pub appearance: State<Appearance>,
     /// Whether the user asks the system for less to move about. Nothing heeds it by itself.
     pub reduced_motion: State<bool>,
@@ -330,6 +338,11 @@ impl EventCx {
     /// Closes every window and ends the app once the handler returns, without asking them.
     pub fn quit(&mut self) {
         app::request_quit(false);
+    }
+
+    /// Puts `text` in the clipboard, in place of what is there, once the handler returns.
+    pub fn copy(&mut self, text: impl Into<String>) {
+        app::request_copy(text.into());
     }
 
     /// Has the app be in `language`, or for `None` in the one the user has the system in, once the

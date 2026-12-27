@@ -795,6 +795,40 @@ fn windows_open_close_and_may_refuse() {
 }
 
 #[test]
+fn handlers_put_text_in_the_clipboard() {
+    let mut app = show((), |_, _, _| {
+        column([
+            button("Copy", |cx| cx.copy("first")),
+            row([])
+                .label("ground")
+                .size(50.0, 20.0)
+                .on_drag(|drag, cx| cx.copy(format!("at {}", drag.position.x))),
+        ])
+    });
+    app.find("button 'Copy'").click();
+    assert_eq!(app.clipboard().as_deref(), Some("first"));
+    app.find("'ground'").drag(10.0, 0.0);
+    assert_eq!(app.clipboard().as_deref(), Some("at 35"));
+}
+
+#[test]
+fn the_size_and_scale_of_the_window_reach_views() {
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&sizes);
+    let mut app = show((), move |_, _, cx| {
+        let window = cx.window();
+        let (size, scale) = (cx.read(&window.size), cx.read(&window.scale));
+        seen.borrow_mut().push(size.width);
+        text(format!("{} by {} at {scale}", size.width, size.height))
+    });
+    assert_eq!(app.find("text").name(), "300 by 200 at 2");
+    app.resize(400.0, 150.0);
+    app.set_scale(1.5);
+    assert_eq!(app.find("text").name(), "400 by 150 at 1.5");
+    assert!(!sizes.borrow().contains(&0.0));
+}
+
+#[test]
 fn the_appearance_reaches_views() {
     let mut app = show((), |_, _, cx| {
         let appearance = cx.window().appearance;

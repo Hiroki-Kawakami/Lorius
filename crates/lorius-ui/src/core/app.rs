@@ -33,6 +33,7 @@ enum Request {
     Open(NewWindow, WindowHandle, Token),
     Activate(Token),
     Close(Token),
+    Copy(String),
     Language(Option<String>),
     Quit { ask: bool },
 }
@@ -55,6 +56,10 @@ pub(crate) fn request_activate(token: Token) {
 
 pub(crate) fn request_close(token: Token) {
     request(Request::Close(token));
+}
+
+pub(crate) fn request_copy(text: String) {
+    request(Request::Copy(text));
 }
 
 pub(crate) fn request_language(language: Option<&str>) {
@@ -528,6 +533,7 @@ impl Runtime {
                     }
                     Request::Activate(token) => self.activate(platform, &token),
                     Request::Close(token) => self.close_named(platform, &token),
+                    Request::Copy(text) => platform.write_clipboard(&text),
                     Request::Language(language) => {
                         self.language = language;
                         self.choose_language(platform);

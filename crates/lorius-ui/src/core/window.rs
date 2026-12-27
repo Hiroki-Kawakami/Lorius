@@ -240,6 +240,7 @@ impl Window {
             .filter(|action| platform.performs(*action))
             .filter(|action| options.resizable || !sizes.contains(action))
             .collect();
+        tree.window.size.set(options.size);
         tree.show(component, key);
         let given = options.title.clone();
         if let Some(title) = tree.title.take() {
@@ -592,6 +593,8 @@ impl Window {
         if metrics == self.tree.metrics {
             return true;
         }
+        self.tree.window.size.set(metrics.size);
+        self.tree.window.scale.set(metrics.scale);
         self.tree.window.appearance.set(metrics.appearance);
         self.tree.window.reduced_motion.set(metrics.reduced_motion);
         self.tree.window.safe_area.set(metrics.safe_area);

@@ -262,6 +262,11 @@ impl TestApp {
         self.change(|metrics| metrics.size = Size { width, height });
     }
 
+    /// Has the display have `scale` pixels to a point. Without it, that is 2.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.change(|metrics| metrics.scale = scale);
+    }
+
     pub fn set_appearance(&mut self, appearance: Appearance) {
         self.change(|metrics| metrics.appearance = appearance);
     }

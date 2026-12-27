@@ -55,6 +55,7 @@ fn main() -> lorius::gfx::Result<()> {
 
   What is placed again where it was, with nothing set on the clone, is not built again, nor do the views of components in it run. This keeps a view cheap that runs often around much content, such as while the user drags the edge of a panel. It is built again when something it read or found while it was built changes.
 - `provide` and `find` hand a value, such as a theme, to every component below. `find` gives it in an `Rc`, so a large one is not copied. What found a value follows it when another is provided, also below a component that is the `same`.
+- `cx.window()` holds states of the window: its `size` in points, the `scale` of the display in pixels for each point, whether it is light or dark, and more. In a dialog they are those of the window it belongs to. A view that reads the size runs with every step as the user resizes the window.
 - `InitCx::inbox` returns a `Sender` for other threads. `InitCx::interval` runs something in regular time. Both run before a frame.
 - `State::from_source` makes a state of a value kept elsewhere, by implementing `Source`.
 
@@ -578,6 +579,12 @@ column([text(&device.name), text(&device.address)]).selectable()
 - The selection goes when something else is pressed, when a field gets the focus and when one of its texts changes.
 - In a collection, what is selected stays in one item, and `mod-a` from outside leaves items out. The selection goes when its item is scrolled so far away that the collection drops it.
 - `selection` sets the color behind it, for all text inside the element it is set on.
+
+A handler puts text of its own in the clipboard with `cx.copy`:
+
+```rust
+button("Copy address").on_press(move |cx| cx.copy(&address))
+```
 
 ## Popovers and dialogs
 

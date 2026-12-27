@@ -565,6 +565,8 @@ impl Tree {
             dirty: Rc::default(),
             requests: Rc::default(),
             window: WindowInfo {
+                size: state(Default::default()),
+                scale: state(1.0),
                 appearance: state(Default::default()),
                 reduced_motion: state(false),
                 safe_area: state(Default::default()),
