@@ -213,7 +213,10 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
-            self.send(WindowEvent::PointerLeft);
+            // AppKit also tells this when a panel comes or goes under a mouse that rests.
+            if !cursor::is_over_any(self.mtm(), *self.ivars()) {
+                self.send(WindowEvent::PointerLeft);
+            }
         }
 
         // AppKit would show the arrow.

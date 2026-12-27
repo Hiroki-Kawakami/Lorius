@@ -272,8 +272,10 @@ impl<K: Clone + 'static> Widget for Tab<K> {
 
         let mut shown: Vec<Element> = Vec::new();
         shown.extend(self.icon.map(|shown| -> Element { icon(shown) }));
-        let name = text(&self.name).max_lines(1).shrink(1.0);
-        shown.push(if marked { name.grow(1.0) } else { name });
+        if !self.name.is_empty() {
+            let name = text(&self.name).max_lines(1).shrink(1.0);
+            shown.push(if marked { name.grow(1.0) } else { name });
+        }
         let content = row([])
             .children(shown)
             .padding_insets(inside)

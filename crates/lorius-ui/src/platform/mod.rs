@@ -186,8 +186,8 @@ pub(crate) struct MenuEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Panel {
     /// Drawn by the app alone, never taking the keyboard, and just above `over`: the window or
-    /// a dialog of it.
-    Popover { over: WindowId },
+    /// a dialog of it. Unless it `takes_pointer`, that reaches what is behind it.
+    Popover { over: WindowId, takes_pointer: bool },
     /// In the system's frame, for the user to move and close.
     Dialog { title: String },
     /// In the system's frame, staying where it is and without a close button.
@@ -390,6 +390,7 @@ pub(crate) enum WindowEvent {
     /// makes it one, but before the finger lifts.
     #[cfg_attr(not(windows), allow(dead_code))]
     Gesture(Gesture),
+    /// The mouse is over neither the window nor any panel of it.
     PointerLeft,
     KeyDown(KeyEvent),
     /// A key that the system has a use for if the window has none, which it tells in the cell.

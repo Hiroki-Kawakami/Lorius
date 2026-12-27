@@ -107,12 +107,15 @@ impl OpenWindow {
     ) -> Self {
         let closable = matches!(panel, Panel::Dialog { .. });
         let mut open = match panel {
-            Panel::Popover { .. } => {
+            Panel::Popover { takes_pointer, .. } => {
                 let style = NSWindowStyleMask::Borderless;
                 let open = Self::with_style(mtm, id, size, style, false);
                 open.window.setOpaque(false);
                 open.window.setBackgroundColor(Some(&NSColor::clearColor()));
                 open.window.setHasShadow(false);
+                if !takes_pointer {
+                    open.window.setIgnoresMouseEvents(true);
+                }
                 open
             }
             Panel::Dialog { title } | Panel::Alert { title } => {

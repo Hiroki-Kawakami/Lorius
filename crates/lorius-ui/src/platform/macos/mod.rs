@@ -155,7 +155,7 @@ impl Platform for System {
             return id;
         };
         let under = match panel {
-            Panel::Popover { over } => native(over),
+            Panel::Popover { over, .. } => native(over),
             _ => None,
         };
         let mut open = OpenWindow::new_panel(self.mtm, id, (parent, &over), frame.size(), panel);

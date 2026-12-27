@@ -860,6 +860,31 @@ fn tabs_keep_room_for_what_they_show() {
     assert_eq!(value.as_deref(), Some("unsaved"));
 }
 
+struct IconTabs;
+
+impl Component for IconTabs {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        let shown = icons::DEVICE_FLOPPY;
+        column([tabs(
+            0,
+            [tab(0, "").icon(shown), tab(1, "Both").icon(shown)],
+        )])
+    }
+}
+
+#[test]
+fn a_tab_without_a_name_has_no_room_for_one() {
+    let mut app = open(IconTabs, 400.0, 60.0);
+    assert_eq!(app.count("tab"), 2);
+    let both = app.find("tab 'Both'").frame();
+    // The icon between the paddings, right before the other tab.
+    assert!((both.x - 34.0).abs() < 0.01, "{}", both.x);
+}
+
 #[test]
 fn tabs_are_closed_with_their_button() {
     let tabbed = Tabbed::new();

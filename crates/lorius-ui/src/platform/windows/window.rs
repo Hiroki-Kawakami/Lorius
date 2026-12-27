@@ -47,6 +47,7 @@ pub(super) enum Kind {
     },
     Popover {
         parent: WindowId,
+        takes_pointer: bool,
     },
     Dialog {
         parent: WindowId,
@@ -58,7 +59,7 @@ impl Kind {
     pub(super) fn parent(self) -> Option<WindowId> {
         match self {
             Self::Window { .. } => None,
-            Self::Popover { parent } | Self::Dialog { parent, .. } => Some(parent),
+            Self::Popover { parent, .. } | Self::Dialog { parent, .. } => Some(parent),
         }
     }
 
@@ -241,8 +242,14 @@ pub(super) fn open_panel(
     // Owned windows stay above their owner, whichever is active, and go with it: a dialog is not
     // owned by another one that may close first.
     let (kind, title, styles, owner) = match panel {
-        Panel::Popover { over: under } => (
-            Kind::Popover { parent },
+        Panel::Popover {
+            over: under,
+            takes_pointer,
+        } => (
+            Kind::Popover {
+                parent,
+                takes_pointer,
+            },
             String::new(),
             (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, popup),
             native(under).unwrap_or(over),

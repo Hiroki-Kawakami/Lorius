@@ -1591,6 +1591,7 @@ impl Window {
                             let dialog = dialog.and_then(|dialog| self.overlay_of(dialog));
                             Panel::Popover {
                                 over: dialog.map_or(self.id, |dialog| dialog.id),
+                                takes_pointer: !self.tree.is_hint(popover),
                             }
                         }
                         Form::Dialog {

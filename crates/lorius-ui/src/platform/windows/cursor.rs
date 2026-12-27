@@ -55,9 +55,29 @@ pub(super) fn set(id: WindowId, cursor: Cursor) {
 /// Whether the mouse itself is over the content of `hwnd`, which it is not where input is
 /// simulated, or is held from there on.
 fn has_pointer(id: WindowId, hwnd: HWND, kind: Kind) -> bool {
-    if unsafe { GetCapture() } == hwnd {
-        return true;
-    }
+    let held = unsafe { GetCapture() } == hwnd;
+    held || is_over(id, hwnd, kind)
+}
+
+/// Whether the mouse itself is over the content of the window `id` is or is of, or of a panel
+/// of that.
+pub(super) fn is_over_any(id: WindowId) -> bool {
+    let windows: Vec<_> = WINDOWS.with_borrow(|windows| {
+        let whole = windows.get(&id).and_then(|open| open.kind.parent());
+        let whole = whole.unwrap_or(id);
+        let of_it = windows
+            .iter()
+            .filter(|&(&id, open)| id == whole || open.kind.parent() == Some(whole));
+        of_it
+            .map(|(&id, open)| (id, open.hwnd, open.kind))
+            .collect()
+    });
+    windows
+        .into_iter()
+        .any(|(id, hwnd, kind)| is_over(id, hwnd, kind))
+}
+
+fn is_over(id: WindowId, hwnd: HWND, kind: Kind) -> bool {
     let mut at = POINT::default();
     if unsafe { GetCursorPos(&mut at) }.is_err() || unsafe { WindowFromPoint(at) } != hwnd {
         return false;

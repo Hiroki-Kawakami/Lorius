@@ -162,6 +162,17 @@ fn handle(
 ) -> Option<LRESULT> {
     match message {
         WM_NCCALCSIZE => return Some(content_of_frame(id, hwnd, kind, wparam, lparam)),
+        WM_NCHITTEST
+            if matches!(
+                kind,
+                Kind::Popover {
+                    takes_pointer: false,
+                    ..
+                }
+            ) =>
+        {
+            return Some(LRESULT(HTTRANSPARENT as isize));
+        }
         WM_NCHITTEST => return Some(LRESULT(part_at(id, hwnd, kind, lparam) as isize)),
         WM_GETMINMAXINFO => {
             limit_size(hwnd, kind, unsafe { &mut *(lparam.0 as *mut MINMAXINFO) });
@@ -305,7 +316,12 @@ fn mouse(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             let at = in_content(id, point_of(lparam));
             send(id, WindowEvent::PointerMoved(Pointer::mouse(at)));
         }
-        WM_MOUSELEAVE => send(id, WindowEvent::PointerLeft),
+        // Also sent when a panel comes under a mouse that rests.
+        WM_MOUSELEAVE => {
+            if !cursor::is_over_any(id) {
+                send(id, WindowEvent::PointerLeft);
+            }
+        }
         WM_CAPTURECHANGED => {
             if MOUSE_HELD.replace(0) != 0 {
                 let mut at = POINT::default();
