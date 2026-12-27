@@ -422,8 +422,10 @@ impl Pass<'_> {
                     width: most.min(window.width),
                     ..window
                 };
-                let mut size = self.measure(content, Offer::within(room), reach);
+                let offer = Offer::within(room);
+                let mut size = self.measure(content, offer, reach);
                 size.width = own.unwrap_or(size.width.max(least)).min(window.width);
+                size.height = self.height_at(content, size.width, offer, reach);
                 if !placed && !is_alert {
                     moved = self.tree.step_aside(window, size);
                 }
@@ -443,7 +445,8 @@ impl Pass<'_> {
                     self.tree
                         .screen
                         .unwrap_or(Rect::new(0.0, 0.0, window.width, window.height));
-                let mut size = self.measure(content, Offer::within(area.size()), Reach::default());
+                let offer = Offer::within(area.size());
+                let mut size = self.measure_alone(content, offer, Reach::default());
                 let how = self.tree.how(index);
                 let holder = self.tree.node(index).parent;
                 let frame = match anchor {
@@ -457,6 +460,8 @@ impl Pass<'_> {
                             .map_or_else(Rect::default, |anchor| self.tree.frame_in_window(anchor));
                         if fit_width {
                             size.width = size.width.max(anchor.width).min(area.width);
+                            let reach = Reach::default();
+                            size.height = self.height_at(content, size.width, offer, reach);
                         }
                         match how {
                             Some(How::Hint) => anchor.x += (anchor.width - size.width) / 2.0,

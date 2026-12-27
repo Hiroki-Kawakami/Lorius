@@ -109,6 +109,86 @@ fn room_left_goes_to_those_that_grow() {
 }
 
 #[test]
+fn what_grows_stays_within_its_limits() {
+    let test = Test::new(200.0, 20.0, |_, _| {
+        row([
+            row([]).label("a").grow(1.0).max_width(30.0),
+            row([]).label("b").grow(1.0),
+            row([]).label("c").basis(0.0).grow(1.0).min_width(100.0),
+        ])
+    });
+    let across = |label: &str| (test.frame(label).x, test.frame(label).width);
+    assert_eq!(across("a"), (0.0, 30.0));
+    assert_eq!(across("b"), (30.0, 70.0));
+    assert_eq!(across("c"), (100.0, 100.0));
+
+    let test = Test::new(20.0, 100.0, |_, _| {
+        let limited = row([]).label("limited").grow(1.0).max_height(30.0);
+        column([limited]).justify(Justify::End)
+    });
+    assert_eq!(test.frame("limited"), Rect::new(0.0, 70.0, 20.0, 30.0));
+}
+
+/// Text beside a box 20 wide, with the room that is left.
+fn beside_a_box() -> Rc<Flex> {
+    let text = words("one two three").basis(0.0).grow(1.0);
+    row([boxed("box", 20.0, 5.0), text]).label("line")
+}
+
+#[test]
+fn a_row_is_as_high_as_what_grew_in_it() {
+    let heights = |make: fn() -> Element| {
+        [100.0, 65.0].map(|width| {
+            let test = Test::new(width, 100.0, move |_, _| make());
+            assert_eq!(test.frame("after").y, test.frame("line").height);
+            test.frame("line").height
+        })
+    };
+    let direct = || column([beside_a_box(), words("after")]).into_element();
+    assert_eq!(heights(direct), [12.0, 24.0]);
+    let nested = || {
+        let inside = column([row([column([beside_a_box()]).grow(1.0)])]);
+        column([inside, words("after")]).into_element()
+    };
+    assert_eq!(heights(nested), [12.0, 24.0]);
+    let scrolled = || {
+        let content = column([beside_a_box(), words("after")]);
+        scroll(Direction::Column, content).into_element()
+    };
+    assert_eq!(heights(scrolled), [12.0, 24.0]);
+}
+
+#[test]
+fn a_row_in_what_is_as_wide_as_it_wants_is_measured_at_that_width() {
+    let sized = |width: f32| {
+        let wide = boxed("wide", width, 5.0);
+        column([wide.into_element(), beside_a_box().into_element()]).label("whole")
+    };
+    for (width, height) in [(90.0, 12.0), (65.0, 24.0)] {
+        let test = Test::new(300.0, 100.0, move |_, _| {
+            column([sized(width), column([]).label("after")]).align(Align::Start)
+        });
+        assert_eq!(test.frame("line").width, width);
+        assert_eq!(test.frame("line").height, height);
+        assert_eq!(test.frame("after").y, 5.0 + height);
+
+        let test = Test::new(300.0, 100.0, move |_, _| {
+            row([sized(width).absolute(Edges {
+                left: Some(0.0),
+                top: Some(0.0),
+                ..Edges::default()
+            })])
+        });
+        assert_eq!(test.frame("whole").height, 5.0 + height);
+
+        let test = Test::new(300.0, 100.0, move |_, _| {
+            row([popover_at(Default::default(), sized(width))])
+        });
+        assert_eq!(test.frame("whole").height, 5.0 + height);
+    }
+}
+
+#[test]
 fn children_align_and_justify() {
     let test = Test::new(100.0, 40.0, |_, _| {
         row([

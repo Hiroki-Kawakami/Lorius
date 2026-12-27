@@ -26,6 +26,8 @@ const ICON_TO_TEXT: f32 = 7.0 / 6.0;
 pub(crate) struct Offer {
     pub(crate) width: Option<f32>,
     pub(crate) height: Option<f32>,
+    /// Whether the node will be as wide as `width` and not only at most.
+    pub(crate) fills_width: bool,
 }
 
 impl Offer {
@@ -33,6 +35,14 @@ impl Offer {
         Self {
             width: Some(size.width),
             height: Some(size.height),
+            fills_width: false,
+        }
+    }
+
+    pub(crate) fn filling(size: Size) -> Self {
+        Self {
+            fills_width: true,
+            ..Self::within(size)
         }
     }
 
@@ -41,10 +51,12 @@ impl Offer {
             Direction::Row => Self {
                 width: main,
                 height: cross,
+                fills_width: false,
             },
             Direction::Column => Self {
                 width: cross,
                 height: main,
+                fills_width: false,
             },
         }
     }
@@ -55,7 +67,14 @@ impl Offer {
 #[derive(Default)]
 pub(crate) struct Measured {
     layout: u64,
-    sizes: Vec<(Offer, Reach, Size)>,
+    sizes: Vec<(Offer, Reach, Answer)>,
+}
+
+#[derive(Clone, Copy)]
+struct Answer {
+    size: Size,
+    /// The height may be another once the width is settled.
+    is_open: bool,
 }
 
 fn clamp(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
@@ -90,6 +109,49 @@ fn fixed(direction: Direction, layout: &Layout) -> (Option<f32>, Option<f32>) {
     }
 }
 
+/// A child in a line that takes some of the room left.
+struct Growing {
+    at: usize,
+    base: f32,
+    weight: f32,
+    limits: (Option<f32>, Option<f32>),
+}
+
+impl Growing {
+    fn within_limits(&self, main: f32) -> f32 {
+        clamp(main, self.limits.0, self.limits.1)
+    }
+}
+
+/// Makes those that are `growing` fill `room` with the others in `mains`, and returns what is
+/// left of it. What one cannot take for its limits, the others do.
+fn share(room: f32, mut growing: Vec<Growing>, mains: &mut [f32]) -> f32 {
+    while !growing.is_empty() {
+        let (mut taken, mut weights) = (mains.iter().sum::<f32>(), 0.0);
+        for one in &growing {
+            taken += one.base - mains[one.at];
+            weights += one.weight;
+        }
+        let left = (room - taken).max(0.0);
+        let shared = |one: &Growing| one.base + left * one.weight / weights;
+        let past = |one: &Growing| one.within_limits(shared(one)) - shared(one);
+        let off: f32 = growing.iter().map(past).sum();
+        for one in &growing {
+            mains[one.at] = one.within_limits(shared(one));
+        }
+        if off == 0.0 {
+            return 0.0;
+        }
+        let count = growing.len();
+        // Those at the other limit may leave it once these are settled.
+        growing.retain(|one| past(one) == 0.0 || (past(one) > 0.0) != (off > 0.0));
+        if growing.len() == count {
+            break;
+        }
+    }
+    room - mains.iter().sum::<f32>()
+}
+
 /// The room for a picture of size `own` in its shape: as `layout` sets it, or else its own but
 /// for the most `layout` allows.
 fn image_size(own: Size, layout: &Layout, padding: Insets) -> Size {
@@ -118,6 +180,8 @@ pub(crate) struct Pass<'a> {
     pub(crate) shaper: &'a mut dyn Shaper,
     /// Whether a scroller moved after it was placed.
     pub(crate) scrolled: bool,
+    /// Whether anything measured since this was last cleared has a height that is open.
+    is_open: bool,
 }
 
 impl Tree {
@@ -135,6 +199,7 @@ impl Tree {
             tree: self,
             shaper,
             scrolled: false,
+            is_open: false,
         };
         if let Some(root) = pass.tree.root {
             let frame = Rect::new(0.0, 0.0, size.width, size.height);
@@ -208,13 +273,52 @@ impl<'p> Pass<'p> {
             .sizes
             .iter()
             .find(|(o, r, _)| *o == offer && *r == reach);
-        if let Some(&(_, _, size)) = known {
-            return size;
+        if let Some(&(_, _, answer)) = known {
+            self.is_open |= answer.is_open;
+            return answer.size;
         }
+        let around = std::mem::take(&mut self.is_open);
         let size = self.measure_anew(index, offer, reach);
-        let measured = &mut self.tree.node_mut(index).measured;
-        measured.sizes.push((offer, reach, size));
+        let node = self.tree.node_mut(index);
+        let is_open = self.is_open && !offer.fills_width && node.layout.width.is_none();
+        node.measured
+            .sizes
+            .push((offer, reach, Answer { size, is_open }));
+        self.is_open = around | is_open;
         size
+    }
+
+    /// How high node `index`, which is measured with `offer`, is once it is `width` wide.
+    pub(crate) fn height_at(
+        &mut self,
+        index: usize,
+        width: f32,
+        offer: Offer,
+        reach: Reach,
+    ) -> f32 {
+        let around = std::mem::take(&mut self.is_open);
+        let mut height = self.measure(index, offer, reach).height;
+        if self.is_open {
+            let settled = Offer {
+                width: Some(width),
+                fills_width: true,
+                ..offer
+            };
+            height = self.measure(index, settled, reach).height;
+        }
+        self.is_open = around;
+        height
+    }
+
+    /// As [`measure`](Self::measure), for what will be as wide as it wants to be.
+    pub(crate) fn measure_alone(&mut self, index: usize, offer: Offer, reach: Reach) -> Size {
+        let around = self.is_open;
+        let width = self.measure(index, offer, reach).width;
+        self.is_open = around;
+        Size {
+            width,
+            height: self.height_at(index, width, offer, reach),
+        }
     }
 
     fn measure_anew(&mut self, index: usize, offer: Offer, reach: Reach) -> Size {
@@ -231,6 +335,7 @@ impl<'p> Pass<'p> {
         let room = Offer {
             width: offer_w.map(|w| (w - padding.horizontal()).max(0.0)),
             height: offer_h.map(|h| (h - padding.vertical()).max(0.0)),
+            fills_width: offer.fills_width || layout.width.is_some(),
         };
         let mut min_height = layout.min_height;
         let content = match &self.tree.node(index).kind {
@@ -275,6 +380,7 @@ impl<'p> Pass<'p> {
             NodeKind::Arranged(arrange) => {
                 let arrange = Rc::clone(arrange);
                 let mut children = self.arranged_children(index, inner, Rect::default());
+                children.fills_width = room.fills_width;
                 arrange.measure(room.width, room.height, &mut children)
             }
             &NodeKind::Scroll(way) => self.measure_scroll(index, way, room),
@@ -371,10 +477,12 @@ impl<'p> Pass<'p> {
             nodes,
             inner,
             content,
+            fills_width: true,
         }
     }
 
-    /// The size of the children together, taking what they want, shrunk to fit.
+    /// The size of the children together, taking what they want, shrunk to fit. In a row that
+    /// fills its room, the height is with the room left shared.
     fn measure_children(
         &mut self,
         index: usize,
@@ -393,8 +501,14 @@ impl<'p> Pass<'p> {
             direction,
             main_room,
             cross_room,
+            fills_width: room.fills_width,
         };
-        let (mains, _) = self.main_sizes(&line, &children, &reaches, false);
+        let grow = direction == Direction::Row && room.fills_width;
+        let (mains, free) = self.main_sizes(&line, &children, &reaches, grow);
+        let grows = |&child: &usize| self.tree.node(child).layout.grow.unwrap_or(0.0) > 0.0;
+        if direction == Direction::Row && !grow && free > 0.0 && children.iter().any(grows) {
+            self.is_open = true;
+        }
         let (mut main, mut cross) = (0.0f32, 0.0f32);
         for ((&child, &reach), &wanted) in children.iter().zip(&reaches).zip(&mains) {
             let (child_main, child_cross) = self.cross_size(&line, child, reach, wanted);
@@ -407,8 +521,8 @@ impl<'p> Pass<'p> {
     }
 
     /// The main sizes of children, as in CSS flex: what each wants, then room left shared by
-    /// `grow` (if `grow`) and room missing taken by `shrink`, down to their minimums. Also the
-    /// room left over.
+    /// `grow` (if `grow`) and room missing taken by `shrink`, within their limits. Also the room
+    /// left over.
     fn main_sizes(
         &mut self,
         line: &Line,
@@ -436,21 +550,44 @@ impl<'p> Pass<'p> {
             } else {
                 line.cross_room
             };
-            let size = self.measure(child, Offer::along(direction, None, cross), reach);
-            mains.push(axes(direction, size).0);
+            let offer = Offer {
+                fills_width: direction == Direction::Column && self.stretches_across(line, child),
+                ..Offer::along(direction, None, cross)
+            };
+            mains.push(if direction == Direction::Column && !stretched {
+                self.measure_alone(child, offer, reach).height
+            } else {
+                axes(direction, self.measure(child, offer, reach)).0
+            });
+        }
+        let of = |child: usize| &self.tree.node(child).layout;
+        let limits = |child: usize| match direction {
+            Direction::Row => (of(child).min_width, of(child).max_width),
+            Direction::Column => (of(child).min_height, of(child).max_height),
+        };
+        for (main, &child) in mains.iter_mut().zip(children) {
+            let (min, max) = limits(child);
+            *main = clamp(*main, min, max);
         }
         let Some(room) = line.main_room else {
             return (mains, 0.0);
         };
         let gaps = gap * children.len().saturating_sub(1) as f32;
         let mut free = room - mains.iter().sum::<f32>() - gaps;
-        let of = |child: usize| &self.tree.node(child).layout;
-        let grows: f32 = children.iter().map(|&c| of(c).grow.unwrap_or(0.0)).sum();
-        if free > 0.0 && grow && grows > 0.0 {
-            for (main, &child) in mains.iter_mut().zip(children) {
-                *main += free * of(child).grow.unwrap_or(0.0) / grows;
+        if free > 0.0 && grow {
+            let growing = children.iter().enumerate().filter_map(|(at, &child)| {
+                let weight = of(child).grow.filter(|&weight| weight > 0.0)?;
+                Some(Growing {
+                    at,
+                    base: of(child).basis.unwrap_or(mains[at]),
+                    weight,
+                    limits: limits(child),
+                })
+            });
+            let growing: Vec<Growing> = growing.collect();
+            if !growing.is_empty() {
+                free = share(room - gaps, growing, &mut mains);
             }
-            free = 0.0;
         } else if free < 0.0 {
             let mut weights: Vec<f32> = children
                 .iter()
@@ -465,10 +602,7 @@ impl<'p> Pass<'p> {
                 }
                 let missing = std::mem::take(&mut free);
                 for ((main, &child), weight) in mains.iter_mut().zip(children).zip(&mut weights) {
-                    let min = match direction {
-                        Direction::Row => of(child).min_width,
-                        Direction::Column => of(child).min_height,
-                    };
+                    let (min, _) = limits(child);
                     let wanted = *main + missing * *weight / shrinks;
                     *main = clamp(wanted, min, None);
                     if *main > wanted {
@@ -479,6 +613,14 @@ impl<'p> Pass<'p> {
             }
         }
         (mains, free)
+    }
+
+    /// Whether `child` is as wide as `line`, a column, and that as its room.
+    fn stretches_across(&self, line: &Line, child: usize) -> bool {
+        let around = self.tree.node(line.index).layout.align;
+        let layout = &self.tree.node(child).layout;
+        let align = layout.align_self.or(around).unwrap_or_default();
+        line.fills_width && align == Align::Stretch && layout.aspect_ratio.is_none()
     }
 
     /// The main and cross size of `child` once its main size is `main`. An aspect ratio that
@@ -501,7 +643,10 @@ impl<'p> Pass<'p> {
                 _ => (main, cross),
             };
         }
-        let offer = Offer::along(direction, Some(main), line.cross_room);
+        let offer = Offer {
+            fills_width: direction == Direction::Row || self.stretches_across(line, child),
+            ..Offer::along(direction, Some(main), line.cross_room)
+        };
         let size = self.measure(child, offer, reach);
         (main, axes(direction, size).1)
     }
@@ -588,6 +733,7 @@ impl<'p> Pass<'p> {
             direction,
             main_room: Some(content_main),
             cross_room: Some(content_cross),
+            fills_width: true,
         };
         let (align, justify, gap) = {
             let layout = &self.tree.node(index).layout;
@@ -694,8 +840,9 @@ impl<'p> Pass<'p> {
         let offer = Offer {
             width: width.or(Some(content.width)),
             height: height.or(Some(content.height)),
+            fills_width: width.is_some(),
         };
-        let wanted = self.measure(child, offer, reach);
+        let wanted = self.measure_alone(child, offer, reach);
         let width = width.unwrap_or(wanted.width);
         let height = height.unwrap_or(wanted.height);
         let at = |start: Option<f32>, end: Option<f32>, room: f32, size: f32| match (start, end) {
@@ -719,4 +866,6 @@ struct Line {
     direction: Direction,
     main_room: Option<f32>,
     cross_room: Option<f32>,
+    /// Whether the line is as wide as the room.
+    fills_width: bool,
 }

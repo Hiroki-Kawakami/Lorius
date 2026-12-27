@@ -161,6 +161,7 @@ impl Transform {
             return Offer {
                 width: None,
                 height: None,
+                fills_width: false,
             };
         }
         let (sin, _) = self.sin_cos();
@@ -176,6 +177,7 @@ impl Transform {
         Offer {
             width: before(width, self.scale[0]),
             height: before(height, self.scale[1]),
+            fills_width: room.fills_width && sin == 0.0 && self.scale[0] != 0.0,
         }
     }
 
@@ -428,8 +430,13 @@ impl Pass<'_> {
             return Size::default();
         };
         let offer = transform.room_inside(room);
-        let size = self.measure(child, offer, transform.reach_inside(inner));
-        transform.room_for(size)
+        let reach = transform.reach_inside(inner);
+        let is_level = transform.sin_cos().0 == 0.0;
+        transform.room_for(if is_level {
+            self.measure(child, offer, reach)
+        } else {
+            self.measure_alone(child, offer, reach)
+        })
     }
 
     pub(crate) fn place_transformed(

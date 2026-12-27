@@ -237,6 +237,7 @@ impl Pass<'_> {
             },
             Direction::Row => Offer {
                 width: None,
+                fills_width: false,
                 ..room
             },
         };
@@ -264,6 +265,7 @@ impl Pass<'_> {
             let beside = Offer {
                 width: less(room.width, bars.horizontal()),
                 height: less(room.height, bars.vertical()),
+                fills_width: room.fills_width,
             };
             let wanted = self.scrolled_size(index, way, beside);
             Size {
@@ -290,7 +292,7 @@ impl Pass<'_> {
         let (inner, size, content) = loop {
             let padding = self.tree.node(index).padding;
             let inner = view.inset(padding);
-            let wanted = self.scrolled_size(index, way, Offer::within(inner.size()));
+            let wanted = self.scrolled_size(index, way, Offer::filling(inner.size()));
             let size = match way.direction {
                 Direction::Column => Size {
                     width: inner.width,

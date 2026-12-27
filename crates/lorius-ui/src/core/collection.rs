@@ -1229,6 +1229,7 @@ impl Pass<'_> {
         let offer = Offer {
             width: Some(inner.width + bar),
             height: None,
+            fills_width: true,
         };
         let height = self.measure(header, offer, Reach::default()).height;
         let node = self.tree.node_mut(index);
@@ -1366,6 +1367,7 @@ impl Pass<'_> {
                     let offer = Offer {
                         width: Some(frame.width),
                         height: None,
+                        fills_width: true,
                     };
                     self.measure(node, offer, Reach::default()).height
                 }
@@ -1373,6 +1375,7 @@ impl Pass<'_> {
                     let offer = Offer {
                         width: None,
                         height: Some(frame.height),
+                        fills_width: false,
                     };
                     self.measure(node, offer, Reach::default()).width
                 }

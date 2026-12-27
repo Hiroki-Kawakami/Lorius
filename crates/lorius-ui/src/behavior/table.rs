@@ -1005,7 +1005,7 @@ impl Arrange for Sides {
     fn measure(&self, width: Option<f32>, height: Option<f32>, children: &mut Children) -> Size {
         let spans = self.plan.spans(width.unwrap_or(0.0));
         let highest = [0, 1]
-            .map(|group| children.measure(group, width, height).height)
+            .map(|group| children.measure_filling(group, width, height).height)
             .into_iter()
             .fold(0.0, f32::max);
         Size {
@@ -1054,7 +1054,7 @@ impl Arrange for Cells {
         let widths = spans.widths(self.side);
         let cells = widths.iter().enumerate();
         let highest = cells.fold(0.0, |highest: f32, (at, &width)| {
-            highest.max(children.measure(at, Some(width), height).height)
+            highest.max(children.measure_filling(at, Some(width), height).height)
         });
         Size {
             width: widths.iter().sum(),

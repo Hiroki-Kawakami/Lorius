@@ -41,6 +41,8 @@ pub struct Children<'a, 'b> {
     pub(crate) inner: Reach,
     /// The box in the window.
     pub(crate) content: Rect,
+    /// Whether the box is as wide as what it is offered.
+    pub(crate) fills_width: bool,
 }
 
 impl Children<'_, '_> {
@@ -55,7 +57,28 @@ impl Children<'_, '_> {
     /// The size child `index` wants within what is offered.
     pub fn measure(&mut self, index: usize, width: Option<f32>, height: Option<f32>) -> Size {
         let (node, reach) = self.nodes[index];
-        self.pass.measure(node, Offer { width, height }, reach)
+        let offer = Offer {
+            width,
+            height,
+            fills_width: false,
+        };
+        self.pass.measure_alone(node, offer, reach)
+    }
+
+    /// As [`measure`](Self::measure), for a child that is `width` wide once the box has its width.
+    pub(crate) fn measure_filling(
+        &mut self,
+        index: usize,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> Size {
+        let (node, reach) = self.nodes[index];
+        let offer = Offer {
+            width,
+            height,
+            fills_width: self.fills_width && width.is_some(),
+        };
+        self.pass.measure(node, offer, reach)
     }
 
     /// Places child `index`, from the top left of the box.

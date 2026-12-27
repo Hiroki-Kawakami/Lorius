@@ -716,7 +716,7 @@ impl Regions {
         let (_, across) = axes(self.direction, size);
         let wanted = match self.direction {
             Direction::Row => children.measure(child, None, Some(across)),
-            Direction::Column => children.measure(child, Some(across), None),
+            Direction::Column => children.measure_filling(child, Some(across), None),
         };
         let (wanted, _) = axes(self.direction, wanted);
         Some(wanted.min(self.limits[at].min.unwrap_or(f32::INFINITY)))
@@ -842,7 +842,7 @@ impl Arrange for Fill {
         if children.is_empty() {
             return Size::default();
         }
-        children.measure(0, width, height)
+        children.measure_filling(0, width, height)
     }
 
     fn place(&self, size: Size, children: &mut Children) {

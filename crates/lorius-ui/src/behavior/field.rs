@@ -198,6 +198,7 @@ impl Pass<'_> {
         let offer = Offer {
             width: None,
             height: None,
+            fills_width: false,
         };
         let sized = sides.into_iter().map(|side| {
             let size = self.measure(side, offer, Reach::default());
