@@ -59,8 +59,8 @@ pub(super) struct Finger {
 /// Scrolling that goes on without a finger.
 pub(super) struct Glide {
     scroller: usize,
-    /// Where it left the scroller, to notice when something else moves that.
-    offset: Point,
+    /// The turns of the scroller as it left that, to notice when something else moves it.
+    turns: u32,
     /// `None` while the platform tells of each move.
     own: Option<Slowing>,
 }
@@ -260,11 +260,11 @@ impl Window {
             (Gesture::Glide(by), _) => {
                 let moved = self.glide.as_mut().is_some_and(|glide| {
                     self.tree.is_live(glide.scroller)
-                        && self.tree.node(glide.scroller).scroll.offset == glide.offset
+                        && self.tree.node(glide.scroller).scroll.turns == glide.turns
                         && self.tree.scroll_node(glide.scroller, by)
                 });
                 if moved && let Some(glide) = &mut self.glide {
-                    glide.offset = self.tree.node(glide.scroller).scroll.offset;
+                    glide.turns = self.tree.node(glide.scroller).scroll.turns;
                 } else {
                     self.glide = None;
                     platform.stop_gliding();
@@ -456,7 +456,7 @@ impl Window {
         let slower = total.map_or(1.0, |total| (GLIDE_MOST / total).min(1.0));
         self.glide = Some(Glide {
             scroller,
-            offset: self.tree.node(scroller).scroll.offset,
+            turns: self.tree.node(scroller).scroll.turns,
             own: speed.map(|speed| Slowing {
                 speed: Point {
                     x: speed.x * slower,
@@ -471,8 +471,7 @@ impl Window {
         let now = self.tree.now;
         self.glide.take_if(|glide| {
             let scroller = glide.scroller;
-            if !self.tree.is_live(scroller)
-                || self.tree.node(scroller).scroll.offset != glide.offset
+            if !self.tree.is_live(scroller) || self.tree.node(scroller).scroll.turns != glide.turns
             {
                 return true;
             }
@@ -493,7 +492,7 @@ impl Window {
             speed.y *= left;
             *at = now;
             let moved = self.tree.scroll_node(scroller, by);
-            glide.offset = self.tree.node(scroller).scroll.offset;
+            glide.turns = self.tree.node(scroller).scroll.turns;
             !moved || speed.x.hypot(speed.y) < GLIDE_TO
         });
     }

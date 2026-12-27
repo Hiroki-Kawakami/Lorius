@@ -23,12 +23,25 @@ use crate::core::tree::{NodeKind, Tree};
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ScrollState {
     pub(crate) offset: Point,
+    /// How often it was scrolled. Keeping what shows in place does not count.
+    pub(crate) turns: u32,
+    /// How far the offset went in all to keep what shows in place.
+    pub(crate) shift: Point,
     /// With the padding around the content.
     pub(crate) content: Size,
     /// When something last had its bars show, which they do for a while.
     pub(crate) moved: Option<Duration>,
     /// What of the padding is for the bars.
     pub(crate) bar_room: Insets,
+}
+
+impl ScrollState {
+    fn turn_to(&mut self, offset: Point) {
+        if self.offset != offset {
+            self.offset = offset;
+            self.turns = self.turns.wrapping_add(1);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -168,7 +181,7 @@ impl Tree {
         if to == scroll.offset {
             return false;
         }
-        scroll.offset = to;
+        scroll.turn_to(to);
         scroll.moved = Some(now);
         self.layout_dirty = true;
         true
@@ -183,7 +196,7 @@ impl Pass<'_> {
         let offset = self
             .tree
             .within_content(index, self.tree.node(index).scroll.offset);
-        self.tree.node_mut(index).scroll.offset = offset;
+        self.tree.node_mut(index).scroll.turn_to(offset);
     }
 
     /// What the content of scroll `index` wants without its padding, unbounded along its
@@ -293,7 +306,7 @@ impl Pass<'_> {
         if to != from {
             let now = self.tree.now;
             let scroll = &mut self.tree.node_mut(index).scroll;
-            scroll.offset = to;
+            scroll.turn_to(to);
             scroll.moved = Some(now);
             self.scrolled = true;
             self.place_again(index);
@@ -317,7 +330,11 @@ impl Pass<'_> {
                 y: node.scroll.content.height,
             },
             ScrollTarget::Index(_) | ScrollTarget::Key(_) => {
-                let NodeKind::Collection(collection) = &node.kind else {
+                // Clear of the padding, which the safe area is part of.
+                let room = node.frame.inset(node.padding);
+                let now = self.tree.now;
+                let node = self.tree.node_mut(index);
+                let NodeKind::Collection(collection) = &mut node.kind else {
                     return;
                 };
                 let item = match target {
@@ -325,11 +342,19 @@ impl Pass<'_> {
                     ScrollTarget::Index(item) => Some(item),
                     _ => None,
                 };
-                let Some(frame) = item.and_then(|item| collection.layout.frame_of(item)) else {
+                let Some(item) = item else {
                     return;
                 };
-                // Clear of the padding, which the safe area is part of.
-                let room = node.frame.inset(node.padding);
+                if collection.aim_at(item, from) {
+                    node.scroll.moved = Some(now);
+                    node.scroll.turns = node.scroll.turns.wrapping_add(1);
+                    self.scrolled = true;
+                    self.place_again(index);
+                    return;
+                }
+                let Some(frame) = collection.layout.frame_of(item) else {
+                    return;
+                };
                 Point {
                     x: reveal(frame.x, frame.width, from.x, room.width),
                     y: reveal(frame.y, frame.height, from.y, room.height),
@@ -348,10 +373,11 @@ impl Pass<'_> {
         {
             inner = scroller;
             if self.tree.node(scroller).scrolls() {
-                let shown = self.tree.node(index);
-                let margin = -shown.layout.scroll_margin.unwrap_or(0.0);
-                let frame = shown.frame.inset(Insets::all(margin));
-                self.scroll_to_show(scroller, frame);
+                self.scroll_to_show(scroller, |tree| {
+                    let shown = tree.node(index);
+                    let margin = -shown.layout.scroll_margin.unwrap_or(0.0);
+                    Some(shown.frame.inset(Insets::all(margin)))
+                });
                 if innermost {
                     return;
                 }
@@ -363,25 +389,31 @@ impl Pass<'_> {
     pub(crate) fn reveal_caret(&mut self, index: usize) {
         let mut around = Some(index);
         while let Some(scroller) = around {
-            if self.tree.node(scroller).scrolls()
-                && let Some(field) = self.tree.field(index)
-            {
-                let caret = self.tree.caret_box(index, field.edit.caret());
-                self.scroll_to_show(scroller, caret);
+            if self.tree.node(scroller).scrolls() {
+                self.scroll_to_show(scroller, |tree| {
+                    let caret = tree.field(index)?.edit.caret();
+                    Some(tree.caret_box(index, caret))
+                });
             }
             let node = self.tree.node(scroller);
             around = node.parent.filter(|_| !self.tree.is_popover(scroller));
         }
     }
 
-    /// Moves scroller `index` as little as shows `frame`, which is in the window.
-    fn scroll_to_show(&mut self, index: usize, frame: Rect) {
-        let node = self.tree.node(index);
-        let view = node.frame.inset(node.padding);
-        let by = Point {
-            x: reveal(frame.x, frame.width, view.x, view.width),
-            y: reveal(frame.y, frame.height, view.y, view.height),
-        };
-        self.scroll_by(index, by);
+    /// Moves scroller `index` as little as shows what `frame` gives, which is in the window.
+    fn scroll_to_show(&mut self, index: usize, frame: impl Fn(&Tree) -> Option<Rect>) {
+        // Far away in a collection, what is there is measured only once it shows, and moves.
+        for _ in 0..2 {
+            let Some(frame) = frame(self.tree) else {
+                return;
+            };
+            let node = self.tree.node(index);
+            let view = node.frame.inset(node.padding);
+            let by = Point {
+                x: reveal(frame.x, frame.width, view.x, view.width),
+                y: reveal(frame.y, frame.height, view.y, view.height),
+            };
+            self.scroll_by(index, by);
+        }
     }
 }

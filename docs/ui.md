@@ -177,6 +177,27 @@ The key says which item is which. By it, an item keeps its state, focus and sele
 - `keyed(files, |file| file.path.clone())`, for what is not `Keyed` by itself
 - a range such as `0..10_000`, for items that are only numbers. They are told apart by position and cannot be selected or opened. With `keyed(0..10_000, |i| *i)` the number is the key.
 
+The layout is one of these, or a `CollectionLayout` of your own:
+
+| | |
+|---|---|
+| `ListLayout::rows(h)`, `columns(w)` | items of one length |
+| `ListLayout::fitted_rows()`, `fitted_columns()` | each item as long as what is in it |
+| `GridLayout::cells(min_width, \|width\| height)` | cells in rows of one height |
+| `GridLayout::fitted_cells(min_width)` | cells in rows, each row as high as its highest cell, which the others fill |
+
+The fitted ones measure only the items near the view. The others count as long as the measured ones on average, so the scroll bar is about right at first and gets exact as items show. `rows` and `cells` are a little cheaper.
+
+### What stays in view
+
+As items come and go, what shows stays where it is. At the start, the collection stays at the start instead, so what comes there shows. This goes by the keys: in a range, nothing tells where items came. After a change of the order, the collection stays as far scrolled as it was.
+
+With `follow_end`, for a log or a chat, the end shows first. The collection stays at the end while items come or the last one grows, until the user scrolls away from it. Back at the end, it does so again.
+
+```rust
+collection(cx.read(&s.lines), ListLayout::fitted_rows(), |line, _| text(&line.text)).follow_end()
+```
+
 ### Selecting
 
 A `Selection` holds the keys of what is selected: at most one with `Selection::single()`, any number with `Selection::multiple()`. The app keeps it and changes it as it likes. `on_select` tells the one that the user asks for, and only what the user does. Keys stay in it when their items are gone from the data, such as by a filter; `retain` takes them out.

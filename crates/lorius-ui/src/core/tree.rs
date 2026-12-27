@@ -1938,11 +1938,7 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             changed
         }
         (NodeKind::Collection(old), NodeKind::Collection(mut new)) => {
-            new.built = std::mem::take(&mut old.built);
-            new.cursor = old.cursor;
-            new.told = old.told;
-            let shown = (old.count, Rc::clone(&old.key));
-            new.before = old.before.take().or((!old.stale).then_some(shown));
+            new.replace(old);
             *old = new;
             true
         }

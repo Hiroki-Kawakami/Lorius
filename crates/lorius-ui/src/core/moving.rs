@@ -38,11 +38,13 @@ struct Around {
 }
 
 impl Node {
-    /// Where what is in it starts, in the window.
+    /// Where what is in it starts, in the window, or would if nothing had come or gone before
+    /// what stayed in view.
     pub(crate) fn content_origin(&self) -> Point {
+        let scroll = &self.scroll;
         Point {
-            x: self.frame.x - self.scroll.offset.x,
-            y: self.frame.y - self.scroll.offset.y,
+            x: self.frame.x - scroll.offset.x + scroll.shift.x,
+            y: self.frame.y - scroll.offset.y + scroll.shift.y,
         }
     }
 }
@@ -766,6 +768,64 @@ mod tests {
         assert_eq!((test.app.count("'0'"), test.app.count("'100'")), (0, 1));
         test.wait(110);
         assert_eq!((test.light(10.0, 10.0), test.is_moving()), (255, false));
+    }
+
+    #[test]
+    fn rows_that_stay_in_view_do_not_move_as_others_come_before_them() {
+        for layout in [ListLayout::rows(20.0), ListLayout::fitted_rows()] {
+            let mut test = show(move |value, _| {
+                let rows: Vec<i32> = match value {
+                    0 => (0..20).collect(),
+                    1 => (-3..20).collect(),
+                    _ => (-3..20).filter(|n| *n != 4).collect(),
+                };
+                let row = |n: &i32, _: &mut ViewCx| {
+                    let color = if n % 2 == 0 { WHITE } else { BLACK };
+                    let moves = transition(Animated::POSITION, even());
+                    square(color).label(&n.to_string()).animate(moves)
+                };
+                collection(keyed(rows, |n| *n), layout.clone(), row)
+                    .height(80.0)
+                    .into_element()
+            });
+            let lit = |test: &mut Test| [10.0, 30.0, 50.0, 70.0].map(|y| test.light(10.0, y));
+            test.app.find("'2'").scroll(0.0, 60.0);
+            assert_eq!(lit(&mut test), [0, 255, 0, 255]);
+            test.set(1);
+            assert_eq!(lit(&mut test), [0, 255, 0, 255]);
+            assert!(!test.is_moving());
+            test.set(2);
+            assert_eq!(
+                lit(&mut test),
+                [0, 0, 0, 255],
+                "it starts from where it was"
+            );
+            assert!(test.is_moving());
+            test.wait(110);
+            assert_eq!(lit(&mut test), [0, 0, 255, 0]);
+        }
+    }
+
+    #[test]
+    fn a_row_disappears_where_it_was() {
+        let mut test = show(|value, _| {
+            let rows: Vec<i32> = (0..20).filter(|n| value == 0 || *n != 4).collect();
+            let item = |n: &i32, _: &mut ViewCx| {
+                let shown = if *n == 4 { WHITE } else { Color::TRANSPARENT };
+                square(shown)
+                    .animate(disappear(even(), |f| f.opacity(0.0)))
+                    .label(&n.to_string())
+            };
+            let list = collection(keyed(rows, |n| *n), ListLayout::rows(20.0), item);
+            column([row([]).height(20.0), list.height(80.0)]).into_element()
+        });
+        test.app.find("'1'").scroll(0.0, 60.0);
+        assert_eq!(test.light(10.0, 50.0), 255);
+        test.set(1);
+        test.wait(50);
+        between(20, test.light(10.0, 50.0), 235);
+        test.wait(60);
+        assert_eq!((test.light(10.0, 50.0), test.is_moving()), (0, false));
     }
 
     #[derive(Clone, Copy, PartialEq)]

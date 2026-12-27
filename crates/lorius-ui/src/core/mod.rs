@@ -15,6 +15,7 @@ pub(crate) mod cursor;
 pub(crate) mod dialogs;
 pub(crate) mod element;
 pub(crate) mod events;
+pub(crate) mod extents;
 pub(crate) mod flyout;
 pub(crate) mod focus;
 pub(crate) mod geometry;

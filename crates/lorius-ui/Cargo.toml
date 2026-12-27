@@ -83,6 +83,10 @@ windows = { workspace = true, features = [
 windows-core.workspace = true
 
 [[test]]
+name = "collections"
+required-features = ["automation"]
+
+[[test]]
 name = "dialogs"
 required-features = ["automation"]
 

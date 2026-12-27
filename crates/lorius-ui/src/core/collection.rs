@@ -5,11 +5,12 @@
 
 //! Lists and grids of many items, of which only those in view are built.
 
-use std::borrow::Borrow;
-use std::cell::OnceCell;
+use std::any::Any;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::ops::Range;
 use std::rc::Rc;
 
 use lorius_gfx::{Point, Rect, Size};
@@ -19,10 +20,12 @@ use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{
     Built, Common, Element, Interact, Interaction, IntoElement, Kind, Paint, Widget, hash_of,
 };
+use crate::core::extents::Extents;
 use crate::core::geometry::RectExt;
 use crate::core::items::KeyedItems;
-use crate::core::layout::Pass;
+use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
+use crate::core::scrollbar::runs_past;
 use crate::core::state::ComponentId;
 use crate::core::style::{Condition, Direction, Look};
 use crate::core::tree::{NodeKind, Tree};
@@ -87,18 +90,112 @@ fn meets(a: Rect, b: Rect) -> bool {
     !a.intersection(b).is_empty()
 }
 
-/// Items of one length in a line.
+fn along(direction: Direction, point: Point) -> f32 {
+    match direction {
+        Direction::Row => point.x,
+        Direction::Column => point.y,
+    }
+}
+
+/// How long the lines of a layout are.
+#[derive(Clone)]
+enum Length {
+    Fixed(f32),
+    /// As long as what is in them. The collection measures that.
+    Fitted(Rc<RefCell<Extents>>),
+}
+
+impl Length {
+    fn fitted() -> Self {
+        Self::Fitted(Rc::default())
+    }
+
+    fn step(length: f32, gap: f32) -> f32 {
+        (length + gap).max(f32::EPSILON)
+    }
+
+    /// Returns how long all lines are together.
+    fn arrange(&self, count: usize, columns: usize, gap: f32) -> f32 {
+        match self {
+            &Self::Fixed(length) => {
+                let lines = count.div_ceil(columns) as f32;
+                (lines * Self::step(length, gap) - gap).max(0.0)
+            }
+            Self::Fitted(extents) => {
+                let mut extents = extents.borrow_mut();
+                extents.arrange(count, columns, gap);
+                extents.total() as f32
+            }
+        }
+    }
+
+    /// Where line `line` starts, and its length.
+    fn line(&self, line: usize, gap: f32) -> (f32, f32) {
+        match self {
+            &Self::Fixed(length) => (line as f32 * Self::step(length, gap), length),
+            Self::Fitted(extents) => {
+                let extents = extents.borrow();
+                (extents.start(line) as f32, extents.length(line) as f32)
+            }
+        }
+    }
+
+    /// The lines from `from` to `to`, maybe with one more on each side. The end may be past the
+    /// last.
+    fn lines_between(&self, from: f32, to: f32, gap: f32) -> Range<usize> {
+        match self {
+            &Self::Fixed(length) => {
+                let step = Self::step(length, gap);
+                let first = (from / step).floor().max(0.0) as usize;
+                first..(to / step).ceil().max(0.0) as usize
+            }
+            Self::Fitted(extents) => {
+                let extents = extents.borrow();
+                extents.line_at(from.into())..extents.line_at(to.into()) + 1
+            }
+        }
+    }
+
+    /// Has it share its lengths with no other layout, and returns them if they are measured.
+    fn detach(&mut self) -> Option<Rc<RefCell<Extents>>> {
+        let Self::Fitted(extents) = self else {
+            return None;
+        };
+        *extents = Rc::default();
+        Some(Rc::clone(extents))
+    }
+}
+
+/// What a collection measures for its layout.
+struct Fitting {
+    /// The way the lines follow each other.
+    direction: Direction,
+    extents: Rc<RefCell<Extents>>,
+}
+
+/// `None` for a layout that knows all frames by itself.
+fn fitting_of(layout: &mut dyn Any) -> Option<Fitting> {
+    let (direction, extents) = if let Some(list) = layout.downcast_mut::<ListLayout>() {
+        (list.direction, list.length.detach())
+    } else {
+        let grid = layout.downcast_mut::<GridLayout>()?;
+        (Direction::Column, grid.rows.detach())
+    };
+    extents.map(|extents| Fitting { direction, extents })
+}
+
+/// Items in a line.
 #[derive(Clone)]
 pub struct ListLayout {
     direction: Direction,
-    length: f32,
+    length: Length,
     gap: f32,
     viewport: Size,
     count: usize,
 }
 
 impl ListLayout {
-    fn along(direction: Direction, length: f32) -> Self {
+    fn along(direction: Direction, length: Length) -> Self {
         Self {
             direction,
             length,
@@ -110,21 +207,31 @@ impl ListLayout {
 
     /// Items `height` high one above another, as wide as the viewport.
     pub fn rows(height: f32) -> Self {
-        Self::along(Direction::Column, height)
+        Self::along(Direction::Column, Length::Fixed(height))
     }
 
     /// Items `width` wide side by side, as high as the viewport.
     pub fn columns(width: f32) -> Self {
-        Self::along(Direction::Row, width)
+        Self::along(Direction::Row, Length::Fixed(width))
+    }
+
+    /// Items one above another, as wide as the viewport and each as high as what is in it, at
+    /// least 1 point. Those that did not show yet count as high as the others on average, so
+    /// the scroll bar is only about right until they do. Only as the layout of the collection
+    /// itself are they measured, not as a part of another.
+    pub fn fitted_rows() -> Self {
+        Self::along(Direction::Column, Length::fitted())
+    }
+
+    /// Items side by side, as high as the viewport and each as wide as what is in it; see
+    /// [`fitted_rows`](Self::fitted_rows).
+    pub fn fitted_columns() -> Self {
+        Self::along(Direction::Row, Length::fitted())
     }
 
     pub fn gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
-    }
-
-    fn step(&self) -> f32 {
-        (self.length + self.gap).max(f32::EPSILON)
     }
 }
 
@@ -132,7 +239,7 @@ impl CollectionLayout for ListLayout {
     fn prepare(&mut self, viewport: Size, count: usize) -> Size {
         self.viewport = viewport;
         self.count = count;
-        let length = (count as f32 * self.step() - self.gap).max(0.0);
+        let length = self.length.arrange(count, 1, self.gap);
         match self.direction {
             Direction::Column => Size {
                 width: viewport.width,
@@ -150,19 +257,20 @@ impl CollectionLayout for ListLayout {
             Direction::Column => (rect.y, rect.y + rect.height),
             Direction::Row => (rect.x, rect.x + rect.width),
         };
-        let first = (from / self.step()).floor().max(0.0) as usize;
-        let last = ((to / self.step()).ceil().max(0.0) as usize).min(self.count);
-        (first..last)
+        let lines = self.length.lines_between(from, to, self.gap);
+        (lines.start..lines.end.min(self.count))
             .filter_map(|i| self.frame_of(i).map(|frame| (i, frame)))
             .filter(|(_, frame)| meets(*frame, rect))
             .collect()
     }
 
     fn frame_of(&self, index: usize) -> Option<Rect> {
-        let at = index as f32 * self.step();
-        (index < self.count).then(|| match self.direction {
-            Direction::Column => Rect::new(0.0, at, self.viewport.width, self.length),
-            Direction::Row => Rect::new(at, 0.0, self.length, self.viewport.height),
+        (index < self.count).then(|| {
+            let (at, length) = self.length.line(index, self.gap);
+            match self.direction {
+                Direction::Column => Rect::new(0.0, at, self.viewport.width, length),
+                Direction::Row => Rect::new(at, 0.0, length, self.viewport.height),
+            }
         })
     }
 
@@ -182,25 +290,38 @@ impl CollectionLayout for ListLayout {
 #[derive(Clone)]
 pub struct GridLayout {
     min_width: f32,
-    row_height: Rc<dyn Fn(f32) -> f32>,
+    /// `None` where the rows are fitted.
+    row_height: Option<Rc<dyn Fn(f32) -> f32>>,
+    rows: Length,
     gap: Size,
     columns: usize,
-    cell: Size,
+    cell_width: f32,
     count: usize,
 }
 
 impl GridLayout {
+    fn new(min_width: f32, row_height: Option<Rc<dyn Fn(f32) -> f32>>, rows: Length) -> Self {
+        Self {
+            min_width,
+            row_height,
+            rows,
+            gap: Size::default(),
+            columns: 1,
+            cell_width: 0.0,
+            count: 0,
+        }
+    }
+
     /// Cells at least `min_width` wide sharing the width, each row as high as `row_height` gives
     /// for the width they get.
     pub fn cells(min_width: f32, row_height: impl Fn(f32) -> f32 + 'static) -> Self {
-        Self {
-            min_width,
-            row_height: Rc::new(row_height),
-            gap: Size::default(),
-            columns: 1,
-            cell: Size::default(),
-            count: 0,
-        }
+        Self::new(min_width, Some(Rc::new(row_height)), Length::Fixed(1.0))
+    }
+
+    /// Cells at least `min_width` wide sharing the width, all in a row as high as what is in the
+    /// highest of them; see [`fitted_rows`](ListLayout::fitted_rows).
+    pub fn fitted_cells(min_width: f32) -> Self {
+        Self::new(min_width, None, Length::fitted())
     }
 
     pub fn gap(mut self, x: f32, y: f32) -> Self {
@@ -218,25 +339,22 @@ impl CollectionLayout for GridLayout {
         let columns = (room + self.gap.width) / (self.min_width + self.gap.width).max(1.0);
         self.columns = (columns.floor() as usize).max(1);
         let gaps = self.gap.width * (self.columns - 1) as f32;
-        let width = ((room - gaps) / self.columns as f32).max(0.0);
-        self.cell = Size {
-            width,
-            height: (self.row_height)(width).max(1.0),
-        };
+        self.cell_width = ((room - gaps) / self.columns as f32).max(0.0);
+        if let Some(row_height) = &self.row_height {
+            self.rows = Length::Fixed(row_height(self.cell_width).max(1.0));
+        }
         self.count = count;
-        let rows = count.div_ceil(self.columns) as f32;
         Size {
             width: viewport.width,
-            height: (rows * (self.cell.height + self.gap.height) - self.gap.height).max(0.0),
+            height: self.rows.arrange(count, self.columns, self.gap.height),
         }
     }
 
     fn items_in(&self, rect: Rect) -> Vec<(usize, Rect)> {
-        let step = self.cell.height + self.gap.height;
-        let first = (rect.y / step).floor().max(0.0) as usize;
-        let last = ((rect.y + rect.height) / step).ceil().max(0.0) as usize;
-        let to = last.saturating_mul(self.columns).min(self.count);
-        (first.saturating_mul(self.columns)..to)
+        let (from, to) = (rect.y, rect.y + rect.height);
+        let rows = self.rows.lines_between(from, to, self.gap.height);
+        let to = rows.end.saturating_mul(self.columns).min(self.count);
+        (rows.start.saturating_mul(self.columns)..to)
             .filter_map(|i| self.frame_of(i).map(|frame| (i, frame)))
             .filter(|(_, frame)| meets(*frame, rect))
             .collect()
@@ -245,12 +363,9 @@ impl CollectionLayout for GridLayout {
     fn frame_of(&self, index: usize) -> Option<Rect> {
         let (row, column) = (index / self.columns, index % self.columns);
         (index < self.count).then(|| {
-            Rect::new(
-                column as f32 * (self.cell.width + self.gap.width),
-                row as f32 * (self.cell.height + self.gap.height),
-                self.cell.width,
-                self.cell.height,
-            )
+            let x = column as f32 * (self.cell_width + self.gap.width);
+            let (y, height) = self.rows.line(row, self.gap.height);
+            Rect::new(x, y, self.cell_width, height)
         })
     }
 
@@ -278,15 +393,18 @@ pub(crate) type ItemBuilder = Rc<dyn Fn(usize, &mut ViewCx) -> Element>;
 pub(crate) type ItemKey = Rc<dyn Fn(usize) -> u64>;
 pub(crate) type ItemHandler = Rc<dyn Fn(usize, &mut EventCx)>;
 
+type LayoutMaker = Rc<dyn Fn() -> (Box<dyn CollectionLayout>, Option<Fitting>)>;
+
 #[derive(Clone)]
 pub(crate) struct CollectionSpec {
     pub(crate) count: usize,
     /// Makes one for each place, as it keeps what it worked out for the viewport there.
-    pub(crate) layout: Rc<dyn Fn() -> Box<dyn CollectionLayout>>,
+    layout: LayoutMaker,
     pub(crate) item: ItemBuilder,
     pub(crate) key: ItemKey,
     pub(crate) selecting: Option<Selecting>,
     pub(crate) on_open: Option<ItemHandler>,
+    follows_end: bool,
 }
 
 /// `K` is what tells its items apart.
@@ -317,7 +435,8 @@ impl<K> Clone for Collection<K> {
 /// padding scrolls with the items and keeps clear of the safe area.
 ///
 /// An item keeps its state and the focus by its key while others come and go before it. Of a
-/// range, such as `0..n`, they stay with the position.
+/// range, such as `0..n`, they stay with the position. By the keys, what shows also stays where
+/// it is meanwhile, except at the start, where what comes shows.
 pub fn collection<S: KeyedItems, E: IntoElement>(
     items: S,
     layout: impl CollectionLayout + Clone,
@@ -332,16 +451,31 @@ pub fn collection<S: KeyedItems, E: IntoElement>(
         key: Rc::new(move |index| keyed.key(index)),
         spec: CollectionSpec {
             count: items.len(),
-            layout: Rc::new(move || Box::new(layout.clone())),
-            item: Rc::new(move |index, cx| item(built.get(index).borrow(), cx).into_element()),
+            layout: Rc::new(move || {
+                let mut layout = layout.clone();
+                let fitting = fitting_of(&mut layout);
+                (Box::new(layout), fitting)
+            }),
+            item: Rc::new(move |index, cx| {
+                let one = built.get(index);
+                item(std::borrow::Borrow::borrow(&one), cx).into_element()
+            }),
             key: Rc::new(move |index| hash_of(hashed.key(index))),
             selecting: None,
             on_open: None,
+            follows_end: false,
         },
     })
 }
 
 impl<K: 'static> Collection<K> {
+    /// Shows the end at first, and stays there while items come or grow, until the user scrolls
+    /// away from it; back at the end, it does so again.
+    pub fn follow_end(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).spec.follows_end = true;
+        self
+    }
+
     /// Shows the items in `selection` as [`selected`](crate::InteractExt::selected), and runs
     /// with another when the user selects by presses or keys. The view keeps it up to date, and
     /// anything may change it. A press on something in an item that takes presses itself selects
@@ -425,13 +559,47 @@ pub(crate) struct CollectionNode {
     pub(crate) cursor: Option<(u64, usize)>,
     /// Whether it told that items share a key.
     pub(crate) told: bool,
+    fitting: Option<Fitting>,
+    follows_end: bool,
+    placed: Option<Placed>,
+    aim: Option<Aim>,
+}
+
+/// How a collection was when its items were last placed.
+struct Placed {
+    offset: Point,
+    /// The offset at its end.
+    most: Point,
+    /// Where the first item would be, in the window.
+    start: Point,
+    /// What shows of it without its padding.
+    room: Size,
+    /// Whether it ran past its box across and down.
+    past: (bool, bool),
+    /// The lines measured, where they are.
+    measured: Range<usize>,
+}
+
+impl Placed {
+    fn is_at_end(&self) -> bool {
+        self.offset.x > self.most.x - 1.0 && self.offset.y > self.most.y - 1.0
+    }
+}
+
+/// An item to show that is where nothing is measured.
+#[derive(Debug, Clone, Copy)]
+struct Aim {
+    item: usize,
+    /// Show it at the end of the view instead of the start.
+    at_end: bool,
 }
 
 impl CollectionNode {
     pub(crate) fn new(spec: CollectionSpec, owner: ComponentId) -> Self {
+        let (layout, fitting) = (spec.layout)();
         Self {
             count: spec.count,
-            layout: (spec.layout)(),
+            layout,
             item: spec.item,
             key: spec.key,
             selecting: spec.selecting,
@@ -443,7 +611,78 @@ impl CollectionNode {
             origin: Point::default(),
             cursor: None,
             told: false,
+            fitting,
+            follows_end: spec.follows_end,
+            placed: None,
+            aim: None,
         }
+    }
+
+    /// Takes the place of `old`, as a new view has it.
+    pub(crate) fn replace(&mut self, old: &mut Self) {
+        self.built = std::mem::take(&mut old.built);
+        self.cursor = old.cursor;
+        self.told = old.told;
+        let shown = (old.count, Rc::clone(&old.key));
+        self.before = old.before.take().or((!old.stale).then_some(shown));
+        self.origin = old.origin;
+        self.placed = old.placed.take();
+        if let (Some(new), Some(old)) = (&self.fitting, &old.fitting)
+            && new.direction == old.direction
+        {
+            new.extents.swap(&old.extents);
+        }
+    }
+
+    /// Where each of `items`, given by key and the index each had, is now. Those far from where
+    /// they were may be missed when most others are found nearer.
+    fn find(&self, items: &[(u64, usize)]) -> Vec<Option<usize>> {
+        let is_at = |key, i| i < self.count && self.key(i) == key;
+        let mut found: Vec<Option<usize>> = items
+            .iter()
+            .map(|&(key, i)| is_at(key, i).then_some(i))
+            .collect();
+        let missing = items.iter().zip(&found).enumerate();
+        let missing = missing.filter(|(_, (_, found))| found.is_none());
+        let mut missing: HashMap<u64, usize> =
+            missing.map(|(at, ((key, _), _))| (*key, at)).collect();
+        let Some(from) = missing.values().min().map(|&at| items[at].1) else {
+            return found;
+        };
+        let mut last = from.max(self.count);
+        let mut step = 0;
+        while step <= last && !missing.is_empty() {
+            if 2 * missing.len() <= items.len() {
+                last = last.min(2 * step + 64);
+            }
+            for i in [from.checked_sub(step), from.checked_add(step)] {
+                if let Some(i) = i.filter(|&i| i < self.count)
+                    && let Some(at) = missing.remove(&self.key(i))
+                {
+                    found[at] = Some(i);
+                }
+            }
+            step += 1;
+        }
+        found
+    }
+
+    /// Has it show item `item` once it is placed again, if that is where nothing is measured.
+    /// `offset` is where it is scrolled to.
+    pub(crate) fn aim_at(&mut self, item: usize, offset: Point) -> bool {
+        let (Some(fitting), Some(placed)) = (&self.fitting, &self.placed) else {
+            return false;
+        };
+        let extents = fitting.extents.borrow();
+        let line = extents.line_of(item);
+        if item >= self.count || placed.measured.contains(&line) {
+            return false;
+        }
+        self.aim = Some(Aim {
+            item,
+            at_end: extents.start(line) > f64::from(along(fitting.direction, offset)),
+        });
+        true
     }
 
     pub(crate) fn key(&self, index: usize) -> u64 {
@@ -677,29 +916,74 @@ impl Pass<'_> {
     /// Places the items in `view` and half a view around it, building those that are not yet,
     /// and drops the others.
     pub(crate) fn place_collection(&mut self, index: usize, view: Rect) {
-        let (padding, content) = loop {
+        let hold = self.tree.hold(index);
+        let Some(collection) = self.tree.collection_mut(index) else {
+            return;
+        };
+        collection.settle_cursor();
+        let mut making = Making::new(collection);
+        let is_fitted = collection.fitting.is_some();
+        let past = collection.placed.as_ref().map(|placed| placed.past);
+        if is_fitted && let Some((across, down)) = past {
+            // Else all items would be measured twice each time, without the bars and with them.
+            let room = self.tree.bar_room(index, across, down);
+            self.tree.set_bar_room(index, room);
+        }
+
+        let mut tried_without_bars = false;
+        let (padding, content, past, offset, measured) = loop {
             let padding = self.tree.node(index).padding;
             let inner = view.inset(padding).size();
-            let node = self.tree.node_mut(index);
-            let NodeKind::Collection(collection) = &mut node.kind else {
+            let Some(mut items) = self.prepare_items(index, inner) else {
                 return;
             };
-            let items = collection.layout.prepare(inner, collection.count);
-            collection.settle_cursor();
+            let (offset, measured) = if is_fitted {
+                let fitted = self.fit_items(index, &mut making, &hold, view.size());
+                items = self.prepare_items(index, inner).unwrap_or(items);
+                fitted
+            } else {
+                (self.tree.held_offset(index, &hold), 0..0)
+            };
             let content = Size {
                 width: items.width + padding.horizontal(),
                 height: items.height + padding.vertical(),
             };
-            if !self.tree.make_bar_room(index, content) {
-                break (padding, content);
+            let past = (
+                runs_past(content.width, view.width),
+                runs_past(content.height, view.height),
+            );
+            let needed = self.tree.bar_room(index, past.0, past.1);
+            let had = self.tree.node(index).scroll.bar_room;
+            if had.zip(needed, f32::max) != needed && !tried_without_bars {
+                tried_without_bars = true;
+                self.tree.set_bar_room(index, needed);
+            } else if !self.tree.make_bar_room(index, content) {
+                break (padding, content, past, offset, measured);
             }
         };
+
+        let most = Point {
+            x: (content.width - view.width).max(0.0),
+            y: (content.height - view.height).max(0.0),
+        };
+        let moved = self.tree.moved_by(index, &hold);
+        let scroll = &mut self.tree.node_mut(index).scroll;
+        scroll.offset = if hold.end { most } else { offset };
+        // At its start, what is there moves as others come before it.
+        let keeps = |from: f32, most: f32| if hold.end { most > 0.0 } else { from > 0.0 };
+        if keeps(hold.from.x, most.x) {
+            scroll.shift.x += moved.x;
+        }
+        if keeps(hold.from.y, most.y) {
+            scroll.shift.y += moved.y;
+        }
         self.settle_scroll(index, content, view);
-        let node = self.tree.node_mut(index);
+
+        let node = self.tree.node(index);
         let offset = node.scroll.offset;
-        let text_style = node.text_style;
-        let NodeKind::Collection(collection) = &mut node.kind else {
-            return;
+        let start = Point {
+            x: view.x + padding.left - offset.x,
+            y: view.y + padding.top - offset.y,
         };
         let around = Rect::new(
             offset.x - padding.left - view.width / 2.0,
@@ -707,93 +991,32 @@ impl Pass<'_> {
             view.width * 2.0,
             view.height * 2.0,
         );
-        let mut wanted: Vec<(u64, usize, Rect)> = collection
-            .layout
-            .items_in(around)
-            .into_iter()
-            .map(|(i, frame)| (collection.key(i), i, frame))
-            .collect();
-        if let Some((key, i)) = collection.cursor
-            && collection.built.contains_key(&key)
-            && !wanted.iter().any(|(k, _, _)| *k == key)
-            && let Some(frame) = collection.layout.frame_of(i)
-        {
-            wanted.push((key, i, frame));
-        }
-        wanted.sort_by_key(|(_, i, _)| *i);
-        let mut keys = HashSet::new();
-        for (key, i, _) in &mut wanted {
-            if !keys.insert(*key) {
-                if !std::mem::replace(&mut collection.told, true) {
-                    eprintln!("[lorius] collection: item {i} has the key of another");
-                }
-                *key = hash_of((*key, *i));
-            }
-        }
-        let takes_items = collection.takes_items();
-        let selected: Vec<bool> = wanted
-            .iter()
-            .map(|&(_, i, _)| {
-                let selecting = collection.selecting.as_ref();
-                selecting.is_some_and(|selecting| (selecting.is_selected)(i))
-            })
-            .collect();
-        let stale = std::mem::take(&mut collection.stale);
-        let (before, origin) = (collection.before.take(), collection.origin);
-        let mut known: Option<HashSet<u64>> = None;
-        let mut is_known = |key: u64| {
-            let keys = || {
-                let keys = before
-                    .iter()
-                    .flat_map(|(count, key)| (0..*count).map(move |i| key(i)));
-                keys.collect()
-            };
-            known.get_or_insert_with(keys).contains(&key)
+        let mut wanted = match &node.kind {
+            NodeKind::Collection(collection) => collection.items_to_place(around, &making),
+            _ => return,
         };
-        let mut previous = std::mem::take(&mut collection.built);
-        let (item, owner) = (Rc::clone(&collection.item), collection.owner);
-
-        let mut built = HashMap::new();
+        wanted.sort_by_key(|(i, _)| *i);
         let mut children = Vec::with_capacity(wanted.len());
-        for ((key, i, frame), selected) in wanted.into_iter().zip(selected) {
-            let node = match previous.remove(&key) {
-                Some((was, node)) if was == i && !stale => node,
-                kept => {
-                    let uses = OnceCell::new();
-                    let mut cx = ViewCx {
-                        tree: self.tree,
-                        id: owner,
-                        uses: &uses,
-                    };
-                    let element = item(i, &mut cx);
-                    let old = kept.map(|(_, node)| node);
-                    let node = self.tree.reconcile(element, old, text_style, owner, uses);
-                    let is_new = old.is_none() && self.tree.appears_slowly(node);
-                    if is_new && (!stale || is_known(key)) {
-                        self.tree.was_there(node);
-                    }
-                    node
-                }
-            };
-            self.tree.node_mut(node).parent = Some(index);
-            self.tree.come_back(index, node, Some(key));
-            self.tree.mark_item(node, takes_items.then_some(selected));
-            built.insert(key, (i, node));
+        let mut built = HashMap::new();
+        for (i, frame) in wanted {
+            let node = self.make_item(index, &mut making, i);
+            if let Some(key) = making.made.remove(&i).map(|(key, _)| key) {
+                built.insert(key, (i, node));
+            }
             children.push(node);
-            let frame = Rect {
-                x: view.x + padding.left + frame.x - offset.x,
-                y: view.y + padding.top + frame.y - offset.y,
-                ..frame
-            };
-            self.place(node, frame, Reach::default());
+            self.place(node, frame.moved(start), Reach::default());
         }
-        for (key, (_, node)) in previous {
-            let is_out_of_view = |tree: &Tree| match &tree.node(index).kind {
-                NodeKind::Collection(collection) => collection.position(key).is_some(),
-                _ => false,
+        let unplaced = making
+            .made
+            .into_iter()
+            .map(|(i, (key, node))| (key, (i, node)));
+        for (key, (_, node)) in making.previous.into_iter().chain(unplaced) {
+            let is_out_of_view = |tree: &Tree| {
+                let collection = tree.collection_of(index);
+                collection.is_some_and(|collection| collection.position(key).is_some())
             };
-            if stale && self.tree.leaves_slowly(node) && !is_out_of_view(self.tree) {
-                self.tree.take_away_as(node, Some(key), origin);
+            if making.stale && self.tree.leaves_slowly(node) && !is_out_of_view(self.tree) {
+                self.tree.take_away_as(node, Some(key), making.origin);
             } else {
                 self.tree.remove(node);
             }
@@ -804,6 +1027,386 @@ impl Pass<'_> {
         if let NodeKind::Collection(collection) = &mut node.kind {
             collection.built = built;
             collection.origin = origin;
+            collection.placed = Some(Placed {
+                offset,
+                most,
+                start,
+                room: view.inset(padding).size(),
+                past,
+                measured,
+            });
+        }
+    }
+
+    fn prepare_items(&mut self, index: usize, room: Size) -> Option<Size> {
+        let collection = self.tree.collection_mut(index)?;
+        Some(collection.layout.prepare(room, collection.count))
+    }
+
+    /// Measures the lines that are in view and half a view around it, from the one that stays
+    /// where it is on. Returns the offset at which it does, and the lines measured.
+    fn fit_items(
+        &mut self,
+        index: usize,
+        making: &mut Making,
+        hold: &Hold,
+        view: Size,
+    ) -> (Point, Range<usize>) {
+        let padding = self.tree.node(index).padding;
+        let wanted = along(
+            self.tree.direction_of(index),
+            self.tree.held_offset(index, hold),
+        );
+        let Some((collection, fitting)) = self.tree.fitting_of(index) else {
+            return (Point::default(), 0..0);
+        };
+        let (count, direction) = (collection.count, fitting.direction);
+        let shared = Rc::clone(&fitting.extents);
+        let (before, around, view) = match direction {
+            Direction::Column => (padding.top, padding.vertical(), view.height),
+            Direction::Row => (padding.left, padding.horizontal(), view.width),
+        };
+        let [before, around, view] = [before, around, view].map(f64::from);
+        let most = |extents: &Extents| (extents.total() + around - view).max(0.0);
+
+        let extents = shared.borrow();
+        let lines = extents.len();
+        let (base, stays) = if let Some(aim) = hold.aim {
+            let stays = if aim.at_end {
+                Stays::End
+            } else {
+                Stays::Start(0.0)
+            };
+            (extents.line_of(aim.item), stays)
+        } else if hold.end {
+            (lines, Stays::Last)
+        } else {
+            let offset = f64::from(wanted);
+            let held = hold.item.map(|(item, _)| extents.line_of(item));
+            // From another line, it would move by what the lines between turn out to be.
+            let held = held.filter(|&line| {
+                extents.end(line) > offset && extents.start(line) < offset + view - around
+            });
+            let line = held
+                .filter(|_| offset > 0.0)
+                .unwrap_or_else(|| extents.line_at(offset));
+            (line, Stays::Start(extents.start(line) - offset))
+        };
+        drop(extents);
+        let offset_in = |extents: &Extents| {
+            let offset = match stays {
+                Stays::Start(by) => extents.start(base) - by,
+                Stays::End => {
+                    let end = extents.end(base) - (view - around);
+                    end.min(extents.start(base))
+                }
+                Stays::Last => f64::INFINITY,
+            };
+            offset.min(most(extents)).max(0.0)
+        };
+
+        let mut measured = base..base;
+        let offset = loop {
+            let extents = shared.borrow();
+            let offset = offset_in(&extents);
+            let from = offset - before - view / 2.0;
+            let line = if measured.end < lines && extents.start(measured.end) < from + 2.0 * view {
+                measured.end += 1;
+                measured.end - 1
+            } else if measured.start > 0 && extents.end(measured.start - 1) > from {
+                measured.start -= 1;
+                measured.start
+            } else {
+                break offset as f32;
+            };
+            let items = extents.items(line, count);
+            drop(extents);
+            let length = self.measure_line(index, making, items, direction);
+            shared.borrow_mut().measured(line, length);
+        };
+        let offset = match direction {
+            Direction::Column => Point { x: 0.0, y: offset },
+            Direction::Row => Point { x: offset, y: 0.0 },
+        };
+        (offset, measured)
+    }
+
+    /// How long the longest of `items` wants to be.
+    fn measure_line(
+        &mut self,
+        index: usize,
+        making: &mut Making,
+        items: Range<usize>,
+        direction: Direction,
+    ) -> f32 {
+        items.fold(0.0, |longest: f32, i| {
+            let node = self.make_item(index, making, i);
+            let collection = self.tree.collection_of(index);
+            let frame = collection.and_then(|c| c.layout.frame_of(i));
+            let frame = frame.unwrap_or_default();
+            longest.max(match direction {
+                Direction::Column => {
+                    let offer = Offer {
+                        width: Some(frame.width),
+                        height: None,
+                    };
+                    self.measure(node, offer, Reach::default()).height
+                }
+                Direction::Row => {
+                    let offer = Offer {
+                        width: None,
+                        height: Some(frame.height),
+                    };
+                    self.measure(node, offer, Reach::default()).width
+                }
+            })
+        })
+    }
+
+    /// The node of item `i`, built unless it is there and as the last view had it.
+    fn make_item(&mut self, index: usize, making: &mut Making, i: usize) -> usize {
+        if let Some(&(_, node)) = making.made.get(&i) {
+            return node;
+        }
+        let text_style = self.tree.node(index).text_style;
+        let Some(collection) = self.tree.collection_mut(index) else {
+            unreachable!("collection node");
+        };
+        let mut key = collection.key(i);
+        if !making.keys.insert(key) {
+            if !std::mem::replace(&mut collection.told, true) {
+                eprintln!("[lorius] collection: item {i} has the key of another");
+            }
+            key = hash_of((key, i));
+        }
+        let selecting = collection.selecting.as_ref();
+        let selected = selecting.is_some_and(|selecting| (selecting.is_selected)(i));
+        let selected = collection.takes_items().then_some(selected);
+        let (item, owner) = (Rc::clone(&collection.item), collection.owner);
+        let node = match making.previous.remove(&key) {
+            Some((was, node)) if was == i && !making.stale => node,
+            kept => {
+                let uses = OnceCell::new();
+                let mut cx = ViewCx {
+                    tree: self.tree,
+                    id: owner,
+                    uses: &uses,
+                };
+                let element = item(i, &mut cx);
+                let old = kept.map(|(_, node)| node);
+                let node = self.tree.reconcile(element, old, text_style, owner, uses);
+                let is_new = old.is_none() && self.tree.appears_slowly(node);
+                if is_new && (!making.stale || making.was_known(key)) {
+                    self.tree.was_there(node);
+                }
+                node
+            }
+        };
+        self.tree.node_mut(node).parent = Some(index);
+        self.tree.come_back(index, node, Some(key));
+        self.tree.mark_item(node, selected);
+        making.made.insert(i, (key, node));
+        node
+    }
+}
+
+/// What stays where it is in the view while lines are measured.
+#[derive(Clone, Copy)]
+enum Stays {
+    /// The start of a line, this far after the start of the view.
+    Start(f64),
+    /// The end of a line, at the end of the view, or its start where it is longer than that.
+    End,
+    /// The end of the last line.
+    Last,
+}
+
+/// What of a collection is to stay where it shows as its items are placed.
+struct Hold {
+    /// The offset that was asked for.
+    from: Point,
+    end: bool,
+    /// An item in view, by index, and where it was within the content.
+    item: Option<(usize, Point)>,
+    aim: Option<Aim>,
+}
+
+/// The items of a collection as one layout builds them.
+struct Making {
+    stale: bool,
+    before: Option<(usize, ItemKey)>,
+    /// The keys of `before`, once asked for.
+    known: Option<HashSet<u64>>,
+    origin: Point,
+    /// Those built earlier that were not asked for yet, as in [`CollectionNode::built`].
+    previous: HashMap<u64, (usize, usize)>,
+    /// By index, the key and node of each.
+    made: HashMap<usize, (u64, usize)>,
+    keys: HashSet<u64>,
+}
+
+impl Making {
+    fn new(collection: &mut CollectionNode) -> Self {
+        Self {
+            stale: std::mem::take(&mut collection.stale),
+            before: collection.before.take(),
+            known: None,
+            origin: collection.origin,
+            previous: std::mem::take(&mut collection.built),
+            made: HashMap::new(),
+            keys: HashSet::new(),
+        }
+    }
+
+    /// Whether the last view had an item with `key`, in view or not.
+    fn was_known(&mut self, key: u64) -> bool {
+        let before = &self.before;
+        let keys = || {
+            let keys = before
+                .iter()
+                .flat_map(|(count, key)| (0..*count).map(move |i| key(i)));
+            keys.collect()
+        };
+        self.known.get_or_insert_with(keys).contains(&key)
+    }
+}
+
+impl CollectionNode {
+    /// The items in `around` and the one that keeps the cursor, with their frames.
+    fn items_to_place(&self, around: Rect, making: &Making) -> Vec<(usize, Rect)> {
+        let mut items = self.layout.items_in(around);
+        if let Some((key, i)) = self.cursor
+            && (making.previous.contains_key(&key) || making.made.contains_key(&i))
+            && !items.iter().any(|(item, _)| *item == i)
+            && let Some(frame) = self.layout.frame_of(i)
+        {
+            items.push((i, frame));
+        }
+        items
+    }
+}
+
+impl Tree {
+    fn collection_mut(&mut self, index: usize) -> Option<&mut CollectionNode> {
+        match &mut self.node_mut(index).kind {
+            NodeKind::Collection(collection) => Some(collection),
+            _ => None,
+        }
+    }
+
+    fn fitting_of(&self, index: usize) -> Option<(&CollectionNode, &Fitting)> {
+        let collection = self.collection_of(index)?;
+        Some((collection, collection.fitting.as_ref()?))
+    }
+
+    fn direction_of(&self, index: usize) -> Direction {
+        let fitting = self.fitting_of(index);
+        fitting.map_or(Direction::Column, |(_, fitting)| fitting.direction)
+    }
+
+    /// Finds what of collection `index` is to stay where it shows, and has the lengths measured
+    /// go along with their items.
+    fn hold(&mut self, index: usize) -> Hold {
+        let from = self.node(index).scroll.offset;
+        let aim = self.collection_mut(index).and_then(|c| c.aim.take());
+        let mut hold = Hold {
+            from,
+            end: false,
+            item: None,
+            aim,
+        };
+        let Some(collection) = self.collection_of(index) else {
+            return hold;
+        };
+        let Some(placed) = &collection.placed else {
+            hold.end = collection.follows_end && aim.is_none();
+            return hold;
+        };
+        let fitting = collection.fitting.as_ref();
+        hold.end = aim.is_none()
+            && if from == placed.offset {
+                collection.follows_end && placed.is_at_end()
+            } else {
+                // The end is further or nearer than it seemed before the last lines were measured.
+                !collection.stale
+                    && fitting.is_some_and(|fitting| {
+                        let most = along(fitting.direction, placed.most);
+                        most > 0.0 && along(fitting.direction, from) >= most
+                    })
+            };
+
+        let to_content = Point {
+            x: -placed.start.x,
+            y: -placed.start.y,
+        };
+        let mut built: Vec<(u64, usize, Rect)> = collection
+            .built
+            .iter()
+            .map(|(&key, &(i, node))| (key, i, self.node(node).frame.moved(to_content)))
+            .collect();
+        built.sort_by_key(|(_, i, _)| *i);
+        let now = if collection.stale {
+            let items: Vec<_> = built.iter().map(|&(key, i, _)| (key, i)).collect();
+            collection.find(&items)
+        } else {
+            built.iter().map(|&(_, i, _)| Some(i)).collect()
+        };
+        let stayed: Vec<(usize, usize, Rect)> = built
+            .iter()
+            .zip(now)
+            .filter_map(|(&(_, was, frame), now)| Some((was, now?, frame)))
+            .collect();
+        if stayed.windows(2).any(|pair| pair[0].1 > pair[1].1) {
+            // They are in another order, so there is nothing for all of them to stay with.
+            return hold;
+        }
+        let ends = stayed.first().zip(stayed.last());
+        if let Some(fitting) = fitting.filter(|_| collection.stale) {
+            let ends = ends.map(|(first, last)| [(first.0, first.1), (last.0, last.1)]);
+            let mut extents = fitting.extents.borrow_mut();
+            extents.follow(ends, collection.count);
+        }
+        let (offset, room) = (placed.offset, placed.room);
+        let shows = if hold.end {
+            stayed.iter().rfind(|(_, _, frame)| {
+                frame.x < offset.x + room.width && frame.y < offset.y + room.height
+            })
+        } else {
+            stayed.iter().find(|(_, _, frame)| {
+                frame.x + frame.width > offset.x && frame.y + frame.height > offset.y
+            })
+        };
+        hold.item = shows.or(stayed.last()).map(|&(_, now, frame)| {
+            (
+                now,
+                Point {
+                    x: frame.x,
+                    y: frame.y,
+                },
+            )
+        });
+        hold
+    }
+
+    /// How far the item held moved within the content of collection `index`.
+    fn moved_by(&self, index: usize, hold: &Hold) -> Point {
+        let moved = hold.item.and_then(|(item, was)| {
+            let frame = self.collection_of(index)?.layout.frame_of(item)?;
+            Some(Point {
+                x: frame.x - was.x,
+                y: frame.y - was.y,
+            })
+        });
+        moved.unwrap_or_default()
+    }
+
+    /// The offset at which the item held is where it was in the view, maybe past the content.
+    fn held_offset(&self, index: usize, hold: &Hold) -> Point {
+        let moved = self.moved_by(index, hold);
+        let held = |from: f32, moved: f32| if from > 0.0 { from + moved } else { from };
+        Point {
+            x: held(hold.from.x, moved.x),
+            y: held(hold.from.y, moved.y),
         }
     }
 }

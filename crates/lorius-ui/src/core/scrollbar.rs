@@ -201,19 +201,18 @@ impl Tree {
             runs_past(content.width, view.width),
             runs_past(content.height, view.height),
         );
+        let room = self.node(index).scroll.bar_room.zip(room, f32::max);
+        self.set_bar_room(index, room)
+    }
+
+    /// Has `room` be what of the padding of scroller `index` is for its bars. Returns whether
+    /// that is another than before.
+    pub(crate) fn set_bar_room(&mut self, index: usize, room: Insets) -> bool {
         let node = self.node_mut(index);
-        let had = node.scroll.bar_room;
-        let room = had.zip(room, f32::max);
-        if room == had {
-            return false;
-        }
-        node.scroll.bar_room = room;
-        node.padding = node
-            .padding
-            .zip(room.zip(had, |room, had| room - had), |padding, more| {
-                padding + more
-            });
-        true
+        let had = std::mem::replace(&mut node.scroll.bar_room, room);
+        let more = room.zip(had, |room, had| room - had);
+        node.padding = node.padding.zip(more, |padding, more| padding + more);
+        room != had
     }
 
     /// The box of what scroller `index` is in that has round corners by the system, and those.
