@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 #[cfg(feature = "automation")]
 use lorius_gfx::LayerStyle;
@@ -41,6 +42,7 @@ use crate::text::TextSystem;
 
 /// Around what is in a popover, for the shadow it draws. A dialog has the system's.
 const PANEL_MARGIN: f32 = 32.0;
+const SPARE_KEPT: Duration = Duration::from_secs(1);
 
 pub(crate) struct Gpu {
     pub(crate) device: Device,
@@ -55,9 +57,23 @@ pub(crate) struct Drawing {
     losses: u64,
     /// For pictures to be made in.
     spare: Option<Kept>,
+    /// When it was last of use.
+    spare_used: Duration,
 }
 
 impl Drawing {
+    /// Lets go of the room to make pictures in once no window needed it for a while.
+    fn rest(&mut self, now: Duration) {
+        if now.saturating_sub(self.spare_used) >= SPARE_KEPT {
+            self.spare = None;
+        }
+    }
+
+    #[cfg(all(test, feature = "automation"))]
+    pub(crate) fn has_spare(&self) -> bool {
+        self.spare.is_some()
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             gpu: None,
@@ -65,6 +81,7 @@ impl Drawing {
             images: Images::default(),
             losses: 0,
             spare: None,
+            spare_used: Duration::ZERO,
         }
     }
 
@@ -1219,6 +1236,7 @@ impl Window {
     fn draw(&mut self, all: bool, with_window: bool, shared: &mut Shared) {
         let any = self.stale || self.overlays.values().any(|overlay| overlay.stale);
         if !any {
+            shared.drawing.rest(self.tree.now);
             return;
         }
         if self.tree.metrics.scale <= 0.0 {
@@ -1293,6 +1311,7 @@ impl Window {
             overlay.stale = !put(overlay.id, false, &mut overlay.picture, shows);
         }
         shared.drawing.spare = spare;
+        shared.drawing.spare_used = tree.now;
     }
 
     /// What is in the window, or in the `overlay` of a popover.

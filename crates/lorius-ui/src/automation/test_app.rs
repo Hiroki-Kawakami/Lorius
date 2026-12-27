@@ -55,6 +55,11 @@ impl TestApp {
         &self.platform
     }
 
+    #[cfg(test)]
+    pub(crate) fn drawing(&self) -> &crate::core::window::Drawing {
+        &self.runtime.drawing
+    }
+
     /// Sends what the system would to the first window, which then draws.
     #[cfg(test)]
     pub(crate) fn send(&mut self, event: crate::platform::WindowEvent) {

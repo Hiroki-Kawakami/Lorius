@@ -185,6 +185,21 @@ fn nothing_is_drawn_where_nothing_changes() {
 }
 
 #[test]
+fn room_to_draw_in_is_kept_only_while_it_is_of_use() {
+    let mut test = show(|value, _| text(value.to_string()));
+    for value in 1..5 {
+        test.set(value);
+        test.frames(30);
+        assert!(test.app.drawing().has_spare());
+    }
+    test.frames(40);
+    assert!(!test.app.drawing().has_spare());
+    test.set(5);
+    test.frames(2);
+    assert!(test.app.drawing().has_spare());
+}
+
+#[test]
 fn a_picture_that_was_refused_is_not_lost() {
     let mut test = show(|value, _| {
         let color = if value % 2 == 1 { RED } else { BLUE };

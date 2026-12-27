@@ -662,7 +662,7 @@ With the feature `media-interposer`, on macOS and Windows, `flow_source(domain, 
 
 Windows draw only when something changed or moves, and only where it did:
 
-- Each window, menus and dialogs included, keeps the commands it was last drawn with. An element that looks the same is not visited for the next picture; its commands are taken over.
+- Each window, menus and dialogs included, keeps the commands it was last drawn with. An element that looks the same is not visited for the next picture; its commands are taken over. The room to make the next picture in is shared by all windows, and let go of when nothing was drawn for a second.
 - The commands that differ tell where the picture does. The GPU draws only there, in a few boxes, or everywhere if these take more than half of the window. So what scrolls all of a window gains nothing.
 - What fades, scales or turns is drawn once into a texture of its own, which is kept until the motion ends as long as only the motion changes it.
 - What a `surface` shows, and a `canvas` whose view ran, is always drawn.
