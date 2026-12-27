@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, VideoFormat};
+use crate::{Channel, ClockId, Error, Result, SampleFormat, VideoFormat};
 
 /// A lowercase hyphenated UUID.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -81,20 +81,69 @@ pub struct FlowDefinition {
     pub kind: FlowKind,
     pub storage: Storage,
     /// How many grains a reader may hold: grain `i` must be returned before the writer commits
-    /// grain `i + max_hold`. Readers that hold longer are detached.
+    /// grain `i + max_hold`. Readers that hold longer are detached. 0 for audio, which is copied.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub max_hold: u32,
+    /// How many grains before the latest can be read too. 0 for audio, which has
+    /// [its own](AudioFlow::history).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub history: u32,
     #[serde(default)]
     pub index: IndexMode,
+    /// The clock of the times that grains or samples have. Without one, they have no times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockId>,
     /// Grains a second, for readers to know. `None` where they come at no fixed rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grain_rate: Option<Rational>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FlowKind {
     Video(VideoFormat),
     Data { grain_size: u32 },
+    Audio(AudioFlow),
+}
+
+/// Sound, read and written by samples rather than grains. An index counts samples of one
+/// channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioFlow {
+    /// Samples a second.
+    pub sample_rate: u32,
+    pub channels: u32,
+    /// What each channel is for, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Vec<Channel>>,
+    pub format: SampleFormat,
+    /// How many of the latest samples can be read at least.
+    pub history: u32,
+    /// How many samples can be written at once.
+    pub max_write: u32,
+}
+
+impl AudioFlow {
+    fn validate(&self) -> Result<()> {
+        let err = |msg: &str| Err(Error::InvalidDefinition(msg.to_owned()));
+        if self.sample_rate == 0 || self.channels == 0 {
+            return err("sample_rate and channels must be above 0");
+        }
+        if self.history == 0 || self.max_write == 0 {
+            return err("history and max_write must be above 0");
+        }
+        if let Some(layout) = &self.layout
+            && layout.len() != self.channels as usize
+        {
+            return err("layout must tell of each channel");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +171,23 @@ pub enum IndexMode {
 impl FlowDefinition {
     pub fn validate(&self) -> Result<()> {
         let err = |msg: &str| Err(Error::InvalidDefinition(msg.to_owned()));
-        match self.kind {
+        if self
+            .clock
+            .as_ref()
+            .is_some_and(|clock| clock.as_str().is_empty())
+        {
+            return err("clock must have a name");
+        }
+        match &self.kind {
+            FlowKind::Audio(audio) => {
+                if self.storage == Storage::Gpu {
+                    return err("gpu storage requires a video flow");
+                }
+                if self.max_hold != 0 || self.history != 0 || self.grain_rate.is_some() {
+                    return err("max_hold, history and grain_rate are for flows of grains");
+                }
+                return audio.validate();
+            }
             FlowKind::Video(format) => format.validate()?,
             FlowKind::Data { grain_size: 0 } => return err("grain_size must be non-zero"),
             FlowKind::Data { .. } if self.storage == Storage::Gpu => {
@@ -135,10 +200,19 @@ impl FlowDefinition {
         {
             return err("grain_rate must be above 0");
         }
-        if self.max_hold == 0 || self.max_hold == u32::MAX {
-            return err("max_hold must be between 1 and 4294967294");
+        if self.max_hold == 0 {
+            return err("max_hold must be above 0");
+        }
+        if self.slots().is_none() {
+            return err("max_hold and history are too large");
         }
         Ok(())
+    }
+
+    /// Grains in the ring: one being written, those before it that may be held, and those before
+    /// that to be read.
+    pub(crate) fn slots(&self) -> Option<u32> {
+        self.max_hold.checked_add(self.history)?.checked_add(1)
     }
 
     pub(crate) fn to_json(&self) -> String {
@@ -173,11 +247,56 @@ mod tests {
             kind: FlowKind::Video(FULL_HD),
             storage: Storage::Gpu,
             max_hold: 2,
+            history: 4,
             index: IndexMode::Sequential,
+            clock: Some(ClockId::Host),
             grain_rate: Some(Rational {
                 numerator: 60_000,
                 denominator: 1001,
             }),
+        }
+    }
+
+    #[test]
+    fn json_shape_of_audio() {
+        let json = r#"{
+            "id": "01234567-89ab-4def-8123-456789abcdef",
+            "kind": {
+                "type": "audio",
+                "sample_rate": 48000,
+                "channels": 2,
+                "layout": ["left", "right"],
+                "format": "s24",
+                "history": 48000,
+                "max_write": 4800
+            },
+            "storage": "host",
+            "clock": "studio"
+        }"#;
+        let definition = FlowDefinition::from_json(json).unwrap();
+        let audio = AudioFlow {
+            sample_rate: 48_000,
+            channels: 2,
+            layout: Some(vec![Channel::Left, Channel::Right]),
+            format: SampleFormat::S24,
+            history: 48_000,
+            max_write: 4_800,
+        };
+        assert_eq!(definition.kind, FlowKind::Audio(audio));
+        assert_eq!(definition.clock, Some(ClockId::Named("studio".into())));
+        let again = FlowDefinition::from_json(&definition.to_json());
+        assert_eq!(again.unwrap(), definition);
+        for (from, to) in [
+            (r#""channels": 2"#, r#""channels": 3"#),
+            (r#""history": 48000"#, r#""history": 0"#),
+            (r#""max_write": 4800"#, r#""max_write": 0"#),
+            (r#""storage": "host""#, r#""storage": "gpu""#),
+            (r#""storage""#, r#""max_hold": 2, "storage""#),
+            (r#""storage""#, r#""history": 2, "storage""#),
+            ("studio", ""),
+        ] {
+            let json = json.replace(from, to);
+            assert!(FlowDefinition::from_json(&json).is_err(), "{to}");
         }
     }
 
@@ -290,6 +409,10 @@ mod tests {
 
         let mut d = video();
         d.max_hold = 0;
+        assert!(d.validate().is_err());
+
+        let mut d = video();
+        d.history = u32::MAX - 1;
         assert!(d.validate().is_err());
 
         let mut d = video();

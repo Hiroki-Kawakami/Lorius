@@ -1,6 +1,6 @@
 # lorius-media-interposer
 
-Passes uncompressed media between processes on one machine with low latency. A writer publishes grains into a flow, and readers in other processes use them in place, in host memory or on the GPU. The model and API resemble MXL (domain, flow, grain, index) without being compatible with it. macOS and Windows are implemented; elsewhere the crate is empty.
+Passes uncompressed media between processes on one machine with low latency. A writer publishes grains into a flow, and readers in other processes use them in place, in host memory or on the GPU. Sound goes by samples, which readers copy. The model and API resemble MXL (domain, flow, grain, index) without being compatible with it. macOS and Windows are implemented; elsewhere the crate is empty.
 
 It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_source`](ui.md#flows).
 
@@ -9,9 +9,11 @@ It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_
 | Term | Meaning |
 |---|---|
 | domain | A directory. Processes that open the same domain share its flows |
-| flow | A ring of grains with one writer and up to 64 readers, identified by a UUID |
+| flow | A ring of grains or samples with one writer and up to 64 readers, identified by a UUID |
 | grain | One unit of a flow: a video frame, or a block of bytes |
-| index | The number the writer gives a grain |
+| sample | One value of each channel of an audio flow |
+| index | The number the writer gives a grain or a sample |
+| clock | What the times of grains and samples are of |
 
 ## Domain
 
@@ -44,7 +46,9 @@ It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_
   },
   "storage": "gpu",
   "max_hold": 3,
+  "history": 6,
   "index": "sequential",
+  "clock": "host",
   "grain_rate": { "numerator": 60000, "denominator": 1001 }
 }
 ```
@@ -52,11 +56,13 @@ It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_
 | Field | Meaning |
 |---|---|
 | `id` | Lowercase hyphenated UUID |
-| `kind` | `video`, as [below](#video), or `data` with `grain_size` in bytes |
+| `kind` | `video`, as [below](#video), `audio`, as [there](#audio), or `data` with `grain_size` in bytes |
 | `storage` | `host` (shared memory) or `gpu` (surfaces). `gpu` needs a `video` flow |
-| `max_hold` | How many grains a reader may hold; see [Holding grains](#holding-grains). Required, at least 1 |
+| `max_hold` | How many grains a reader may hold; see [Holding grains](#holding-grains). At least 1; not for audio |
+| `history` | How many grains before the latest can still be read. Optional, 0 by default; audio has its own |
 | `index` | What indexes mean. Optional; only `sequential` exists |
-| `grain_rate` | Grains a second. Optional; it only informs readers |
+| `clock` | `host`, `tai` or a name of your own; see [Times and clocks](#times-and-clocks). Optional; without it, nothing in the flow has a time |
+| `grain_rate` | Grains a second. Optional, and not for audio; it tells readers how long a grain shows |
 
 - The definition is how processes of the library describe a flow to each other; applications pass it as a `FlowDefinition`.
 - Unknown fields are rejected.
@@ -81,12 +87,71 @@ It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_
 - Planes follow each other, and rows are tightly packed. Chroma is rounded up where a side is odd. `VideoFormat::planes` tells where each is.
 - The library only passes on what colors mean. It converts nothing.
 
+### Audio
+
+```json
+"kind": {
+  "type": "audio",
+  "sample_rate": 48000,
+  "channels": 2,
+  "layout": ["left", "right"],
+  "format": "float32",
+  "history": 48000,
+  "max_write": 4800
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `sample_rate` | Samples a second |
+| `channels` | At least 1 |
+| `layout` | What each channel is for: `mono`, `left`, `right`, `center`, `low_frequency`, `side_left`, `side_right`, `back_left`, `back_right` or `other`. Optional |
+| `format` | `s16`, `s24` (the upper 24 bits of 32), `s32` or `float32` |
+| `history` | How many of the latest samples can be read at least |
+| `max_write` | How many samples can be written at once |
+
 ## Grains and indexes
 
 - The writer chooses each grain's index in `open_grain(index)`. Indexes must increase and may skip.
 - With `sequential`, indexes carry no time. `current_index()` is the latest committed index.
 - Readers read the latest grain or a grain by index. A grain that was skipped or already overwritten is `GrainUnavailable`; one not committed yet is waited for, or `GrainNotReady` without waiting.
-- Each slot has fields for a timestamp and the clock it is on, which commit sets to 0. They are not exposed yet.
+
+## Samples
+
+`Instance::create_audio_writer` and `create_audio_reader` are for audio flows, as `create_flow_writer` and `create_flow_reader` are for others.
+
+- An index counts samples of one channel. `AudioWriter::write(index, time, samples)` writes from `index` on, which must not be before the end of what was written. What it skips cannot be read.
+- `AudioReader::read(index, samples, timeout)` copies from any index in `available()`, as many samples as asked for, however they were written. It waits for what is to come. If some were skipped or already overwritten, it fails with `SamplesUnavailable`.
+- Both take samples `Interleaved`, one of each channel in turn, or `Planar`, a slice for each channel.
+- Samples are written as the type of the format: `i16`, `i32` for `s24` and `s32`, or `f32`. They are read as that type, or from any format as `f32` with -1 to 1 for full scale.
+- `write` and the calls with `non_blocking` in their name take no locks and allocate nothing, so audio callbacks can use them. `write` calls into the system only while a reader waits.
+- The writer never waits for readers, and no reader is detached.
+- Resampling and playing sound are up to the application.
+
+## Times and clocks
+
+A time is when what a grain or a sample holds was captured or made, in nanoseconds of the flow's clock.
+
+- `GrainWriteAccess::set_time` gives a grain its time, and `Grain::time` tells it. What passes grains on keeps their time.
+- Every write of samples gives the time of the first one, if the flow has a clock. `AudioReader::time_of` and `index_at` tell the time of any sample and the sample at any time. They count by the sample rate from a time given at most `max_write` + 64 samples before.
+
+| Clock | Time |
+|---|---|
+| `host` | That of the system since it started: `mach_absolute_time` or `QueryPerformanceCounter`, in nanoseconds. Times that the system gives for video and sound are of this one |
+| `tai` | International atomic time since 1970. From the system's clock, so only as exact as that is set |
+| any other name | One that applications know by that name, such as that of a network or a studio |
+
+- `Instance::with_clock(name, clock)` gives an instance what tells the time of a named clock, or a better one for `tai`. It implements `Clock`: `now` tells the time, and `now_with_host` that along with the time of `host` at the same moment, for calculating between the two. By default the latter is an estimate made from `now`; a clock that knows both exactly should tell them itself.
+- Where a clock gets its time is up to it. A jump of the clock is for it to notice as well, and to fail with `Error::Clock` where it cannot tell the time.
+- A reader's `clock()` is the clock of its flow, or `NoClock` if the instance was not given it. Flows can be read by time without it.
+- The library never converts between clocks. To use flows of different clocks together, the application has to relate them.
+
+### Reading by time
+
+- `FlowReader::get_grain_at(time, timeout)` returns the grain to show at `time`: the last one whose time is not after it. It waits until no other can be the one, which is when the next grain is there or, with a `grain_rate`, while the grain still shows. The non-blocking one returns the best there is.
+- `AudioReader::read_at(time, samples, timeout)` reads from the sample at `time` on and returns its index.
+- What is older than the ring holds is `TimeUnavailable`, so `history` has to be long enough for how far back readers look.
+- `wait_for_times` waits for several flows of the same clock, each with a time to reach. A flow of grains is there once the grain to show at that time is known, and an audio flow once all samples before that time are. Flows of different clocks fail with `ClocksDiffer`.
 
 ## Holding grains
 
@@ -94,7 +159,7 @@ The library covers low-latency handoff only. A reader that wants to keep a grain
 
 - A reader must drop grain `i` before the writer commits grain `i + max_hold`.
 - The writer never waits for readers. A reader that holds a grain longer is detached: the writer stops respecting it, and the reader's later calls fail with `Detached`. Other readers are not affected. A detached reader opens the flow again to continue.
-- The ring has `max_hold + 1` slots, independent of the number of readers.
+- The ring has `max_hold + history + 1` slots, independent of the number of readers. With a `history`, a grain may be held for that many commits more.
 - Contents of a grain held by a detached reader are unspecified.
 
 ## Shared memory
@@ -102,7 +167,7 @@ The library covers low-latency handoff only. A reader that wants to keep a grain
 ```
 header     signature "MIGRAIN1", slot and reader counts, sizes and offsets,
            closed, notify, latest committed index + 1, GPU (0 where surfaces are of none)
-slots      state (empty / writing / committed), index, timestamp, clock,
+slots      state (empty / writing / committed), whether it has a time, index, time,
            surface ID (0 where surfaces are found by name)
 readers    state (free / active / detached), cursor
 payloads   one per slot, host flows only
@@ -113,6 +178,20 @@ payloads   one per slot, host flows only
 - Each reader publishes its cursor: the oldest index it holds.
 - To write, the writer takes an empty slot, or else the slot with the oldest grain older than every active reader's cursor. If there is none, it detaches the readers at the smallest cursor and looks again.
 - Writer and reader use sequentially consistent operations in opposite orders. A reader publishes its cursor and then checks the slot again; the writer marks the slot writing and then reads the cursors again. One of them always sees the other.
+
+An audio flow has the same parts with other contents, and the signature "MIAUDIO1":
+
+```
+header     as above, with latest being the last sample written + 1, and besides:
+           writing (one past the last sample being written), marks begun, marks complete,
+           waiting (threads that wait)
+marks      in place of slots: index, start of what was skipped before it, time
+readers    as above, without cursors
+payloads   one ring of history + max_write samples per channel
+```
+
+- The writer announces the end of what it writes in `writing`, writes the samples, and then moves `latest`. A reader copies and then looks at `writing`: if that has come so far that what it copied may have been overwritten, it returns nothing.
+- A mark tells the time of one sample. The writer makes one where samples were skipped, and otherwise with the first write at least 64 samples after the last mark. So there are always marks for all samples in the ring, however short writes are.
 
 ## Writers
 
@@ -171,11 +250,13 @@ payloads   one per slot, host flows only
 ```
 cargo run --release -p lorius-media-interposer --example flow-check -- write \
     [--domain <dir>] [--flow <id>] [--size <w>x<h>] [--rate <fps>] \
-    [--storage host|gpu] [--max-hold <grains>] [--seconds <n>]
+    [--storage host|gpu] [--max-hold <grains>] [--audio-flow <id>] [--seconds <n>]
 cargo run --release -p lorius-media-interposer --example flow-check -- read \
-    [--domain <dir>] --flow <id> [--as bytes|surface] [--stamps on|off] [--seconds <n>]
+    [--domain <dir>] --flow <id> [--as bytes|surface] [--stamps on|off] \
+    [--audio-flow <id>] [--seconds <n>]
 ```
 
 - `write` collects garbage in the domain, creates a video flow and prints its ID. It writes grains at the rate, by default 1920x1080 at 60 fps on the GPU, stamping each with its index and the time just before commit. Only the stamp is written; the rest of the image is left as it is.
 - `read` reads every grain and prints, once a second, the grains read, missed and whose stamp did not match the index, how often the reader was detached, and the time from commit to read. With `--stamps off`, for writers that do not stamp grains, it prints the first pixel of the last grain instead of the stamp figures.
+- With `--audio-flow`, `write` writes an audio flow along with the video, whose samples tell their index. `read` then reads the sound at the time of each grain, checks it, and prints how many samples it was off at most.
 - The domain defaults to `media-interposer-check` in the temporary directory.

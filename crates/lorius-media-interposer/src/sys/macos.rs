@@ -22,6 +22,7 @@ const ENOENT: i32 = 2;
 const OS_SYNC_WAIT_ON_ADDRESS_SHARED: u32 = 1;
 const OS_SYNC_WAKE_BY_ADDRESS_SHARED: u32 = 1;
 const OS_CLOCK_MACH_ABSOLUTE_TIME: u32 = 32;
+const CLOCK_UPTIME_RAW: c_uint = 8;
 
 unsafe extern "C" {
     fn shm_open(name: *const c_char, oflag: c_int, ...) -> c_int;
@@ -45,6 +46,12 @@ unsafe extern "C" {
         timeout_ns: u64,
     ) -> c_int;
     fn os_sync_wake_by_address_all(addr: *mut c_void, size: usize, flags: u32) -> c_int;
+    fn clock_gettime_nsec_np(clock_id: c_uint) -> u64;
+}
+
+/// That of `mach_absolute_time`, in nanoseconds.
+pub(crate) fn host_nanos() -> u64 {
+    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 }
 
 /// A POSIX shared memory object mapped read-write. Names are at most 31 bytes including the

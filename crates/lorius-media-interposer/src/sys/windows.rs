@@ -10,7 +10,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{
@@ -21,6 +21,7 @@ use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS,
     MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile, VirtualQuery,
 };
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent,
     WaitForSingleObject,
@@ -32,6 +33,20 @@ pub(super) fn io_error(e: windows::core::Error) -> io::Error {
         Some(code) => io::Error::from_raw_os_error(code.0 as i32),
         None => io::Error::other(e),
     }
+}
+
+/// That of `QueryPerformanceCounter`, in nanoseconds.
+pub(crate) fn host_nanos() -> u64 {
+    static FREQUENCY: OnceLock<u64> = OnceLock::new();
+    let frequency = *FREQUENCY.get_or_init(|| {
+        let mut frequency = 0;
+        // Neither call fails on systems since Windows XP.
+        let _ = unsafe { QueryPerformanceFrequency(&mut frequency) };
+        frequency.max(1) as u64
+    });
+    let mut count = 0;
+    let _ = unsafe { QueryPerformanceCounter(&mut count) };
+    (count as u128 * 1_000_000_000 / u128::from(frequency)) as u64
 }
 
 pub(super) fn owned(handle: HANDLE) -> OwnedHandle {

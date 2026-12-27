@@ -11,7 +11,8 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 use lorius_media_interposer::{
-    FlowDefinition, FlowId, FlowKind, FlowReader, FlowWriter, IndexMode, Instance, Storage,
+    AudioFlow, AudioReader, AudioWriter, ClockId, FlowDefinition, FlowId, FlowKind, FlowReader,
+    FlowWriter, IndexMode, Instance, SampleFormat, Storage,
 };
 
 pub const SECOND: Duration = Duration::from_secs(1);
@@ -45,9 +46,40 @@ pub fn data_flow(grain_size: u32, max_hold: u32) -> FlowDefinition {
         kind: FlowKind::Data { grain_size },
         storage: Storage::Host,
         max_hold,
+        history: 0,
         index: IndexMode::Sequential,
+        clock: None,
         grain_rate: None,
     }
+}
+
+/// Stereo at 48 kHz, with 480 samples written at once at most.
+pub fn audio_flow(format: SampleFormat, history: u32) -> FlowDefinition {
+    FlowDefinition {
+        id: FlowId::random(),
+        kind: FlowKind::Audio(AudioFlow {
+            sample_rate: 48_000,
+            channels: 2,
+            layout: None,
+            format,
+            history,
+            max_write: 480,
+        }),
+        storage: Storage::Host,
+        max_hold: 0,
+        history: 0,
+        index: IndexMode::Sequential,
+        clock: Some(ClockId::Host),
+        grain_rate: None,
+    }
+}
+
+pub fn open_audio(definition: &FlowDefinition) -> (TempDomain, Instance, AudioWriter, AudioReader) {
+    let domain = TempDomain::new();
+    let instance = domain.instance();
+    let (writer, _) = instance.create_audio_writer(definition).unwrap();
+    let reader = instance.create_audio_reader(&definition.id).unwrap();
+    (domain, instance, writer, reader)
 }
 
 pub fn write(writer: &FlowWriter, index: u64) {

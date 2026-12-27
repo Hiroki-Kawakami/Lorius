@@ -10,7 +10,6 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_QUERY_EVENT, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 use super::check::{Result, STAMP_LEN};
 
@@ -23,15 +22,6 @@ const STAMP: D3D11_BOX = D3D11_BOX {
     bottom: 1,
     back: 1,
 };
-
-pub fn now_ns() -> u64 {
-    let (mut count, mut frequency) = (0, 1);
-    unsafe {
-        let _ = QueryPerformanceCounter(&mut count);
-        let _ = QueryPerformanceFrequency(&mut frequency);
-    }
-    (count as u128 * 1_000_000_000 / frequency as u128) as u64
-}
 
 fn device_of(texture: &ID3D11Texture2D) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let device = unsafe { texture.GetDevice() }?;

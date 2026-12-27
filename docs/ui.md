@@ -683,6 +683,19 @@ Textures come from the [device](gfx.md) or, by `gfx::os`, from an IOSurface or f
 
 With the feature `media-interposer`, on macOS and Windows, `flow_source(domain, id)` is a source that shows a flow of [lorius-media-interposer](media-interposer.md), without copying where that is on the GPU that draws the window. The flow may come and go: nothing shows without a writer, and the last grain stays while no new one comes. Its `max_hold` must be at least 3. Colors are shown as if they were in sRGB, so those of HDR or with wider primaries are not right, which is logged.
 
+The latest grain shows, unless `FlowSource::delay` asks for grains to show some time after their own, by the [clock](media-interposer.md#times-and-clocks) of the flow:
+
+```rust
+let camera = flow_source(&domain, camera_id)
+    .clock("studio", studio_clock)
+    .delay(Duration::from_millis(100));
+```
+
+- Flows with the same clock and the same delay show together. Sound that the app plays with that delay fits them. The delay counts to the moment the frame is on the screen, as the system foretells it.
+- `clock` is needed only for clocks other than those of the system.
+- The delay has to be longer than what grains take to come, and the flow's `history` long enough to still hold what is due.
+- Without the clock, times or enough history, the latest grain shows and why is logged.
+
 ## Languages
 
 `App::set_languages` tells which languages an app has. `language()` is the one of them that the user prefers most in the settings of the system, or that `EventCx::set_language` chose. Every view runs again when it changes. Standard menus are in English, unless `App::add_lorius_strings` has them otherwise. [assets.md](assets.md#strings) tells how to do both by a file, which also has them in Japanese, and to have functions made for the strings of an app.

@@ -3,8 +3,9 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-//! Writes a video flow at a fixed rate, or reads one and reports once a second the time from
-//! commit to read and the grains missed. Usage is in docs/media-interposer.md.
+//! Writes a video flow at a fixed rate, with sound if asked to, or reads one and reports once a
+//! second the time from commit to read, the grains missed and how the sound fits. Usage is in
+//! docs/media-interposer.md.
 
 #[cfg(any(target_os = "macos", windows))]
 mod check;

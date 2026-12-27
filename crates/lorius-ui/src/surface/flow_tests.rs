@@ -4,6 +4,9 @@
  */
 
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use lorius_gfx::Color;
@@ -12,8 +15,9 @@ use lorius_media_interposer::os::macos::SurfaceExt;
 #[cfg(windows)]
 use lorius_media_interposer::os::windows::SurfaceExt;
 use lorius_media_interposer::{
-    Alpha, ChromaSiting, ColorSpace, FlowDefinition, FlowId, FlowKind, FlowWriter, IndexMode,
-    Instance, PixelFormat, Storage, Surface, VideoFormat, Yuv, YuvMatrix, YuvRange,
+    Alpha, ChromaSiting, Clock, ColorSpace, FlowDefinition, FlowId, FlowKind, FlowWriter,
+    IndexMode, Instance, MediaTime, PixelFormat, Result, Storage, Surface, VideoFormat, Yuv,
+    YuvMatrix, YuvRange,
 };
 #[cfg(target_os = "macos")]
 use objc2_io_surface::IOSurfaceLockOptions;
@@ -22,7 +26,7 @@ use windows::Win32::Graphics::Direct3D11::{D3D11_QUERY_DESC, D3D11_QUERY_EVENT};
 
 use super::tests::show;
 use crate::automation::TestApp;
-use crate::{ElementExt, IntoElement, PaintExt, flow_source, surface};
+use crate::{ElementExt, FlowSource, IntoElement, PaintExt, flow_source, surface};
 
 const TICK: Duration = Duration::from_millis(20);
 /// Long enough for a source to look for a writer again.
@@ -43,7 +47,15 @@ impl Domain {
 
     /// Shows the flow over blue.
     fn show(&self, flow: &FlowId) -> TestApp {
-        let source = flow_source(&self.0, flow.clone());
+        self.show_with(flow, |source| source)
+    }
+
+    fn show_with(
+        &self,
+        flow: &FlowId,
+        with: impl FnOnce(Rc<FlowSource>) -> Rc<FlowSource>,
+    ) -> TestApp {
+        let source = with(flow_source(&self.0, flow.clone()));
         show(move |_| {
             let on = surface(&source).size(100.0, 100.0);
             on.background(Color::rgb(0x0000ff)).into_element()
@@ -74,14 +86,23 @@ fn flow(pixel_format: PixelFormat, alpha: Alpha, storage: Storage) -> FlowDefini
         }),
         storage,
         max_hold: 3,
+        history: 0,
         index: IndexMode::Sequential,
+        clock: None,
         grain_rate: None,
     }
 }
 
 /// Fills each plane of a grain with one pixel of `planes`.
 fn write(writer: &FlowWriter, index: u64, planes: &[&[u8]]) {
+    write_at(writer, index, None, planes);
+}
+
+fn write_at(writer: &FlowWriter, index: u64, time: Option<MediaTime>, planes: &[&[u8]]) {
     let mut grain = writer.open_grain(index).unwrap();
+    if let Some(time) = time {
+        grain.set_time(time);
+    }
     let FlowKind::Video(format) = writer.definition().kind else {
         unreachable!();
     };
@@ -223,6 +244,101 @@ fn a_flow_shows_while_it_has_a_writer() {
         app.advance(WHILE);
         assert_shows(&mut app, BLUE, "after the writer");
     }
+}
+
+/// Tells what it is set to, in milliseconds.
+#[derive(Default)]
+struct Studio(AtomicU64);
+
+impl Studio {
+    fn set(&self, millis: u64) {
+        self.0.store(millis, Ordering::SeqCst);
+    }
+}
+
+impl Clock for Studio {
+    fn now(&self) -> Result<MediaTime> {
+        Ok(at(self.0.load(Ordering::SeqCst)))
+    }
+}
+
+fn at(millis: u64) -> MediaTime {
+    MediaTime::from_nanos(millis * 1_000_000)
+}
+
+fn studio_flow(history: u32) -> FlowDefinition {
+    FlowDefinition {
+        history,
+        clock: Some("studio".into()),
+        ..flow(PixelFormat::Bgra8, Alpha::Opaque, Storage::Gpu)
+    }
+}
+
+fn gray(index: u64) -> [u8; 4] {
+    [index as u8 * 10 + 10, 0, 0, 255]
+}
+
+#[test]
+fn a_delayed_flow_shows_what_is_due() {
+    let domain = Domain::new();
+    let definition = studio_flow(4);
+    let writer = domain.writer(&definition);
+    let studio = Arc::new(Studio::default());
+    let clock = Arc::clone(&studio);
+    let mut app = domain.show_with(&definition.id, |source| {
+        let delay = Duration::from_millis(70);
+        source.clock("studio", clock).delay(delay)
+    });
+    app.advance(WHILE);
+    for index in 0..20 {
+        let time = 1000 + index * 20;
+        write_at(&writer, index, Some(at(time)), &[&gray(index)]);
+        studio.set(time);
+        app.advance(TICK);
+        // Grain 0 is due at 1070, between grain 3 and 4.
+        let due = match index {
+            0..4 => BLUE,
+            _ => gray(index - 4),
+        };
+        assert_shows(&mut app, due, &format!("at {time}"));
+    }
+    studio.set(5000);
+    app.advance(TICK);
+    assert_shows(&mut app, gray(19), "long after the last grain");
+}
+
+#[test]
+fn a_delay_that_cannot_be_kept_shows_the_latest() {
+    let delayed = |source: Rc<FlowSource>| source.delay(Duration::from_millis(200));
+    let studio = Arc::new(Studio::default());
+    let clock = Arc::clone(&studio);
+    let with_clock = move |source: Rc<FlowSource>| delayed(source.clock("studio", clock));
+    let run = |what: &str, mut app: TestApp, writer: FlowWriter, timed: bool| {
+        app.advance(WHILE);
+        for index in 0..8 {
+            let time = 1000 + index * 20;
+            let given = timed.then_some(at(time));
+            write_at(&writer, index, given, &[&gray(index)]);
+            studio.set(time);
+            app.advance(TICK);
+        }
+        assert_shows(&mut app, gray(7), what);
+    };
+
+    let (domain, definition) = (Domain::new(), studio_flow(20));
+    let writer = domain.writer(&definition);
+    let app = domain.show_with(&definition.id, delayed);
+    run("without the clock", app, writer, true);
+
+    let (domain, definition) = (Domain::new(), studio_flow(20));
+    let writer = domain.writer(&definition);
+    let app = domain.show_with(&definition.id, with_clock.clone());
+    run("without times", app, writer, false);
+
+    let (domain, definition) = (Domain::new(), studio_flow(0));
+    let writer = domain.writer(&definition);
+    let app = domain.show_with(&definition.id, with_clock);
+    run("without the history", app, writer, true);
 }
 
 #[test]

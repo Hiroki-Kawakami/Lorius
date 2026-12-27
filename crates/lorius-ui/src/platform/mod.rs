@@ -679,6 +679,12 @@ pub(crate) trait Platform {
     /// Whether what is drawn goes anywhere; without a screen, nothing needs drawing.
     fn has_screen(&self) -> bool;
 
+    /// How long it takes until what is drawn now of `window` is on the screen, as far as the
+    /// system tells.
+    fn until_shown(&self, _window: WindowId) -> Duration {
+        Duration::ZERO
+    }
+
     /// Draws the content of `window`. Returns false when it cannot take a picture now; try
     /// again at the next frame.
     fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool>;

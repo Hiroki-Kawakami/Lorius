@@ -4,6 +4,7 @@
  */
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 use lorius_gfx::{Corners, Rect, Size};
 use objc2::rc::Retained;
@@ -20,7 +21,7 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
     NSRunLoopCommonModes, NSSize, NSString,
 };
-use objc2_quartz_core::{CAAutoresizingMask, CADisplayLink};
+use objc2_quartz_core::{CAAutoresizingMask, CACurrentMediaTime, CADisplayLink};
 
 use super::cover::Cover;
 use super::stage::Stage;
@@ -85,6 +86,16 @@ impl OpenWindow {
         };
         open.display_link = Some(link);
         open
+    }
+
+    pub(super) fn until_shown(&self) -> Duration {
+        let target = self
+            .display_link
+            .as_ref()
+            .map(|link| link.targetTimestamp());
+        // It is in the past while the link does not run.
+        let left = target.map_or(0.0, |target| target - CACurrentMediaTime());
+        Duration::from_secs_f64(left.clamp(0.0, 1.0))
     }
 
     pub(super) fn new_panel(

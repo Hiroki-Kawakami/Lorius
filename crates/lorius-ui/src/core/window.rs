@@ -1233,7 +1233,8 @@ impl Window {
         if !self.tree.surfaces.is_empty()
             && let Ok((gpu, _)) = shared.drawing.open()
         {
-            self.tree.ask_surfaces(&gpu.device);
+            let until_shown = platform.until_shown(self.id);
+            self.tree.ask_surfaces(&gpu.device, until_shown);
         }
         let all = std::mem::take(&mut self.tree.paint_dirty);
         if std::mem::take(&mut self.tree.touched) || all {

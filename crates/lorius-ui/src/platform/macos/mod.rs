@@ -230,6 +230,13 @@ impl Platform for System {
         true
     }
 
+    fn until_shown(&self, window: WindowId) -> Duration {
+        WINDOWS.with_borrow(|windows| {
+            let open = windows.get(&window);
+            open.map_or(Duration::ZERO, OpenWindow::until_shown)
+        })
+    }
+
     fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool> {
         WINDOWS.with_borrow_mut(|windows| {
             let Some(open) = windows.get_mut(&window) else {

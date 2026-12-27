@@ -15,6 +15,7 @@ mod platform;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use lorius_gfx::{
@@ -23,7 +24,8 @@ use lorius_gfx::{
 };
 use lorius_media_interposer as media;
 use lorius_media_interposer::{
-    Error, FlowId, FlowReader, Grain, PixelFormat, Primaries, Transfer, VideoFormat,
+    Clock, ClockId, Error, FlowId, FlowReader, Grain, HostClock, PixelFormat, Primaries, Transfer,
+    VideoFormat,
 };
 
 use super::{SurfaceCx, SurfaceFrame, SurfaceSource};
@@ -32,7 +34,8 @@ use crate::image::store::Textures;
 /// Between attempts to open a flow, and between checks for its writer while no grain comes.
 const CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Shows the video of a flow, the latest grain at each frame of the window.
+/// Shows the video of a flow: at each frame of the window the latest grain, or the one that
+/// [`delay`](Self::delay) tells.
 pub struct FlowSource {
     domain: PathBuf,
     flow: FlowId,
@@ -41,8 +44,12 @@ pub struct FlowSource {
 
 #[derive(Default)]
 struct State {
+    delay: Option<Duration>,
+    clocks: Vec<(ClockId, Arc<dyn Clock>)>,
     device: Option<Device>,
     reader: Option<FlowReader>,
+    /// The latest index as the reader first saw one.
+    first: Option<u64>,
     checked: Option<Duration>,
     /// The grain last taken from the reader.
     index: Option<u64>,
@@ -50,6 +57,8 @@ struct State {
     /// Of the surfaces of the ring that is read.
     textures: Vec<(media::Surface, Textures)>,
     warned: Option<String>,
+    /// As `warned`, of why the latest grain shows in spite of a delay.
+    undelayed: Option<String>,
 }
 
 /// Shows nothing until the flow has a writer and a grain. While no grain comes, the last one
@@ -72,7 +81,7 @@ impl SurfaceSource for FlowSource {
             state.device = Some(device.clone());
             state.latest = None;
         }
-        if let Err(e) = self.poll(&mut state, device, cx.time()) {
+        if let Err(e) = self.poll(&mut state, cx) {
             state.warn(&self.flow, e.to_string());
         }
         state.latest.clone().filter(|frame| !cx.shows(frame))
@@ -80,7 +89,31 @@ impl SurfaceSource for FlowSource {
 }
 
 impl FlowSource {
-    fn poll(&self, state: &mut State, device: &Device, now: Duration) -> media::Result<()> {
+    /// Shows each grain `delay` after its time, by the clock of the flow, as closely as the
+    /// frames of the window allow. Flows of the same clock that are given the same delay show
+    /// together, and sound can be played along with them. The delay may be changed at any time.
+    ///
+    /// It has to be longer than grains take to come, and the flow's `history` has to cover it.
+    /// Where a grain cannot be told by its time, as without the clock, the latest shows and why
+    /// is logged.
+    pub fn delay(self: Rc<Self>, delay: Duration) -> Rc<Self> {
+        self.state.borrow_mut().delay = Some(delay);
+        self
+    }
+
+    /// Gives the clock that flows name `id`, as
+    /// [`Instance::with_clock`](media::Instance::with_clock) does. [`delay`](Self::delay) needs
+    /// it unless the flow is on a clock of the system.
+    pub fn clock(self: Rc<Self>, id: impl Into<ClockId>, clock: Arc<dyn Clock>) -> Rc<Self> {
+        let mut state = self.state.borrow_mut();
+        state.clocks.push((id.into(), clock));
+        state.close();
+        drop(state);
+        self
+    }
+
+    fn poll(&self, state: &mut State, cx: &SurfaceCx) -> media::Result<()> {
+        let (device, now) = (cx.device(), cx.time());
         let due = |state: &State| {
             let checked = state.checked;
             checked.is_none_or(|at| now.saturating_sub(at) >= CHECK_INTERVAL)
@@ -90,30 +123,38 @@ impl FlowSource {
                 return Ok(());
             }
             state.checked = Some(now);
-            let opened = platform::instance(&self.domain, device)
-                .and_then(|instance| instance.create_flow_reader(&self.flow));
-            match opened {
+            let mut instance = platform::instance(&self.domain, device)?;
+            for (id, clock) in &state.clocks {
+                instance = instance.with_clock(id.clone(), Arc::clone(clock));
+            }
+            match instance.create_flow_reader(&self.flow) {
                 Ok(reader) => state.reader = Some(reader),
                 Err(Error::FlowNotFound(_) | Error::FlowInactive(_)) => return Ok(()),
                 Err(e) => return Err(e),
             }
         }
-        let reader = state.reader.as_ref().expect("opened above");
-        let Some(latest) = reader.current_index().filter(|&l| Some(l) != state.index) else {
-            if due(state) {
-                let active = reader.is_active();
-                state.checked = Some(now);
-                if !active {
-                    state.stop();
-                }
+        let taken = match state.take_due(cx.until_shown) {
+            Ok(taken) => taken,
+            Err(e) => {
+                tell(&mut state.undelayed, &self.flow, e);
+                state.take_latest()
             }
-            return Ok(());
         };
-        match reader.get_grain_non_blocking(latest) {
-            Ok(grain) => {
+        match taken {
+            Ok(Some(grain)) => {
                 state.checked = Some(now);
-                state.index = Some(latest);
+                state.index = Some(grain.index());
                 state.show(&self.flow, grain, device)
+            }
+            Ok(None) => {
+                if due(state) {
+                    let active = state.reader.as_ref().is_some_and(FlowReader::is_active);
+                    state.checked = Some(now);
+                    if !active {
+                        state.stop();
+                    }
+                }
+                Ok(())
             }
             Err(Error::FlowInactive(_)) => {
                 state.stop();
@@ -131,8 +172,54 @@ impl FlowSource {
 }
 
 impl State {
+    /// The latest grain, unless it was the last one taken.
+    fn take_latest(&self) -> media::Result<Option<Grain>> {
+        let reader = self.reader.as_ref().expect("open");
+        let latest = reader.current_index();
+        match latest.filter(|&latest| Some(latest) != self.index) {
+            Some(latest) => reader.get_grain_non_blocking(latest).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The grain for a frame that shows `until_shown` from now, unless it was the last one
+    /// taken. Fails with why there is no telling which it is.
+    fn take_due(&mut self, until_shown: Duration) -> Result<media::Result<Option<Grain>>, String> {
+        let Some(delay) = self.delay else {
+            return Ok(self.take_latest());
+        };
+        let reader = self.reader.as_ref().expect("open");
+        let Some(latest) = reader.current_index() else {
+            return Ok(Ok(None));
+        };
+        let first = *self.first.get_or_insert(latest);
+        let shown_at = || {
+            let (time, host) = reader.clock()?.now_with_host()?;
+            let since = HostClock.now()?.saturating_duration_since(host);
+            Ok(time + since + until_shown)
+        };
+        let shown_at = shown_at().map_err(|e: Error| format!("shown without a delay: {e}"))?;
+        match reader.get_grain_at_non_blocking(shown_at.saturating_sub(delay)) {
+            Ok(grain) => Ok(Ok(Some(grain).filter(|g| Some(g.index()) != self.index))),
+            Err(Error::TimeNotReady(_)) => {
+                Err("shown without a delay: its grains have no times".into())
+            }
+            Err(Error::TimeUnavailable(_)) => {
+                let definition = reader.definition();
+                let slots = u64::from(definition.max_hold) + u64::from(definition.history) + 1;
+                // Grains that came since are overwritten before they are due.
+                if latest - first >= slots {
+                    return Err("shown without a delay: its history is shorter than that".into());
+                }
+                Ok(Ok(None))
+            }
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
     fn close(&mut self) {
         self.reader = None;
+        self.first = None;
         self.checked = None;
         self.index = None;
         self.textures.clear();
@@ -176,12 +263,16 @@ impl State {
         Ok(())
     }
 
-    /// Tells `message` unless it was the last one told, as it may come with every frame.
     fn warn(&mut self, flow: &FlowId, message: String) {
-        if self.warned.as_ref() != Some(&message) {
-            eprintln!("[lorius] flow {flow}: {message}");
-            self.warned = Some(message);
-        }
+        tell(&mut self.warned, flow, message);
+    }
+}
+
+/// Tells `message` unless it was the `last` one told, as it may come with every frame.
+fn tell(last: &mut Option<String>, flow: &FlowId, message: String) {
+    if last.as_ref() != Some(&message) {
+        eprintln!("[lorius] flow {flow}: {message}");
+        *last = Some(message);
     }
 }
 

@@ -29,7 +29,7 @@ use lorius_gfx::{Canvas, Color, Device, Rect, Result};
 use window::{OpenWindow, native, window_changed};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler,
@@ -42,6 +42,7 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -195,6 +196,10 @@ impl Platform for System {
 
     fn has_screen(&self) -> bool {
         true
+    }
+
+    fn until_shown(&self, _: WindowId) -> Duration {
+        until_composed().unwrap_or_default()
     }
 
     fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool> {
@@ -505,6 +510,25 @@ unsafe extern "system" fn messages_proc(
         _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
     LRESULT(0)
+}
+
+/// How long until a picture given to the system now shows: the system takes it at the next
+/// refresh of the display, and what it makes of it shows at the one after.
+fn until_composed() -> Option<Duration> {
+    let mut timing = DWM_TIMING_INFO {
+        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    let (mut now, mut frequency) = (0, 0);
+    unsafe {
+        DwmGetCompositionTimingInfo(HWND::default(), &mut timing).ok()?;
+        QueryPerformanceCounter(&mut now).ok()?;
+        QueryPerformanceFrequency(&mut frequency).ok()?;
+    }
+    let (refreshed, period) = (timing.qpcVBlank, timing.qpcRefreshPeriod);
+    let since = (now as u64).saturating_sub(refreshed);
+    let left = period.checked_sub(since.checked_rem(period)?)? + period;
+    Some(Duration::from_secs_f64(left as f64 / frequency as f64))
 }
 
 /// Sends a tick for each refresh of the display, unless the one before is still waiting.

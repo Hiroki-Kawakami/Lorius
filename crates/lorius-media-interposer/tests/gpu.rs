@@ -50,7 +50,9 @@ fn video_flow(format: VideoFormat, storage: Storage) -> FlowDefinition {
         kind: FlowKind::Video(format),
         storage,
         max_hold: 2,
+        history: 0,
         index: IndexMode::Sequential,
+        clock: None,
         grain_rate: None,
     }
 }

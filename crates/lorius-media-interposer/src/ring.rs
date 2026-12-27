@@ -3,17 +3,23 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-//! The shared memory of a flow: header, slot table, reader table and payload area.
+//! The shared memory of a flow: header, slot table, reader table and payload area. That of an
+//! audio flow has marks for slots, and a ring of samples for each channel for payloads.
 
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::samples::Track;
 use crate::sys::{Bell, SharedMemory};
-use crate::{Error, FlowDefinition, FlowKind, Result, Storage};
+use crate::{AudioFlow, Error, FlowDefinition, FlowKind, MediaTime, Result, Storage};
 
 /// Identifies the structure of the whole shared memory. Any incompatible change to it gets a
 /// new signature.
 const SIGNATURE: [u8; 8] = *b"MIGRAIN1";
+const AUDIO_SIGNATURE: [u8; 8] = *b"MIAUDIO1";
+
+/// Samples between two [`Mark`]s at least, unless some are skipped.
+pub(crate) const MARK_SPACING: u64 = 64;
 
 /// Readers a flow can have at once.
 pub(crate) const READER_SLOTS: u32 = 64;
@@ -50,18 +56,40 @@ pub(crate) struct Header {
     /// The GPU the surfaces of a gpu flow are on, set before the ring is published; 0 where
     /// they are on none.
     pub(crate) adapter: AtomicU64,
+    /// Of an audio flow: one past the last sample that is, or was, being written.
+    pub(crate) writing: AtomicU64,
+    /// Of an audio flow: marks begun and marks complete, since the first.
+    pub(crate) marks_begun: AtomicU64,
+    pub(crate) marks: AtomicU64,
+    /// Of an audio flow: threads waiting. Too many where one died, but never too few.
+    pub(crate) waiting: AtomicU32,
 }
+
+const _: () = assert!(size_of::<Header>() == 128);
 
 #[repr(C, align(64))]
 pub(crate) struct Slot {
     pub(crate) state: AtomicU32,
-    pub(crate) clock: AtomicU32,
+    /// Whether `timestamp` is the time of the grain: 1, or 0 where it has none.
+    pub(crate) has_time: AtomicU32,
     pub(crate) index: AtomicU64,
     pub(crate) timestamp: AtomicU64,
     /// Global ID of the slot's surface in a gpu flow, set before the ring is published; 0 where
     /// surfaces are found by name.
     pub(crate) surface: AtomicU32,
 }
+
+/// Tells of the samples of an audio flow from one on, up to the next mark.
+#[repr(C, align(64))]
+pub(crate) struct Mark {
+    pub(crate) index: AtomicU64,
+    /// Samples from here to `index` were skipped.
+    pub(crate) skipped_from: AtomicU64,
+    /// The time of sample `index`, 0 where the flow has no clock.
+    pub(crate) time: AtomicU64,
+}
+
+const _: () = assert!(size_of::<Mark>() == size_of::<Slot>());
 
 #[repr(C, align(64))]
 pub(crate) struct ReaderEntry {
@@ -71,6 +99,7 @@ pub(crate) struct ReaderEntry {
 }
 
 struct Layout {
+    signature: [u8; 8],
     slot_count: u32,
     reader_count: u32,
     grain_size: u64,
@@ -83,12 +112,22 @@ struct Layout {
 
 impl Layout {
     fn of(definition: &FlowDefinition, reader_count: u32) -> Result<Self> {
-        let slot_count = definition.max_hold + 1;
-        let grain_size = match definition.storage {
-            Storage::Host => grain_size(definition),
-            Storage::Gpu => 0,
-        };
         let too_large = || Error::InvalidDefinition("flow too large".into());
+        let grains = definition.slots().ok_or_else(too_large)?;
+        let (signature, slot_count, grain_size, payload_count) = match &definition.kind {
+            FlowKind::Audio(audio) => {
+                let samples = u64::from(audio.history) + u64::from(audio.max_write);
+                let marks = u32::try_from(samples.div_ceil(MARK_SPACING) + 2);
+                let marks = marks.map_err(|_| too_large())?;
+                let size = samples * audio.format.bytes() as u64;
+                (AUDIO_SIGNATURE, marks, size, audio.channels)
+            }
+            FlowKind::Video(format) if definition.storage == Storage::Host => {
+                (SIGNATURE, grains, format.size() as u64, grains)
+            }
+            FlowKind::Data { grain_size } => (SIGNATURE, grains, u64::from(*grain_size), grains),
+            FlowKind::Video(_) => (SIGNATURE, grains, 0, grains),
+        };
         let payload_stride = align_up(grain_size).ok_or_else(too_large)?;
         let slots_offset = size_of::<Header>() as u64;
         let readers_offset = slots_offset + u64::from(slot_count) * size_of::<Slot>() as u64;
@@ -96,11 +135,12 @@ impl Layout {
             align_up(readers_offset + u64::from(reader_count) * size_of::<ReaderEntry>() as u64)
                 .ok_or_else(too_large)?;
         let size = payload_stride
-            .checked_mul(u64::from(slot_count))
+            .checked_mul(u64::from(payload_count))
             .and_then(|payloads| payloads.checked_add(payloads_offset))
             .filter(|&size| usize::try_from(size).is_ok())
             .ok_or_else(too_large)?;
         Ok(Self {
+            signature,
             slot_count,
             reader_count,
             grain_size,
@@ -110,14 +150,6 @@ impl Layout {
             payloads_offset,
             size,
         })
-    }
-}
-
-/// Bytes of one grain in host memory.
-pub(crate) fn grain_size(definition: &FlowDefinition) -> u64 {
-    match definition.kind {
-        FlowKind::Video(format) => format.size() as u64,
-        FlowKind::Data { grain_size } => u64::from(grain_size),
     }
 }
 
@@ -151,7 +183,7 @@ impl Ring {
             (*header).readers_offset = layout.readers_offset;
             (*header).payloads_offset = layout.payloads_offset;
             (*header).size = layout.size;
-            (*header).signature = SIGNATURE;
+            (*header).signature = layout.signature;
         }
         Ok(Self::from_layout(memory, &layout))
     }
@@ -171,10 +203,10 @@ impl Ring {
             return invalid("too small");
         }
         let header = unsafe { &*memory.as_ptr().cast::<Header>() };
-        if header.signature != SIGNATURE {
+        let expected = Layout::of(definition, header.reader_count)?;
+        if header.signature != expected.signature {
             return invalid("unknown signature");
         }
-        let expected = Layout::of(definition, header.reader_count)?;
         if header.slot_count != expected.slot_count
             || header.grain_size != expected.grain_size
             || header.payload_stride != expected.payload_stride
@@ -201,7 +233,7 @@ impl Ring {
             return;
         }
         let header = unsafe { &*memory.as_ptr().cast::<Header>() };
-        if header.signature == SIGNATURE {
+        if [SIGNATURE, AUDIO_SIGNATURE].contains(&header.signature) {
             header.closed.store(1, Ordering::SeqCst);
             header.notify.fetch_add(1, Ordering::SeqCst);
             Bell::open(name, header.reader_count as usize).ring(&header.notify, |_| true);
@@ -220,6 +252,18 @@ impl Ring {
         bell.ring(word, |i| {
             self.reader(i).state.load(Ordering::SeqCst) != READER_FREE
         });
+    }
+
+    /// As [`notify`](Self::notify), but without a call into the system while nobody waits. Only
+    /// for audio flows, whose readers all count themselves in [`Header::waiting`].
+    pub(crate) fn notify_waiting(&self, bell: &Bell) {
+        let header = self.header();
+        header.notify.fetch_add(1, Ordering::SeqCst);
+        if header.waiting.load(Ordering::SeqCst) != 0 {
+            bell.ring(&header.notify, |i| {
+                self.reader(i).state.load(Ordering::SeqCst) != READER_FREE
+            });
+        }
     }
 
     fn from_layout(memory: SharedMemory, layout: &Layout) -> Self {
@@ -251,6 +295,26 @@ impl Ring {
                 .as_ptr()
                 .add(self.slots_offset + i * size_of::<Slot>())
                 .cast::<Slot>()
+        }
+    }
+
+    /// Mark `number` of an audio flow, counted since the first. Later ones take its place.
+    pub(crate) fn mark(&self, number: u64) -> &Mark {
+        let i = (number % self.slot_count as u64) as usize;
+        unsafe { &*std::ptr::from_ref(self.slot(i)).cast::<Mark>() }
+    }
+
+    /// The samples of a channel of `audio`, whose flow this is of.
+    pub(crate) fn track(&self, audio: &AudioFlow, channel: usize) -> Track {
+        assert!(channel < audio.channels as usize);
+        Track {
+            start: unsafe {
+                self.memory
+                    .as_ptr()
+                    .add(self.payloads_offset + channel * self.payload_stride)
+            },
+            len: self.grain_size / audio.format.bytes(),
+            format: audio.format,
         }
     }
 
@@ -298,6 +362,24 @@ impl Ring {
             slot.state.load(Ordering::SeqCst) == SLOT_COMMITTED
                 && slot.index.load(Ordering::SeqCst) == index
         })
+    }
+
+    /// The time of what slot `i` holds.
+    pub(crate) fn time(&self, i: usize) -> Option<MediaTime> {
+        let slot = self.slot(i);
+        let has_time = slot.has_time.load(Ordering::SeqCst) != 0;
+        has_time.then(|| MediaTime::from_nanos(slot.timestamp.load(Ordering::SeqCst)))
+    }
+
+    /// The index and time of the last committed grain that is not after `time`.
+    pub(crate) fn last_by(&self, time: MediaTime) -> Option<(u64, MediaTime)> {
+        let slots = (0..self.slot_count).filter_map(|i| {
+            let slot = self.slot(i);
+            let committed = slot.state.load(Ordering::SeqCst) == SLOT_COMMITTED;
+            let at = self.time(i).filter(|&at| committed && at <= time)?;
+            Some((slot.index.load(Ordering::SeqCst), at))
+        });
+        slots.max_by_key(|&(index, at)| (at, index))
     }
 
     /// The oldest index held by an attached reader, or [`NO_CURSOR`].

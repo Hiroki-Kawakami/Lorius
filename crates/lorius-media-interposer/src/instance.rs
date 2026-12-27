@@ -7,13 +7,20 @@ use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::audio::audio_of;
 use crate::files::{self, DEFINITION_FILE};
 use crate::lock::Lock;
+use crate::seat::Seat;
 use crate::sys::{self, Gpu, SharedMemory};
-use crate::{Error, FlowDefinition, FlowId, FlowKind, FlowReader, FlowWriter, Result, Storage};
+use crate::time::Clocks;
+use crate::{
+    AudioReader, AudioWriter, Clock, ClockId, Error, FlowDefinition, FlowId, FlowKind, FlowReader,
+    FlowWriter, Result, Storage,
+};
 
 /// The writer lock is `<domain>/<id>.lock`, outside the flow directory: garbage collection
 /// removes the directory, and opening a file inside a directory being removed fails with errors
@@ -30,6 +37,7 @@ const WRITER_LOCK_RETRY: Duration = Duration::from_millis(1);
 pub struct Instance {
     domain: PathBuf,
     pub(crate) gpu: Gpu,
+    clocks: Clocks,
 }
 
 impl Instance {
@@ -38,8 +46,19 @@ impl Instance {
         let domain = domain.into();
         fs::create_dir_all(&domain)
             .map_err(Error::io(format!("create domain {}", domain.display())))?;
-        let gpu = Gpu::default();
-        Ok(Self { domain, gpu })
+        Ok(Self {
+            domain,
+            gpu: Gpu::default(),
+            clocks: Clocks::default(),
+        })
+    }
+
+    /// Has readers opened from now on know `clock` as the one flows name `id`. Flows can be read
+    /// without knowing their clock, but [`FlowReader::clock`] fails then. Panics for
+    /// [`ClockId::Host`], which is always that of the system.
+    pub fn with_clock(mut self, id: impl Into<ClockId>, clock: Arc<dyn Clock>) -> Self {
+        self.clocks.set(id.into(), clock);
+        self
     }
 
     pub fn domain(&self) -> &Path {
@@ -60,6 +79,26 @@ impl Instance {
                 "a gpu flow of this pixel format with an odd width or height",
             ));
         }
+        if let FlowKind::Audio(_) = definition.kind {
+            return Err(Error::Unsupported("writing audio as grains"));
+        }
+        let (dir, lock, created) = self.own(definition)?;
+        let writer = FlowWriter::start(definition.clone(), dir, lock, &self.gpu)?;
+        Ok((writer, created))
+    }
+
+    /// As [`create_flow_writer`](Self::create_flow_writer), for an audio flow.
+    pub fn create_audio_writer(&self, definition: &FlowDefinition) -> Result<(AudioWriter, bool)> {
+        definition.validate()?;
+        audio_of(definition)?;
+        let (dir, lock, created) = self.own(definition)?;
+        let writer = AudioWriter::start(definition.clone(), dir, lock)?;
+        Ok((writer, created))
+    }
+
+    /// Takes the writer lock of a flow and has its directory hold the definition. The flag tells
+    /// whether that is new.
+    fn own(&self, definition: &FlowDefinition) -> Result<(PathBuf, Lock, bool)> {
         let lock = lock_writer(&self.writer_lock_path(&definition.id), &definition.id)?;
         let dir = self.flow_dir(&definition.id);
         fs::create_dir_all(&dir).map_err(Error::io(format!("create {}", dir.display())))?;
@@ -71,18 +110,37 @@ impl Instance {
         if created {
             files::write_atomically(&path, &definition.to_json())?;
         }
-        let writer = FlowWriter::start(definition.clone(), dir, lock, &self.gpu)?;
-        Ok((writer, created))
+        Ok((dir, lock, created))
     }
 
     /// Fails with [`Error::FlowInactive`] while no writer owns the flow.
     pub fn create_flow_reader(&self, id: &FlowId) -> Result<FlowReader> {
         let definition = self.flow_definition(id)?;
+        if let FlowKind::Audio(_) = definition.kind {
+            return Err(Error::Unsupported("reading audio as grains"));
+        }
+        let clock = self.clocks.get(definition.clock.as_ref());
+        let (seat, shm_name) = self.take_seat(&definition)?;
+        FlowReader::open(definition, seat, &shm_name, &self.gpu, clock)
+    }
+
+    /// As [`create_flow_reader`](Self::create_flow_reader), for an audio flow.
+    pub fn create_audio_reader(&self, id: &FlowId) -> Result<AudioReader> {
+        let definition = self.flow_definition(id)?;
+        audio_of(&definition)?;
+        let clock = self.clocks.get(definition.clock.as_ref());
+        let (seat, _) = self.take_seat(&definition)?;
+        AudioReader::open(definition, seat, clock)
+    }
+
+    /// The other value is the name of the writer's shared memory.
+    fn take_seat(&self, definition: &FlowDefinition) -> Result<(Seat, String)> {
+        let id = &definition.id;
         let dir = self.flow_dir(id);
         let shm_name =
             files::read_shm_name(&dir)?.ok_or_else(|| Error::FlowInactive(id.clone()))?;
-        let writer_lock = self.writer_lock_path(id);
-        FlowReader::open(definition, &dir, &shm_name, &writer_lock, &self.gpu)
+        let seat = Seat::take(definition, &dir, &shm_name, &self.writer_lock_path(id))?;
+        Ok((seat, shm_name))
     }
 
     pub fn flow_definition(&self, id: &FlowId) -> Result<FlowDefinition> {
@@ -228,7 +286,9 @@ mod tests {
             kind: FlowKind::Data { grain_size: 64 },
             storage: Storage::Host,
             max_hold: 2,
+            history: 0,
             index: IndexMode::Sequential,
+            clock: None,
             grain_rate: None,
         }
     }

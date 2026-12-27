@@ -5,7 +5,7 @@
 
 use std::{fmt, io};
 
-use crate::FlowId;
+use crate::{FlowId, MediaTime};
 
 #[derive(Debug)]
 pub enum Error {
@@ -24,6 +24,20 @@ pub enum Error {
     IndexNotIncreasing(u64),
     GrainNotReady(u64),
     GrainUnavailable(u64),
+    /// The first index of what was to be read.
+    SamplesNotReady(u64),
+    /// Some of the samples from this index on were skipped or already overwritten.
+    SamplesUnavailable(u64),
+    InvalidSamples(&'static str),
+    TimeNotReady(MediaTime),
+    /// What was committed starts after this time, or none of it has a time.
+    TimeUnavailable(MediaTime),
+    /// The flow names no clock, or one the instance was not given.
+    NoClock,
+    /// Flows to be read together have different clocks.
+    ClocksDiffer,
+    /// A clock cannot tell the time.
+    Clock(String),
     Timeout,
     Detached,
     Io {
@@ -56,10 +70,26 @@ impl fmt::Display for Error {
             Error::Unsupported(what) => write!(f, "{what} is not supported"),
             Error::GrainAlreadyOpen => f.write_str("another grain is open for writing"),
             Error::IndexNotIncreasing(index) => {
-                write!(f, "grain index {index} does not follow the previous one")
+                write!(f, "index {index} does not follow the previous one")
             }
             Error::GrainNotReady(index) => write!(f, "grain {index} is not committed yet"),
             Error::GrainUnavailable(index) => write!(f, "grain {index} is no longer available"),
+            Error::SamplesNotReady(index) => {
+                write!(f, "samples from {index} on are not committed yet")
+            }
+            Error::SamplesUnavailable(index) => {
+                write!(f, "samples from {index} on are not available")
+            }
+            Error::InvalidSamples(what) => f.write_str(what),
+            Error::TimeNotReady(time) => {
+                write!(f, "nothing is committed for {} ns yet", time.as_nanos())
+            }
+            Error::TimeUnavailable(time) => {
+                write!(f, "nothing is available for {} ns", time.as_nanos())
+            }
+            Error::NoClock => f.write_str("the clock of the flow is not known"),
+            Error::ClocksDiffer => f.write_str("the flows have different clocks"),
+            Error::Clock(msg) => write!(f, "reading a clock failed: {msg}"),
             Error::Timeout => f.write_str("timed out"),
             Error::Detached => f.write_str("reader was detached for holding a grain too long"),
             Error::Io { context, source } => write!(f, "{context}: {source}"),

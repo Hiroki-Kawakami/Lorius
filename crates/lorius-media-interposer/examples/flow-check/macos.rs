@@ -9,16 +9,6 @@ use objc2_io_surface::IOSurfaceLockOptions;
 
 use super::check::{Result, STAMP_LEN};
 
-const CLOCK_UPTIME_RAW: u32 = 8;
-
-unsafe extern "C" {
-    fn clock_gettime_nsec_np(clock_id: u32) -> u64;
-}
-
-pub fn now_ns() -> u64 {
-    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
-}
-
 pub fn write_stamp(surface: &Surface, stamp: &[u8; STAMP_LEN]) -> Result<()> {
     with_surface(surface, false, |bytes| bytes.copy_from_slice(stamp))
 }

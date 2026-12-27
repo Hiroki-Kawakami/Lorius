@@ -43,6 +43,8 @@ pub struct SurfaceCx<'a> {
     size: Extent,
     scale: f32,
     time: Duration,
+    #[cfg_attr(not(feature = "media-interposer"), allow(dead_code))]
+    until_shown: Duration,
     shown: Option<&'a SurfaceFrame>,
 }
 
@@ -205,8 +207,9 @@ impl SurfaceNode {
 }
 
 impl Tree {
-    /// Has surfaces show what their sources have for this frame.
-    pub(crate) fn ask_surfaces(&mut self, device: &Device) {
+    /// Has surfaces show what their sources have for this frame, which is on the screen
+    /// `until_shown` from now.
+    pub(crate) fn ask_surfaces(&mut self, device: &Device, until_shown: Duration) {
         let (scale, time) = (self.metrics.scale, self.now);
         for at in 0..self.surfaces.len() {
             let index = self.surfaces[at];
@@ -227,6 +230,7 @@ impl Tree {
                 size,
                 scale,
                 time,
+                until_shown,
                 shown: surface.shown.as_ref(),
             };
             if let Some(frame) = surface.source.frame(&cx) {
