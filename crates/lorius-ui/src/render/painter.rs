@@ -8,13 +8,14 @@ use std::rc::Rc;
 
 use lorius_gfx::{
     Alpha, Border, Canvas, Color, Corners, Device, Filter, ImageStyle, LayerStyle, Point, Rect,
-    Shadow, Shape, Size, Texture, YuvTextures,
+    Shadow, Shape, Size, Texture,
 };
 
 use crate::core::style::{Icon, TextStyle};
 use crate::image::pixels::LONGEST;
 use crate::image::store::{Entry, Images, Showing, Textures};
 use crate::image::{Extent, Fit, Image, Placing, Surroundings};
+use crate::surface::{SurfaceFrame, SurfaceNode};
 use crate::text::lines::{LineAt, Lines, Setting};
 use crate::text::{GlyphImage, TextSystem};
 
@@ -145,13 +146,30 @@ impl Painter<'_> {
                 drawn = self.images.drawn(entry, extent(whole), self.device);
             }
             if let Some(textures) = drawn.as_ref().and_then(|drawn| drawn.textures()) {
-                self.stretch(textures, whole, rect, placing.pixelated);
+                let alpha = Alpha::Premultiplied;
+                self.stretch(textures, alpha, whole, rect, placing.pixelated);
             }
         }
         self.showing.borrow_mut().push(Showing {
             _entry: Rc::clone(entry),
             _drawn: drawn,
         });
+    }
+
+    pub(super) fn surface(&mut self, surface: &SurfaceNode, rect: Rect) {
+        let shown = surface.shown.as_ref().and_then(SurfaceFrame::picture);
+        let Some((textures, alpha)) = shown else {
+            return;
+        };
+        let texture = textures.first();
+        let size = Size {
+            width: texture.width() as f32 / self.scale(),
+            height: texture.height() as f32 / self.scale(),
+        };
+        let placing = &surface.placing;
+        let whole = self.in_pixels(placing.place(size, rect));
+        let rect = self.in_pixels(rect);
+        self.stretch(textures, alpha, whole, rect, placing.pixelated);
     }
 
     /// `rect` in the picture of the window, on whole physical pixels.
@@ -164,7 +182,14 @@ impl Painter<'_> {
     }
 
     /// What `within` leaves of a picture stretched over `whole`, both in physical pixels.
-    fn stretch(&mut self, textures: &Textures, whole: Rect, within: Rect, pixelated: bool) {
+    fn stretch(
+        &mut self,
+        textures: &Textures,
+        alpha: Alpha,
+        whole: Rect,
+        within: Rect,
+        pixelated: bool,
+    ) {
         let left = whole.x.max(within.x);
         let top = whole.y.max(within.y);
         let width = (whole.x + whole.width).min(within.x + within.width) - left;
@@ -172,8 +197,7 @@ impl Painter<'_> {
         if width <= 0.0 || height <= 0.0 {
             return;
         }
-        let (Textures::Color(texture) | Textures::Yuv(YuvTextures { luma: texture, .. })) =
-            textures;
+        let texture = textures.first();
         let across = texture.width() as f32 / whole.width;
         let down = texture.height() as f32 / whole.height;
         let from = Rect::new(
@@ -186,7 +210,7 @@ impl Painter<'_> {
         let to = Rect::new(left / scale, top / scale, width / scale, height / scale);
         let style = ImageStyle {
             opacity: self.opacity,
-            alpha: Alpha::Premultiplied,
+            alpha,
             filter: if pixelated {
                 Filter::Nearest
             } else {

@@ -46,6 +46,7 @@ use crate::files::work::FileWork;
 use crate::image::store::{Changes, Entry, Images, Progress, Showing};
 use crate::image::{Image, Placing, Surroundings};
 use crate::platform::{Appearance, Controls, Metrics, PickerId, SystemAction};
+use crate::surface::SurfaceNode;
 use crate::text::lines::Lines;
 
 pub(crate) enum NodeKind {
@@ -58,6 +59,7 @@ pub(crate) enum NodeKind {
     Icon(Icon),
     Image(ImageNode),
     Canvas(DrawFn),
+    Surface(SurfaceNode),
     Arranged(Rc<dyn Arrange>),
     /// Holds the root of the component's view as its only child, and lays out as that child.
     Component(ComponentId),
@@ -419,6 +421,8 @@ pub(crate) struct Tree {
     pub(crate) dialog_title_bar: (f32, Controls),
     /// Title bars that gave way to the system, over what is where they are now.
     pub(crate) lowered: Vec<usize>,
+    /// The nodes that show frames of others.
+    pub(crate) surfaces: Vec<usize>,
     /// The title bar under the window buttons at the end.
     pub(crate) under_controls: Option<usize>,
     /// Where popovers may go, in the window. Without it, the window.
@@ -530,6 +534,7 @@ impl Tree {
             metrics: Metrics::default(),
             dialog_title_bar: Default::default(),
             lowered: Vec::new(),
+            surfaces: Vec::new(),
             under_controls: None,
             screen: None,
             now: Duration::ZERO,
@@ -909,7 +914,8 @@ impl Tree {
     fn insert(&mut self, mut node: Node) -> usize {
         node.born = self.next_born;
         self.next_born += 1;
-        match self.free.pop() {
+        let is_surface = matches!(node.kind, NodeKind::Surface(_));
+        let index = match self.free.pop() {
             Some(index) => {
                 self.nodes[index] = Some(node);
                 index
@@ -918,11 +924,16 @@ impl Tree {
                 self.nodes.push(Some(node));
                 self.nodes.len() - 1
             }
+        };
+        if is_surface {
+            self.surfaces.push(index);
         }
+        index
     }
 
     pub(crate) fn free_node(&mut self, index: usize) -> Node {
         self.free.push(index);
+        self.surfaces.retain(|&surface| surface != index);
         self.nodes[index].take().expect("live node")
     }
 
@@ -1131,6 +1142,10 @@ impl Tree {
                 (NodeKind::Image(node), Vec::new())
             }
             Kind::Canvas(draw) => (NodeKind::Canvas(draw), Vec::new()),
+            Kind::Surface(source, placing) => {
+                let node = SurfaceNode::new(source, placing);
+                (NodeKind::Surface(node), Vec::new())
+            }
             Kind::Arranged { arrange, children } => (NodeKind::Arranged(arrange), children),
             Kind::Popover(spec) => {
                 self.next_popover += 1;
@@ -1169,6 +1184,7 @@ impl Tree {
                 let repaint = match (&node.kind, &kind) {
                     (NodeKind::Icon(old), NodeKind::Icon(new)) => old != new,
                     (NodeKind::Image(old), NodeKind::Image(new)) => old.placing != new.placing,
+                    (NodeKind::Surface(old), NodeKind::Surface(new)) => old.differs(new),
                     // It may draw anything new.
                     (_, NodeKind::Canvas(_)) => true,
                     _ => false,
@@ -1847,6 +1863,10 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
                 *old = new;
             }
             !same
+        }
+        (NodeKind::Surface(old), NodeKind::Surface(new)) => {
+            old.update(new);
+            false
         }
         (NodeKind::Popover(old), NodeKind::Popover(new)) => {
             let changed = old.form != new.form;

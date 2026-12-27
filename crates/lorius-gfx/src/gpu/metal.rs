@@ -180,16 +180,18 @@ impl Device {
     pub(crate) fn texture_from_io_surface(
         &self,
         surface: &IOSurfaceRef,
+        plane: usize,
+        (width, height): (usize, usize),
         format: TextureFormat,
     ) -> Result<Texture> {
-        let (width, height) = (surface.width() as u32, surface.height() as u32);
+        let (width, height) = (width as u32, height as u32);
         let texture = self
             .device
             .0
             .newTextureWithDescriptor_iosurface_plane(
                 &texture_descriptor(width, height, format, 1),
                 surface,
-                0,
+                plane,
             )
             .ok_or_else(|| {
                 Error::Failed(format!("{width}x{height} texture for IOSurface failed"))

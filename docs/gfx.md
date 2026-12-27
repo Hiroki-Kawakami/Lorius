@@ -29,7 +29,8 @@ commands.commit_and_wait()?;
 
 - A `Canvas` lists what to draw, back to front, and touches no GPU until `Renderer::draw`. Several canvases can be drawn in one `Commands`.
 - `Commands::commit_and_wait` blocks until the GPU is done. `commit_then` returns at once and calls a function when it is, on another thread. `commit` returns at once and tells nothing more, not even of a failure.
-- `os::macos::DeviceExt::texture_from_io_surface` makes a texture of an IOSurface without a copy, to draw into or as an image.
+- `os::macos::DeviceExt::texture_from_io_surface` makes a texture of an IOSurface without a copy, to draw into or as an image. `texture_from_io_surface_plane` does so for a plane of one that has luma and chroma apart.
+- `os::windows::DeviceExt::texture_from_d3d11` does the same for a texture of the device's own, and `texture_from_shared_handle` for one that another device on the same GPU shares by an NT handle. What the other device draws must have finished before, as nothing makes one wait for the other. Textures with a keyed mutex are refused.
 
 ### Coordinates
 

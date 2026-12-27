@@ -37,6 +37,7 @@ use crate::core::style::{
 };
 use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
+use crate::surface::SurfaceSource;
 
 /// What a view places. It only says what is to be there, so it can be kept and placed again, in
 /// several places too, each with a state of its own. Clones are cheap, and setting something on
@@ -217,6 +218,7 @@ pub(crate) enum Kind {
     Icon(Icon),
     Image(Image, Placing),
     Canvas(DrawFn),
+    Surface(Rc<dyn SurfaceSource>, Placing),
     Arranged {
         arrange: Rc<dyn Arrange>,
         children: Vec<Element>,
@@ -880,6 +882,70 @@ impl Widget for Canvas {
     fn build(&self, _: &mut ViewCx) -> Built {
         Built::spec(
             Kind::Canvas(Rc::clone(&self.draw)),
+            self.look.clone(),
+            self.interaction.clone(),
+        )
+    }
+}
+
+#[derive(Clone)]
+pub struct Surface {
+    common: Common,
+    look: Look,
+    interaction: Interaction,
+    source: Rc<dyn SurfaceSource>,
+    placing: Placing,
+}
+
+impl_widget!(Surface);
+
+/// Shows the frames `source` has, without running a view for each. It has no size of its own.
+/// Keep the source rather than make it in a view.
+pub fn surface<S: SurfaceSource>(source: &Rc<S>) -> Rc<Surface> {
+    Rc::new(Surface {
+        common: Common::default(),
+        look: Look::default(),
+        interaction: Interaction::default(),
+        source: Rc::<S>::clone(source),
+        placing: Placing::default(),
+    })
+}
+
+impl Surface {
+    /// How a frame fills a box of another shape. Without it, that is [`Fit::Contain`]. Its own
+    /// size is a physical pixel for each of its pixels.
+    pub fn fit(mut self: Rc<Self>, fit: Fit) -> Rc<Self> {
+        Rc::make_mut(&mut self).placing.fit = fit;
+        self
+    }
+
+    /// Where a frame lies in a box it does not fill, or what of it shows where it goes beyond:
+    /// from 0 at the left and the top to 1 at the right and the bottom. Without it, that is the
+    /// middle.
+    pub fn anchor(mut self: Rc<Self>, x: f32, y: f32) -> Rc<Self> {
+        Rc::make_mut(&mut self).placing.anchor = Point { x, y };
+        self
+    }
+
+    /// Shows the pixels as squares where a frame is enlarged.
+    pub fn pixelated(mut self: Rc<Self>) -> Rc<Self> {
+        Rc::make_mut(&mut self).placing.pixelated = true;
+        self
+    }
+}
+
+impl Widget for Surface {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(&self, _: &mut ViewCx) -> Built {
+        Built::spec(
+            Kind::Surface(Rc::clone(&self.source), self.placing),
             self.look.clone(),
             self.interaction.clone(),
         )

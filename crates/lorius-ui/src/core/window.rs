@@ -1083,7 +1083,15 @@ impl Window {
         self.tree.paint_dirty |= std::mem::replace(&mut self.caret_shown, caret) != caret;
         self.tree.paint_dirty |= self.tree.fade_scrollbars();
         let losses = shared.drawing.losses();
-        self.tree.paint_dirty |= std::mem::replace(&mut self.losses, losses) != losses;
+        if std::mem::replace(&mut self.losses, losses) != losses {
+            self.tree.forget_surfaces();
+            self.tree.paint_dirty = true;
+        }
+        if !self.tree.surfaces.is_empty()
+            && let Ok((gpu, _)) = shared.drawing.open()
+        {
+            self.tree.ask_surfaces(&gpu.device);
+        }
         if std::mem::take(&mut self.tree.paint_dirty) {
             self.sync_cursor(platform);
             self.stale = true;
@@ -1115,7 +1123,11 @@ impl Window {
         };
         let scale = self.tree.metrics.scale;
         let mut put = |surface, with_window, clear, make: &dyn Fn(&mut Drawer) -> Canvas| {
-            let finished = text.begin_frame();
+            let (drawn, frames) = (text.begin_frame(), self.tree.surface_frames());
+            let finished = Box::new(move || {
+                drop(frames);
+                drawn();
+            });
             self.tree.images.begin_frame();
             let mut drawer = Drawer {
                 tree: &self.tree,

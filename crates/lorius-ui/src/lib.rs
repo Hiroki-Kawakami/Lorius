@@ -17,6 +17,7 @@ mod image;
 pub mod lorius_strings;
 mod platform;
 mod render;
+mod surface;
 mod text;
 
 pub use behavior::choose::{Choose, ChooseExt};
@@ -51,8 +52,8 @@ pub use core::cursor::{Cursor, Grip};
 pub use core::dialogs::{Alert, Dialog, Open, OpenFrom, alert, dialog};
 pub use core::element::{
     Built, Canvas, Common, Element, ElementExt, Empty, Flex, IconElement, ImageElement, Interact,
-    InteractExt, Interaction, IntoElement, Paint, Text, Unshare, Widget, canvas, column, empty,
-    icon, image, row, spacer, text, title_bar,
+    InteractExt, Interaction, IntoElement, Paint, Surface, Text, Unshare, Widget, canvas, column,
+    empty, icon, image, row, spacer, surface, text, title_bar,
 };
 pub use core::events::{Click, CloseRequest, Drag, DragPhase};
 pub use core::flyout::Flyout;
@@ -78,3 +79,6 @@ pub use image::pixels::{PixelFormat, Pixels, Plane};
 pub use image::{Fit, Image, ImageStatus, Variant};
 pub use platform::{Appearance, Button, Controls, Key, Modifiers, PointerKind};
 pub use render::Painter;
+#[cfg(all(feature = "media-interposer", target_os = "macos"))]
+pub use surface::flow::{FlowSource, flow_source};
+pub use surface::{SurfaceCx, SurfaceFrame, SurfaceSender, SurfaceSource, surface_sender};

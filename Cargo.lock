@@ -720,6 +720,7 @@ dependencies = [
  "lorius-build",
  "lorius-gfx",
  "lorius-kit",
+ "lorius-media-interposer",
  "lorius-ui",
 ]
 
@@ -760,12 +761,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "lorius-media-interposer"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lorius-ui"
 version = "0.1.0"
 dependencies = [
  "block2",
  "image-webp",
  "lorius-gfx",
+ "lorius-media-interposer",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",

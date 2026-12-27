@@ -19,9 +19,13 @@ automation = ["lorius-ui/automation"]
 # The command `lorius bundle`.
 bundle = ["dep:lorius-build"]
 kit = ["dep:lorius-kit"]
+media-interposer = ["dep:lorius-media-interposer", "lorius-ui/media-interposer"]
 
 [dependencies]
 lorius-build = { workspace = true, features = ["bundle"], optional = true }
 lorius-gfx.workspace = true
 lorius-kit = { workspace = true, optional = true }
 lorius-ui.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+lorius-media-interposer = { workspace = true, optional = true }

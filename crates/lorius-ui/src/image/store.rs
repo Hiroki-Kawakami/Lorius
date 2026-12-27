@@ -51,10 +51,19 @@ pub(crate) struct Drawn {
     used: Cell<u64>,
 }
 
+#[derive(Clone)]
 pub(crate) enum Textures {
-    /// Premultiplied.
     Color(Texture),
     Yuv(YuvTextures),
+}
+
+impl Textures {
+    /// The one that is as large as the picture.
+    pub(crate) fn first(&self) -> &Texture {
+        match self {
+            Self::Color(texture) | Self::Yuv(YuvTextures { luma: texture, .. }) => texture,
+        }
+    }
 }
 
 impl Drawn {

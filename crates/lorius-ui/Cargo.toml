@@ -15,6 +15,7 @@ targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
 [features]
 automation = ["dep:serde", "dep:serde_json"]
+media-interposer = ["dep:lorius-media-interposer"]
 
 [dependencies]
 lorius-gfx.workspace = true
@@ -24,6 +25,7 @@ serde_json = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true
+lorius-media-interposer = { workspace = true, optional = true }
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["objc2-uniform-type-identifiers"] }
 objc2-core-foundation.workspace = true

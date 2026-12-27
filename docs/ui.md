@@ -69,6 +69,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `icon` | an `Icon`: a character of a font made of pictures, in the color of text. It is a square a little larger than the text, unless a size is set |
 | `image` | [a picture](#images) from a file or from memory |
 | `canvas` | a box to draw in with a `Painter` |
+| `surface` | [what others draw on the GPU](#surfaces), frame by frame |
 | `scroll` | scrolls one element |
 | `collection` | scrolls [many items](#collections), building only those near the view |
 | `popover`, `popover_at` | over the window |
@@ -570,6 +571,26 @@ Formats with chroma, such as `Nv12`, are what cameras and videos have. They go t
 
 `Decoder::open` returns a `Picture`, which tells its size at once and makes `Pixels` when asked. It is told how large the picture shows, to decode less for a small one or to draw at just that size.
 
+## Surfaces
+
+```rust
+surface(&source).fit(Fit::Cover).radius(8.0).grow(1.0)
+```
+
+`surface` shows textures that change by themselves, such as video or a scene in 3D. It is part of the picture of the window: rounded corners, clipping and opacity apply to it, and other elements can lie over it. It has no size of its own. `fit`, `anchor` and `pixelated` are as for an [image](#images), but its own size is a physical pixel for each of its pixels.
+
+Its `SurfaceSource` is asked before each frame of the window, on the thread of the UI, and returns a `SurfaceFrame` when there is something else to show. No view runs for that, and the window is drawn again only for a new frame. Keep the source in the state of a component. The `SurfaceCx` it is given has the device to make textures with, the size to draw at, in physical pixels, and the time. A source that shows in several places is asked for each; it returns its latest frame unless `SurfaceCx::shows` tells that it is there already.
+
+What draws a frame must have finished on the GPU before it is returned, as nothing waits for it. What is given to `SurfaceFrame::keep` is dropped once no element shows the frame and the GPU is done with it, on any thread. Use it to know when a texture can be drawn into again.
+
+`surface_sender()` is a source for what draws on a thread of its own. A clone of the `SurfaceSender` in it goes there, tells the device and the size, and takes frames with `send`. Only the last one sent shows. After the GPU was lost, the device is another and frames of the one before must not be sent.
+
+Textures come from the [device](gfx.md) or, by `gfx::os`, from an IOSurface or from another device of Direct3D.
+
+### Flows
+
+With the feature `media-interposer`, on macOS, `flow_source(domain, id)` is a source that shows a flow of [lorius-media-interposer](media-interposer.md), without copying where that is on the GPU. The flow may come and go: nothing shows without a writer, and the last grain stays while no new one comes. Its `max_hold` must be at least 3. Colors are shown as if they were in sRGB, so those of HDR or with wider primaries are not right, which is logged.
+
 ## Languages
 
 `App::set_languages` tells which languages an app has. `language()` is the one of them that the user prefers most in the settings of the system, or that `EventCx::set_language` chose. Every view runs again when it changes. Standard menus are in English, unless `App::add_lorius_strings` has them otherwise. [assets.md](assets.md#strings) tells how to do both by a file, which also has them in Japanese, and to have functions made for the strings of an app.
@@ -591,6 +612,7 @@ crates/lorius-ui/src/
   text/        shaping and rasterizing with the system's fonts
   files/       file handles, reading and writing, and what picks files
   image/       reading, decoding and keeping pictures
+  surface/     what others draw on the GPU
   render/      from the tree to a gfx canvas
   platform/    the boundary to the system, and one without a screen
   automation/  see automation.md

@@ -1,0 +1,33 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Low-latency exchange of uncompressed media between processes: a writer publishes grains into
+//! a flow, and readers in other processes use them in place. The crate is empty on systems it is
+//! not implemented for.
+
+#![cfg(target_os = "macos")]
+
+mod definition;
+mod error;
+mod files;
+mod format;
+mod instance;
+pub mod os;
+mod reader;
+mod ring;
+mod surface;
+mod sys;
+mod writer;
+
+pub use definition::{FlowDefinition, FlowId, FlowKind, IndexMode, Rational, Storage};
+pub use error::{Error, Result};
+pub use format::{
+    Alpha, ChromaSiting, ColorSpace, PixelFormat, Plane, Primaries, Transfer, VideoFormat, Yuv,
+    YuvMatrix, YuvRange,
+};
+pub use instance::Instance;
+pub use reader::{FlowReader, Grain};
+pub use surface::Surface;
+pub use writer::{FlowWriter, GrainWriteAccess};

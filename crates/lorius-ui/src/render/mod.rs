@@ -426,6 +426,15 @@ fn draw_content(
             }
             node.images.replace(painter.showing.take());
         }
+        NodeKind::Surface(surface) => {
+            let view = frame.inset(node.padding);
+            if visual.border.is_some() || visual.radius.is_some() {
+                let (inside, radius) = visual.inside_border(frame);
+                painter.clip(inside, radius, |painter| painter.surface(surface, view));
+            } else {
+                painter.surface(surface, view);
+            }
+        }
         NodeKind::Canvas(draw) => {
             let origin = painter.origin;
             painter.origin = Point {

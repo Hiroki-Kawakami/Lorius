@@ -8,6 +8,8 @@
 pub use lorius_gfx as gfx;
 #[cfg(feature = "kit")]
 pub use lorius_kit as kit;
+#[cfg(all(feature = "media-interposer", target_os = "macos"))]
+pub use lorius_media_interposer as media_interposer;
 pub use lorius_ui as ui;
 pub use lorius_ui::*;
 

@@ -1,0 +1,197 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use lorius_gfx::Color;
+use lorius_media_interposer::os::macos::SurfaceExt;
+use lorius_media_interposer::{
+    Alpha, ChromaSiting, ColorSpace, FlowDefinition, FlowId, FlowKind, FlowWriter, IndexMode,
+    Instance, PixelFormat, Storage, VideoFormat, Yuv, YuvMatrix, YuvRange,
+};
+use objc2_io_surface::IOSurfaceLockOptions;
+
+use super::tests::show;
+use crate::automation::TestApp;
+use crate::{ElementExt, IntoElement, PaintExt, flow_source, surface};
+
+const TICK: Duration = Duration::from_millis(20);
+/// Long enough for a source to look for a writer again.
+const WHILE: Duration = Duration::from_millis(600);
+const BLUE: [u8; 4] = [255, 0, 0, 255];
+
+struct Domain(PathBuf);
+
+impl Domain {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("lorius-flow-test-{}", FlowId::random())))
+    }
+
+    fn writer(&self, definition: &FlowDefinition) -> FlowWriter {
+        let instance = Instance::new(&self.0).unwrap();
+        instance.create_flow_writer(definition).unwrap().0
+    }
+
+    /// Shows the flow over blue.
+    fn show(&self, flow: &FlowId) -> TestApp {
+        let source = flow_source(&self.0, flow.clone());
+        show(move |_| {
+            let on = surface(&source).size(100.0, 100.0);
+            on.background(Color::rgb(0x0000ff)).into_element()
+        })
+    }
+}
+
+impl Drop for Domain {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn flow(pixel_format: PixelFormat, alpha: Alpha, storage: Storage) -> FlowDefinition {
+    FlowDefinition {
+        id: FlowId::random(),
+        kind: FlowKind::Video(VideoFormat {
+            width: 16,
+            height: 16,
+            pixel_format,
+            alpha,
+            color: ColorSpace::BT709,
+            yuv: pixel_format.has_chroma().then_some(Yuv {
+                matrix: YuvMatrix::Bt709,
+                range: YuvRange::Limited,
+                siting: ChromaSiting::Left,
+            }),
+        }),
+        storage,
+        max_hold: 3,
+        index: IndexMode::Sequential,
+        grain_rate: None,
+    }
+}
+
+/// Fills each plane of a grain with one pixel of `planes`.
+fn write(writer: &FlowWriter, index: u64, planes: &[&[u8]]) {
+    let mut grain = writer.open_grain(index).unwrap();
+    let FlowKind::Video(format) = writer.definition().kind else {
+        unreachable!();
+    };
+    if writer.definition().storage == Storage::Host {
+        let bytes = grain.payload_mut();
+        for (plane, pixel) in format.planes().iter().zip(planes) {
+            let part = &mut bytes[plane.offset..plane.offset + plane.size()];
+            part.copy_from_slice(&pixel.repeat(part.len() / pixel.len()));
+        }
+    } else {
+        let io = grain.surface().io_surface();
+        let options = IOSurfaceLockOptions::empty();
+        unsafe { io.lock(options, std::ptr::null_mut()) };
+        for (i, (plane, pixel)) in format.planes().iter().zip(planes).enumerate() {
+            let (base, stride) = if io.plane_count() > 0 {
+                (io.base_address_of_plane(i), io.bytes_per_row_of_plane(i))
+            } else {
+                (io.base_address(), io.bytes_per_row())
+            };
+            let row = pixel.repeat(plane.width as usize);
+            for y in 0..plane.height as usize {
+                let to = unsafe { base.as_ptr().cast::<u8>().add(y * stride) };
+                unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), to, row.len()) };
+            }
+        }
+        unsafe { io.unlock(options, std::ptr::null_mut()) };
+    }
+    grain.commit();
+}
+
+#[track_caller]
+fn assert_shows(app: &mut TestApp, color: [u8; 4], what: &str) {
+    let [found] = app.colors([(50.0, 50.0)]);
+    let near = found.iter().zip(&color).all(|(a, b)| a.abs_diff(*b) <= 3);
+    assert!(near, "{what}: {found:?} for {color:?}");
+}
+
+#[test]
+fn flows_of_every_format_show() {
+    let green = [0, 255, 0, 255];
+    let high = |bytes: &[u8]| -> Vec<u8> {
+        let wide = bytes.iter().map(|&b| u16::from(b) << 8);
+        wide.flat_map(u16::to_ne_bytes).collect()
+    };
+    let (luma, chroma) = (high(&[173]), high(&[42, 26]));
+    for storage in [Storage::Gpu, Storage::Host] {
+        for (pixel_format, planes) in [
+            (PixelFormat::Rgba8, vec![&green[..]]),
+            (PixelFormat::Bgra8, vec![&green[..]]),
+            (PixelFormat::Nv12, vec![&[173][..], &[42, 26][..]]),
+            (PixelFormat::P010, vec![&luma[..], &chroma[..]]),
+            (PixelFormat::P210, vec![&luma[..], &chroma[..]]),
+        ] {
+            let domain = Domain::new();
+            let definition = flow(pixel_format, Alpha::Opaque, storage);
+            let writer = domain.writer(&definition);
+            write(&writer, 0, &planes);
+            let mut app = domain.show(&definition.id);
+            app.advance(TICK);
+            assert_shows(&mut app, green, &format!("{pixel_format:?} {storage:?}"));
+        }
+    }
+}
+
+#[test]
+fn alpha_is_as_the_flow_says() {
+    for (alpha, color) in [
+        (Alpha::Opaque, [0, 0, 128, 255]),
+        (Alpha::Straight, [127, 0, 64, 255]),
+        (Alpha::Premultiplied, [127, 0, 128, 255]),
+    ] {
+        let domain = Domain::new();
+        let definition = flow(PixelFormat::Rgba8, alpha, Storage::Gpu);
+        let writer = domain.writer(&definition);
+        write(&writer, 0, &[&[128, 0, 0, 128]]);
+        let mut app = domain.show(&definition.id);
+        app.advance(TICK);
+        assert_shows(&mut app, color, &format!("{alpha:?}"));
+    }
+}
+
+#[test]
+fn a_flow_shows_while_it_has_a_writer() {
+    let domain = Domain::new();
+    let definition = flow(PixelFormat::Bgra8, Alpha::Opaque, Storage::Gpu);
+    let mut app = domain.show(&definition.id);
+    app.advance(WHILE);
+    assert_shows(&mut app, BLUE, "before the writer");
+
+    for round in 0..2 {
+        let writer = domain.writer(&definition);
+        for index in 0..8 {
+            let gray = [index as u8 * 20 + round * 10, 0, 0, 255];
+            write(&writer, index, &[&gray]);
+            app.advance(if index == 0 { WHILE } else { TICK });
+            assert_shows(&mut app, gray, "a grain");
+        }
+        app.advance(WHILE);
+        assert_shows(&mut app, [140 + round * 10, 0, 0, 255], "the last grain");
+        drop(writer);
+        app.advance(WHILE);
+        assert_shows(&mut app, BLUE, "after the writer");
+    }
+}
+
+#[test]
+fn a_source_that_was_left_behind_catches_up() {
+    let domain = Domain::new();
+    let definition = flow(PixelFormat::Bgra8, Alpha::Opaque, Storage::Gpu);
+    let writer = domain.writer(&definition);
+    let mut app = domain.show(&definition.id);
+    write(&writer, 0, &[&[10, 0, 0, 255]]);
+    app.advance(WHILE);
+    for index in 1..10 {
+        write(&writer, index, &[&[200, 0, 0, 255]]);
+    }
+    app.advance(TICK * 2);
+    assert_shows(&mut app, [200, 0, 0, 255], "the latest grain");
+}

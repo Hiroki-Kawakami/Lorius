@@ -1,0 +1,20 @@
+[package]
+name = "lorius-media-interposer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Passes uncompressed media between processes with low latency"
+keywords = ["video", "ipc", "shared-memory", "iosurface", "macos"]
+categories = ["multimedia::video"]
+
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom.workspace = true
+objc2-core-foundation.workspace = true
+objc2-io-surface.workspace = true
+serde.workspace = true
+serde_json.workspace = true

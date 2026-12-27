@@ -284,7 +284,7 @@ impl<'p> Pass<'p> {
                 height: room.height.unwrap_or(0.0),
             },
             NodeKind::Empty | NodeKind::Popover(_) => return Size::default(),
-            NodeKind::Canvas(_) | NodeKind::Component(_) => Size::default(),
+            NodeKind::Canvas(_) | NodeKind::Surface(_) | NodeKind::Component(_) => Size::default(),
         };
         let mut width = layout.width.unwrap_or(content.width + padding.horizontal());
         let mut height = layout.height.unwrap_or(content.height + padding.vertical());
@@ -553,6 +553,7 @@ impl<'p> Pass<'p> {
             | NodeKind::Icon(_)
             | NodeKind::Image(_)
             | NodeKind::Canvas(_)
+            | NodeKind::Surface(_)
             | NodeKind::Popover(_) => {}
         }
     }

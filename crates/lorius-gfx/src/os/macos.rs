@@ -15,6 +15,15 @@ pub trait DeviceExt {
         surface: &IOSurfaceRef,
         format: TextureFormat,
     ) -> Result<Texture>;
+
+    /// As [`texture_from_io_surface`](Self::texture_from_io_surface), of one plane of a surface
+    /// that has several.
+    fn texture_from_io_surface_plane(
+        &self,
+        surface: &IOSurfaceRef,
+        plane: usize,
+        format: TextureFormat,
+    ) -> Result<Texture>;
 }
 
 impl DeviceExt for Device {
@@ -23,6 +32,21 @@ impl DeviceExt for Device {
         surface: &IOSurfaceRef,
         format: TextureFormat,
     ) -> Result<Texture> {
-        Device::texture_from_io_surface(self, surface, format)
+        let size = (surface.width(), surface.height());
+        Device::texture_from_io_surface(self, surface, 0, size, format)
+    }
+
+    fn texture_from_io_surface_plane(
+        &self,
+        surface: &IOSurfaceRef,
+        plane: usize,
+        format: TextureFormat,
+    ) -> Result<Texture> {
+        assert!(plane < surface.plane_count());
+        let size = (
+            surface.width_of_plane(plane),
+            surface.height_of_plane(plane),
+        );
+        Device::texture_from_io_surface(self, surface, plane, size, format)
     }
 }

@@ -328,6 +328,21 @@ impl Device {
         self.texture_from_d3d11(&texture)
     }
 
+    pub(crate) fn texture_from_shared_handle(&self, handle: HANDLE) -> Result<Texture> {
+        let device: ID3D11Device1 = self
+            .d3d11()
+            .cast()
+            .map_err(|e| failed("ID3D11Device1", &e))?;
+        let texture: ID3D11Texture2D = unsafe { device.OpenSharedResource1(handle) }
+            .map_err(|e| failed("OpenSharedResource1", &e))?;
+        let mut descriptor = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut descriptor) };
+        if descriptor.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32 != 0 {
+            return Err(Error::Failed("shared texture with a keyed mutex".into()));
+        }
+        self.texture_from_d3d11(&texture)
+    }
+
     pub(crate) fn texture_from_d3d11(&self, texture: &ID3D11Texture2D) -> Result<Texture> {
         let mut descriptor = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut descriptor) };
