@@ -461,8 +461,8 @@ interact_methods! {
         on.context_menu = None;
         on.on_secondary_click = Some(Rc::new(handler));
     };
-    /// Follows the pointer from the primary button going down on the element until it goes up,
-    /// in place of clicks.
+    /// Follows the pointer from the primary button going down on the element until it goes up.
+    /// [`on_click`](Self::on_click) runs after that only where the pointer hardly moved.
     fn on_drag(handler: impl Fn(&Drag, &mut EventCx) + 'static) => |on| on.on_drag = Some(Rc::new(handler));
     /// Leaves a finger that starts out across `direction` to what scrolls that way around the
     /// element. [`on_drag`](Self::on_drag) hears of a finger only once it is the element's.

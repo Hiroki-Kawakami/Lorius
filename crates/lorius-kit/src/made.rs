@@ -49,6 +49,7 @@ pub(crate) enum Part {
     SegmentedDress,
     Select,
     Slider,
+    SplitLine,
     SwitchTrack,
     SwitchThumb {
         on: bool,

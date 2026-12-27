@@ -37,6 +37,8 @@ pub trait Arrange: 'static {
 pub struct Children<'a, 'b> {
     pub(crate) pass: &'a mut Pass<'b>,
     pub(crate) nodes: Vec<(usize, Reach)>,
+    /// What the box reaches.
+    pub(crate) inner: Reach,
     /// The box in the window.
     pub(crate) content: Rect,
 }
@@ -65,7 +67,20 @@ impl Children<'_, '_> {
             ..rect
         };
         debug_assert!(!rect.center().x.is_nan() && !rect.center().y.is_nan());
+        self.pass.tree.node_mut(node).left_out = false;
         self.pass.place(node, rect, reach);
+    }
+
+    /// Keeps child `index` with its state, but neither shows it nor lets it take input until it
+    /// is placed again.
+    pub(crate) fn leave_out(&mut self, index: usize) {
+        self.pass.tree.node_mut(self.nodes[index].0).left_out = true;
+    }
+
+    /// Has child `index` reach `sides` of the box, in place of what
+    /// [`reaches`](Arrange::reaches) said.
+    pub(crate) fn set_reach(&mut self, index: usize, sides: Sides) {
+        self.nodes[index].1 = self.inner.only(sides);
     }
 }
 

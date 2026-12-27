@@ -15,6 +15,7 @@ pub(crate) mod open;
 pub(crate) mod press;
 pub(crate) mod select;
 pub(crate) mod slide;
+pub(crate) mod split;
 pub(crate) mod tabs;
 pub(crate) mod text_area;
 pub(crate) mod text_handles;

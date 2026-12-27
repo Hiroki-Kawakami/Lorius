@@ -294,7 +294,7 @@ pub(crate) struct Held {
     pub(crate) last: f32,
     /// Where the pointer took hold of it.
     pub(crate) off: f32,
-    /// Whether the pointer went so far that letting go is no click, for what takes clicks too.
+    /// Whether the pointer went so far that it moves the value, for what takes clicks too.
     pub(crate) moved: bool,
 }
 

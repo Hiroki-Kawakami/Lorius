@@ -78,7 +78,7 @@ impl Carried {
     }
 }
 
-fn away(from: Point, to: Point) -> f32 {
+pub(super) fn away(from: Point, to: Point) -> f32 {
     (to.x - from.x).hypot(to.y - from.y)
 }
 

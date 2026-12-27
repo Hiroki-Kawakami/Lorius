@@ -580,7 +580,8 @@ impl Tree {
         if node.on.confirms && !node.is_disabled() {
             return Some(index);
         }
-        let mut inside = node.children.iter().filter(|&&i| !self.is_popover(i));
+        let shows = |&&i: &&usize| !self.is_popover(i) && !self.is_hidden(i);
+        let mut inside = node.children.iter().filter(shows);
         inside.find_map(|&child| self.confirming(child))
     }
 }

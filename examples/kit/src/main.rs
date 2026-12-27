@@ -8,7 +8,7 @@
 use lorius::kit::{
     Theme, TooltipExt, actions, alert, badge, button, button_group, checkbox, choice, copy_menu,
     dialog, divider, float, heading, icons, list_row, menu, meter, radio_group, segmented, select,
-    slider, switch, tab, tabs, text_area, text_field, title_bar,
+    slider, split, switch, tab, tabs, text_area, text_field, title_bar,
 };
 use lorius::*;
 
@@ -173,6 +173,7 @@ struct KitState {
     level: State<f32>,
     steps: State<f32>,
     grabbed: State<bool>,
+    panes: State<Vec<PaneState>>,
     renaming: WindowHandle,
     exporting: WindowHandle,
     files: Files,
@@ -266,6 +267,7 @@ impl Component for Kit {
             level: state(40.0),
             steps: state(3.0),
             grabbed: state(false),
+            panes: state([150.0, 1.0, 120.0].map(PaneState::new).to_vec()),
             renaming: WindowHandle::new(),
             exporting: WindowHandle::new(),
             files: Files::new(),
@@ -463,6 +465,7 @@ impl Kit {
             self.tabs(s, theme, cx),
             divider(),
             self.list(s, theme, cx),
+            self.split(s, theme, cx),
             self.dialogs(s, theme),
             self.pickers(s, theme),
             divider(),
@@ -606,6 +609,62 @@ impl Kit {
             theme,
             [list, text(count).foreground(theme.colors.ink_secondary)],
         )
+    }
+
+    fn split(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
+        let states = cx.read(&s.panes);
+        let turn = |at: usize| {
+            let panes = s.panes.clone();
+            move |_: &mut EventCx| panes.update(|panes| panes[at].closed = !panes[at].closed)
+        };
+        let side = |children: Vec<Element>| column([]).children(children).gap(6.0).padding(8.0);
+        let files = side(vec![
+            button("Files")
+                .icon(icons::FOLDER)
+                .quiet()
+                .on_press(turn(0)),
+            text_field("").placeholder("Find"),
+        ]);
+        let strip = side(vec![
+            button("")
+                .icon(icons::FOLDER)
+                .label("Show files")
+                .quiet()
+                .on_press(turn(0)),
+        ]);
+        let page = side(vec![
+            text("Drag the lines, or click them twice."),
+            row([button("Details")
+                .selected(!states[2].closed)
+                .on_press(turn(2))]),
+        ]);
+        let details = side(vec![text("Details").foreground(theme.colors.ink_secondary)]);
+        let change = s.panes.clone();
+        let split = split(
+            Direction::Row,
+            states,
+            [
+                pane(files)
+                    .min(100.0)
+                    .max(220.0)
+                    .grow(0.0)
+                    .shrink(0.0)
+                    .reset_to(150.0)
+                    .when_collapsed(strip),
+                pane(page).min(120.0),
+                pane(details)
+                    .min(80.0)
+                    .grow(0.0)
+                    .shrink(0.0)
+                    .reset_to(120.0)
+                    .when_collapsed(empty()),
+            ],
+        )
+        .on_change(move |to, _| change.set(to.to_vec()))
+        .label("panes")
+        .size(480.0, 120.0)
+        .border(1.0, theme.colors.line);
+        part("Split", theme, [split])
     }
 
     fn dialogs(&self, s: &KitState, theme: &Theme) -> Element {

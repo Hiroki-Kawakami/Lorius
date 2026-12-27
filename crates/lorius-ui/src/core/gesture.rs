@@ -13,7 +13,7 @@ use lorius_gfx::Point;
 use crate::platform::Gesture;
 
 /// How far a finger moves, in points, before it is no longer a tap.
-const TAP_REACH: f32 = 10.0;
+pub(super) const TAP_REACH: f32 = 10.0;
 const HOLD: Duration = Duration::from_millis(500);
 
 /// The part of a movement that tells how fast it is.

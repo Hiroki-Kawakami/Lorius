@@ -68,6 +68,7 @@ What can be set on any element works on all of them too, with the same methods: 
 | `badge` | a word that marks what it is beside: plain, `ok`, `warn` or `danger` |
 | `meter` | a bar filled from 0 to 1. With `None`, a short bar that fades toward its tail goes to and fro, past both ends, for what goes on without telling how far it is |
 | `divider` | a line between regions, across the row or column it is in. `basis` makes it thicker |
+| `split` | regions with lines between them that the user can move, made with `pane` as in [ui.md](ui.md#splits) |
 
 Text fields, a slider and a meter need a width, or `grow`, where nothing stretches them.
 
@@ -281,6 +282,7 @@ if cx.read(&reduced) {
 | `menu_bar` | for `whole`, and for the `item` that is the title of each menu, where the bar is in the window. The button for the menus in a title bar takes `item` too |
 | `title_bar` | for `whole` and `title` |
 | `badge`, `divider`, `tooltip` | a `Style` |
+| `split` | a `Style` for its lines, over `divider`. `basis` makes them thicker |
 | `menus` | what shows the [menus](#menus) of parts |
 
 The styles are empty at first. A part makes its look from `colors`, `gloss` and `text`, then lays over it, in this order, the styles of the theme and what is set on the part itself. The faces of `primary`, `danger` and `quiet` come after `button`, so that a background for buttons leaves those apart. A field's red line when `invalid` comes after `field`.
@@ -325,7 +327,7 @@ Tabler Icons are under the MIT License; what follows about licenses holds for th
 - A thin line all around tells a part from what is behind it. Light only varies the line's strength and lies as a faint gradient on what can be pressed. It comes from the top left.
 - Being hovered or pressed changes the face, not its relief. Fields and tracks are flat.
 - The focus makes the line thicker and gives it the accent. Buttons show it only when the keyboard moved the focus.
-- Regions are divided by lines, with `divider`, not by boxes with round corners.
+- Regions are divided by lines, with `divider` or `split`, not by boxes with round corners.
 - Only what is over the window has a shadow, a weak one.
 - What the user does shows at once: the pointer on something, a press, the focus, a menu that opens. What ends fades. Dialogs grow a little as they come, and fade as they go.
 

@@ -5,20 +5,14 @@
 
 use std::rc::Rc;
 
-use lorius_gfx::Rect;
-
 use crate::core::action::Activate;
 use crate::core::component::{EventCx, Held};
 use crate::core::element::{Interact, InteractExt, Unshare};
 use crate::core::events::{Drag, DragPhase};
 use crate::core::focus::Focusable;
-use crate::core::geometry::RectExt;
 use crate::core::style::Direction;
-use crate::core::tree::touch_area;
-use crate::platform::{Button, PointerKind};
-
-/// How far the pointer goes, in points, before it slides the thumb and no longer clicks.
-const SLACK: f32 = 3.0;
+use crate::core::window::DRAG_REACH;
+use crate::platform::Button;
 
 /// Whether something is on, and how the user can slide it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -46,11 +40,10 @@ impl Toggle {
         let was_on = held.from > 0.0;
         let on = match drag.phase {
             DragPhase::Cancel => was_on,
-            DragPhase::End if held.moved || !released_on(drag) => return None,
-            DragPhase::End => !was_on,
+            DragPhase::End => return None,
             _ => {
                 let by = drag.position.x - held.off;
-                held.moved |= by.abs() >= SLACK;
+                held.moved |= by.abs() >= DRAG_REACH;
                 let travel = drag.size.width - self.thumb;
                 if !held.moved || travel <= 0.0 {
                     return None;
@@ -60,15 +53,6 @@ impl Toggle {
         };
         (std::mem::replace(&mut held.last, value(on)) != value(on)).then_some(on)
     }
-}
-
-fn released_on(drag: &Drag) -> bool {
-    let frame = Rect::new(0.0, 0.0, drag.size.width, drag.size.height);
-    let area = match drag.pointer {
-        PointerKind::Touch => touch_area(frame),
-        _ => frame,
-    };
-    area.contains(drag.position)
 }
 
 /// The behavior of a checkbox or a switch.
@@ -88,23 +72,24 @@ impl<T: Interact + Unshare + ?Sized> ToggleExt for Rc<T> {
             .role
             .get_or_insert_with(|| "checkbox".into());
         let handler = Rc::new(handler);
-        let pointed = Rc::clone(&handler);
+        let (clicked, slid) = (Rc::clone(&handler), Rc::clone(&handler));
         let element = self
             .selected(toggle.on)
             .focusable(Focusable::Tab)
             .key_context("Toggle")
-            .on_action(move |_: &Activate, cx| handler(!toggle.on, cx));
-        if toggle.thumb <= 0.0 {
-            return element.on_click(move |click, cx| {
+            .on_action(move |_: &Activate, cx| handler(!toggle.on, cx))
+            .on_click(move |click, cx| {
                 if click.button == Button::Primary {
-                    pointed(!toggle.on, cx);
+                    clicked(!toggle.on, cx);
                 }
             });
+        if toggle.thumb <= 0.0 {
+            return element;
         }
         element.drag_along(Direction::Row).on_drag(move |drag, cx| {
             let mut held = cx.held;
             if let Some(on) = toggle.follow(drag, &mut held) {
-                pointed(on, cx);
+                slid(on, cx);
             }
             cx.held = held;
         })

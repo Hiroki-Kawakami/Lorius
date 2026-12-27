@@ -367,6 +367,7 @@ impl<'p> Pass<'p> {
         Children {
             pass: self,
             nodes,
+            inner,
             content,
         }
     }

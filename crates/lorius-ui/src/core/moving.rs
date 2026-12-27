@@ -123,7 +123,7 @@ impl Tree {
         }
         let mut at = 0;
         while let Some(&child) = self.node(index).children.get(at) {
-            if !self.is_popover(child) {
+            if !self.is_popover(child) && !self.node(child).left_out {
                 self.animate_in(child, inside);
             }
             at += 1;

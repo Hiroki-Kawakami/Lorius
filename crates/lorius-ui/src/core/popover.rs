@@ -155,7 +155,11 @@ impl Tree {
                 popovers.push(index);
             }
             for &child in node.children.iter().chain(&node.attached) {
-                visit(tree, child, popovers, dialogs);
+                if tree.node(child).left_out {
+                    visit(tree, child, &mut Vec::new(), dialogs);
+                } else {
+                    visit(tree, child, popovers, dialogs);
+                }
             }
             if let Some(shown) = node.shown {
                 visit(tree, shown.popover, popovers, dialogs);

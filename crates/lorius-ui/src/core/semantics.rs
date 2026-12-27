@@ -118,7 +118,7 @@ impl Tree {
             return;
         }
         let mut children = Vec::new();
-        for &child in &node.children {
+        for &child in node.children.iter().filter(|&&i| !self.node(i).left_out) {
             if self.node(child).on.shown_while != Some(ShownWhile::Unused) {
                 self.describe_node(child, &mut children);
             } else if !self.is_hidden(child) {

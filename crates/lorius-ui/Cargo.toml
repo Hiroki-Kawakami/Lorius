@@ -107,6 +107,10 @@ name = "selection"
 required-features = ["automation"]
 
 [[test]]
+name = "split"
+required-features = ["automation"]
+
+[[test]]
 name = "surfaces"
 required-features = ["automation"]
 

@@ -73,6 +73,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `scroll` | scrolls one element |
 | `collection` | scrolls [many items](#collections), building only those near the view |
 | `popover`, `popover_at` | over the window |
+| `split` | [regions](#splits) with lines between them that can be moved |
 | `arranged` | children placed by an `Arrange` of one's own |
 | `title_bar` | stands for the title bar of a window |
 | `component` | another component |
@@ -232,6 +233,38 @@ Sizes are in points. Lines work as in CSS flexbox, with these differences:
 
 An `Arrange` measures its children and places them by itself.
 
+### Splits
+
+`split` puts regions side by side, or one below the other, with lines between them that the user can move:
+
+```rust
+split(Direction::Row, cx.read(&s.panes), [
+    pane(sidebar)
+        .min(160.0)
+        .max(400.0)
+        .grow(0.0)
+        .shrink(0.0)
+        .reset_to(240.0)
+        .when_collapsed(icon_strip),
+    pane(page).min(320.0),
+])
+.line(1.0, line)
+.on_change(move |to, _| panes.set(to.to_vec()))
+```
+
+The app keeps a `PaneState` for each pane, in the same order: its size and whether it is closed. `on_change` tells those of all panes at once. A split takes the room it is given, so in a row or column it wants to `grow`.
+
+- The sizes are in points, and the panes grow or shrink from them to fill the split. The states stay as they are meanwhile, so a window made small and large again looks as before.
+- `grow` and `shrink` are weights as in flexbox, but both count times the size, so panes with the same weight keep their ratio. Both are 1 unless set. A sidebar that keeps its size has 0 for both. For halves, start with 1 and 1.
+- Where nothing grows, the last pane fills the room. Where all that shrink are at their `min`, the others shrink too.
+- A pane at its `min` pushes the one behind it as a line is dragged. Dragged back, they return.
+- A double click on a line brings back the `reset_to` of the panes beside it.
+- `when_collapsed` lets a pane be closed, by the app or by dragging on where nothing can shrink any more, and says what shows in its place. That is as large as it wants to be. With `empty()`, no line is left either, and the app is to offer another way to open the pane.
+- What is in a closed pane keeps its state, but does not show and takes no input. To let go of it, give the pane `empty()` while it is closed.
+- The lines do not take the focus. Their role is `splitter`, named by number from 1 on.
+
+A `line` can `inherit_state` to change while the pointer is on it or holds it. Without one, there is no gap between the panes, and the user takes hold of where they meet.
+
 ### The safe area
 
 What the system puts over the edges of a window, such as a title bar's buttons or an on-screen keyboard, is its safe area. The layout knows of it everywhere, but keeps clear of it only where asked:
@@ -280,7 +313,7 @@ In full screen, macOS brings its menu bar and title bar over the top of the wind
 ## Input
 
 - `on_click` is for the pointer alone. `on_press` is a button: it takes the focus from Tab, and Space and Enter press it.
-- `on_drag` gets every move until the button goes up, wherever the pointer is. `DragPhase::Cancel` comes instead when the system takes the pointer away: undo what the drag did.
+- `on_drag` gets every move until the button goes up, wherever the pointer is. `DragPhase::Cancel` comes instead when the system takes the pointer away: undo what the drag did. With `on_click` on the same element, that runs after the drag ended where the pointer hardly moved: less than 3 points, or 10 for a finger.
 - `on_slide` is a slider: it takes drags, presses beside the thumb and keys, and tells the new value.
 - `on_toggle` is a checkbox or a switch: a click, Space or sliding its thumb, if it has one, turns it on or off. Enter is left to what is around, such as a dialog.
 - `on_choose` is for what holds several choices, of which one is chosen. It takes the focus once for all of them, and the arrow keys, Home and End choose among those that can be. Each choice takes the pointer with an `on_click` of its own.

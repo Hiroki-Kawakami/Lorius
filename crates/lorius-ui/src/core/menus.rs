@@ -205,8 +205,13 @@ impl Tree {
             .filter(|&index| self.is_live(index) && self.node(index).on.window_menu_bar)
     }
 
-    /// Whether node `index` is a part of a menu bar that does not show now.
+    /// Whether node `index` does not show now, in what may.
     pub(crate) fn is_hidden(&self, index: usize) -> bool {
+        self.node(index).left_out || self.is_unused(index)
+    }
+
+    /// Whether node `index` is a part of a menu bar that does not show now.
+    pub(crate) fn is_unused(&self, index: usize) -> bool {
         match self.node(index).on.shown_while {
             Some(ShownWhile::Used) => self.bar.is_none(),
             Some(ShownWhile::Unused) => self.bar.is_some(),

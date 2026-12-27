@@ -190,7 +190,20 @@ impl Tree {
     }
 
     pub(crate) fn takes_focus(&self, index: usize) -> bool {
-        self.is_live(index) && !self.node(index).is_disabled()
+        self.is_live(index) && !self.node(index).is_disabled() && !self.is_left_out(index)
+    }
+
+    /// Whether node `index` is in what layout left out. A dialog shows wherever it was opened.
+    fn is_left_out(&self, index: usize) -> bool {
+        let mut at = Some(index);
+        while let Some(index) = at.filter(|&index| !self.is_dialog(index)) {
+            let node = self.node(index);
+            if node.left_out {
+                return true;
+            }
+            at = node.parent;
+        }
+        false
     }
 
     /// Moves the focus into a popover that appeared, or back from one that went away, and lets
@@ -414,12 +427,13 @@ impl Tree {
     }
 
     /// Moves the focus where a handle asked. With `keep`, a request for a handle that names no
-    /// node yet waits for the next call.
+    /// node yet, or one that layout left out so far, waits for the next call.
     pub(crate) fn apply_focus_request(&mut self, keep: bool) {
         let Some(handle) = self.requests.focus.take() else {
             return;
         };
-        match handle.index() {
+        let waits = |&index: &usize| keep && self.is_live(index) && self.is_left_out(index);
+        match handle.index().filter(|index| !waits(index)) {
             Some(index) => self.set_focus(Some(index), self.keyboard_last),
             None if keep => *self.requests.focus.borrow_mut() = Some(handle),
             None => {}

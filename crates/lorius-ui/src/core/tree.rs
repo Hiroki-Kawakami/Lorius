@@ -163,6 +163,8 @@ pub(crate) struct Node {
     /// With the safe area, set by layout.
     pub(crate) padding: Insets,
     pub(crate) measured: Measured,
+    /// Layout found no place for it, so that it does not show for now.
+    pub(crate) left_out: bool,
     /// Among its siblings.
     pub(crate) place: usize,
     /// The sibling it lies over and has the conditions of.
@@ -218,6 +220,7 @@ impl Node {
             frame: Rect::default(),
             padding: Insets::ZERO,
             measured: Measured::default(),
+            left_out: false,
         }
     }
 
@@ -1600,7 +1603,7 @@ impl Tree {
     /// Whether node `index` takes no part in its parent's flow.
     pub(crate) fn out_of_flow(&self, index: usize) -> bool {
         let node = self.node(index);
-        if node.marks.is_some() || self.is_hidden(index) {
+        if node.marks.is_some() || self.is_unused(index) {
             return true;
         }
         match node.kind {

@@ -70,6 +70,8 @@ pub struct Theme {
     pub meter: MeterStyles,
     pub badge: Style,
     pub divider: Style,
+    /// Of the lines of a `split`, over `divider`.
+    pub split: Style,
     pub list_row: Style,
     pub dialog: DialogStyles,
     /// Over `control`.
@@ -464,6 +466,7 @@ impl Theme {
             meter: MeterStyles::default(),
             badge: Style::default(),
             divider: Style::default(),
+            split: Style::default(),
             list_row: Style::default(),
             dialog: DialogStyles::default(),
             select: Style::default(),

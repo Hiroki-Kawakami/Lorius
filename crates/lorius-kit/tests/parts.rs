@@ -12,7 +12,8 @@ use lorius_gfx::Rect;
 use lorius_kit::{
     Theme, TooltipExt, actions, alert, badge, button, button_group, checkbox, choice, copy_menu,
     dialog, divider, float, heading, icons, list_row, load_fonts, menu, menu_bar, meter,
-    radio_group, segmented, select, slider, switch, tab, tabs, text_area, text_field, title_bar,
+    radio_group, segmented, select, slider, split, switch, tab, tabs, text_area, text_field,
+    title_bar,
 };
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
@@ -958,6 +959,62 @@ fn dividers_go_across_what_they_are_in() {
     let mut frame = |name: &str| app.find(name).frame();
     assert_eq!(frame("'across'"), Rect::new(0.0, 10.0, 100.0, 1.0));
     assert_eq!(frame("'down'"), Rect::new(20.0, 11.0, 3.0, 49.0));
+}
+
+struct Parted {
+    states: State<Vec<PaneState>>,
+    theme: Theme,
+}
+
+impl Component for Parted {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.theme.clone());
+        let states = self.states.clone();
+        let panes = ["left", "right"].map(|name| pane(row([]).label(name)).min(20.0));
+        split(Direction::Row, cx.read(&self.states), panes)
+            .on_change(move |to, _| states.set(to.to_vec()))
+            .background(self.theme.colors.surface)
+    }
+}
+
+#[test]
+fn the_line_of_a_split_shows_that_it_can_be_moved() {
+    a_line_is_moved(Theme::light(), "light");
+    a_line_is_moved(Theme::dark(), "dark");
+}
+
+fn a_line_is_moved(mut theme: Theme, name: &str) {
+    let states = state(vec![PaneState::new(1.0); 2]);
+    theme.split = style().basis(3.0);
+    let parted = Parted {
+        states: states.clone(),
+        theme,
+    };
+    let mut app = open(parted, 103.0, 40.0);
+    assert_eq!(
+        app.find("'right'").frame(),
+        Rect::new(53.0, 0.0, 50.0, 40.0)
+    );
+    let picture = |app: &mut TestApp, how: &str| {
+        let file = format!("split-{name}-{how}.png");
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(file);
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let resting = picture(&mut app, "resting");
+    app.find("splitter").hover();
+    assert!(picture(&mut app, "hovered") != resting);
+    app.find("splitter").drag(20.0, 0.0);
+    let sizes = states
+        .get()
+        .iter()
+        .map(|state| state.size)
+        .collect::<Vec<_>>();
+    assert_eq!(sizes, [70.0, 30.0]);
 }
 
 struct Asked {

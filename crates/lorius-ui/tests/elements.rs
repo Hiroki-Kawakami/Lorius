@@ -417,6 +417,43 @@ fn drags_tell_what_points_and_are_cancelled() {
 }
 
 #[test]
+fn what_is_dragged_is_clicked_where_the_pointer_hardly_moved() {
+    let told = state(String::new());
+    let (dragging, clicking) = (told.clone(), told.clone());
+    let component = Shown {
+        initial: (),
+        view: move |_: &State<()>, _: &[NodeHandle; 2], _: &mut ViewCx| {
+            let (dragging, clicking) = (dragging.clone(), clicking.clone());
+            let element: Element = row([])
+                .label("sheet")
+                .on_drag(move |drag, _| {
+                    if drag.phase == DragPhase::End {
+                        dragging.update(|told| told.push_str("end "));
+                    }
+                })
+                .on_click(move |click, _| {
+                    clicking.update(|told| told.push_str(&format!("click{} ", click.count)));
+                });
+            element
+        },
+    };
+    let mut app = open(component, 200.0, 100.0);
+    let mut after = |act: &dyn Fn(&mut TestApp)| {
+        told.set(String::new());
+        act(&mut app);
+        told.get()
+    };
+    assert_eq!(after(&|app| app.find("'sheet'").click()), "end click1 ");
+    let twice = after(&|app| app.find("'sheet'").double_click());
+    assert_eq!(twice, "end click1 end click2 ");
+    let short = after(&|app| app.find("'sheet'").drag(2.0, 0.0));
+    assert_eq!(short, "end click1 ");
+    assert_eq!(after(&|app| app.find("'sheet'").drag(20.0, 0.0)), "end ");
+    assert_eq!(after(&|app| app.find("'sheet'").tap()), "end click1 ");
+    assert_eq!(after(&|app| app.find("'sheet'").swipe(30.0, 0.0)), "end ");
+}
+
+#[test]
 fn sliders_slide_by_thumb_track_and_keys() {
     let value = state(5.0);
     let mut app = touch_app(value.clone());

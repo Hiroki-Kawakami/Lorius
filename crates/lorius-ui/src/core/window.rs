@@ -17,11 +17,13 @@ use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
 use crate::behavior::menu::MenuItem;
 use crate::core::app::{NewWindow, Token};
+use crate::core::carry::away;
 use crate::core::component::{EventCx, Held};
 use crate::core::cursor::Cursor;
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::flyout::{Opens, Resting};
 use crate::core::geometry::RectExt;
+use crate::core::gesture::TAP_REACH;
 use crate::core::gestures::Gestures;
 use crate::core::keymap::Keymap;
 use crate::core::language::language;
@@ -43,6 +45,8 @@ use crate::text::TextSystem;
 /// Around what is in a popover, for the shadow it draws. A dialog has the system's.
 const PANEL_MARGIN: f32 = 32.0;
 const SPARE_KEPT: Duration = Duration::from_secs(1);
+/// How far the pointer goes, in points, before it drags and no longer clicks.
+pub(crate) const DRAG_REACH: f32 = 3.0;
 
 pub(crate) struct Gpu {
     pub(crate) device: Device,
@@ -140,7 +144,20 @@ pub(super) struct Press {
     down: PointerButton,
     /// It may still become a tap or a drag, or end for what else a finger does.
     undecided: bool,
+    /// It went so far that letting go is no click on what is dragged.
+    moved: bool,
     held: Option<Held>,
+}
+
+impl Press {
+    fn follow(&mut self, to: Point) {
+        let reach = if self.down.pointer.is_touch() {
+            TAP_REACH
+        } else {
+            DRAG_REACH
+        };
+        self.moved |= away(self.down.pointer.position, to) >= reach;
+    }
 }
 
 pub(crate) struct Window {
@@ -743,8 +760,10 @@ impl Window {
             self.pick_up(press.node, press.down.pointer.position, pointer);
             return true;
         }
+        press.follow(at);
         if press.undecided {
             press.undecided = false;
+            press.moved = true;
             let from = press.down.pointer.position;
             let started = self.drag(&mut press, DragPhase::Start, from);
             let ends = |cx: &EventCx| cx.close_window || cx.end_drag;
@@ -853,6 +872,7 @@ impl Window {
                     node,
                     down,
                     undecided: false,
+                    moved: false,
                     held: None,
                 });
                 return true;
@@ -871,6 +891,7 @@ impl Window {
             node,
             down,
             undecided: touch && (on.on_drag.is_none() || on.drag_along.is_some()),
+            moved: false,
             held: None,
         };
         if press.undecided {
@@ -967,8 +988,15 @@ impl Window {
             }
         }
         press.down.modifiers = up.modifiers;
+        press.follow(at);
         if let Some(cx) = self.drag(&mut press, DragPhase::End, at) {
-            return !cx.close_window;
+            let clicks = !press.moved
+                && !cx.end_drag
+                && self.tree.is_live(node)
+                && self.tree.node(node).on.on_click.is_some();
+            if cx.close_window || !clicks {
+                return !cx.close_window;
+            }
         }
         let on_it = if touch {
             self.tree.touch_reaches(node, at)
