@@ -66,6 +66,7 @@ In a copy of this repository, `cargo run -p kit` shows every part of the kit, `-
 - Animations, scrollbars that follow the system's settings, and lists that build only what shows
 - Images, icons, fonts and translations defined in one file and checked when the app is built, and a command that makes the app to give away
 - Pictures an app draws on the GPU itself, amid everything else, and video from other processes without copying it
+- Sound played, mixed and recorded on several devices, by a graph that changes while it plays
 - Tests that use an app as a person does, without a window or permissions
 
 It runs on macOS 15 or later and on Windows 10 22H2 or later. Linux is planned. Screen readers cannot read its windows yet.
@@ -79,6 +80,7 @@ It runs on macOS 15 or later and on Windows 10 22H2 or later. Linux is planned. 
 | `lorius-kit` | parts with a look: [the parts, themes and icons](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/kit.md). The feature `kit`, on by default |
 | `lorius-ui` | [elements, state, layout, text, input and windows](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/ui.md) |
 | `lorius-gfx` | [2D drawing on the GPU](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/gfx.md), without windows or text |
+| `lorius-audio` | [sound in and out, and graphs that change it](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/audio.md). The feature `audio` |
 | `lorius-media-interposer` | [uncompressed video between processes](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/media-interposer.md). The feature `media-interposer` |
 | `lorius-build` | [assets, translations and bundles](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/assets.md) |
 

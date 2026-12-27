@@ -691,7 +691,7 @@ let camera = flow_source(&domain, camera_id)
     .delay(Duration::from_millis(100));
 ```
 
-- Flows with the same clock and the same delay show together. Sound that the app plays with that delay fits them. The delay counts to the moment the frame is on the screen, as the system foretells it.
+- Flows with the same clock and the same delay show together. Sound that [`flow_audio`](audio.md#flows) plays with that delay fits them. The delay counts to the moment the frame is on the screen, as the system foretells it.
 - `clock` is needed only for clocks other than those of the system.
 - The delay has to be longer than what grains take to come, and the flow's `history` long enough to still hold what is due.
 - Without the clock, times or enough history, the latest grain shows and why is logged.

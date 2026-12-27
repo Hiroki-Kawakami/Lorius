@@ -15,13 +15,19 @@ targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
 [features]
 default = ["kit"]
+audio = ["dep:lorius-audio"]
 automation = ["lorius-ui/automation"]
 # The command `lorius bundle`.
 bundle = ["dep:lorius-build"]
 kit = ["dep:lorius-kit"]
-media-interposer = ["dep:lorius-media-interposer", "lorius-ui/media-interposer"]
+media-interposer = [
+    "dep:lorius-media-interposer",
+    "lorius-audio?/media-interposer",
+    "lorius-ui/media-interposer",
+]
 
 [dependencies]
+lorius-audio = { workspace = true, optional = true }
 lorius-build = { workspace = true, features = ["bundle"], optional = true }
 lorius-gfx.workspace = true
 lorius-kit = { workspace = true, optional = true }

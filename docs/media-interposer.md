@@ -2,7 +2,7 @@
 
 Passes uncompressed media between processes on one machine with low latency. A writer publishes grains into a flow, and readers in other processes use them in place, in host memory or on the GPU. Sound goes by samples, which readers copy. The model and API resemble MXL (domain, flow, grain, index) without being compatible with it. macOS and Windows are implemented; elsewhere the crate is empty.
 
-It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_source`](ui.md#flows).
+It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_source`](ui.md#flows), and `lorius-audio` plays and writes those of sound with [`flow_audio` and `flow_sink`](audio.md#flows).
 
 ## Concepts
 
@@ -126,7 +126,7 @@ It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_
 - Samples are written as the type of the format: `i16`, `i32` for `s24` and `s32`, or `f32`. They are read as that type, or from any format as `f32` with -1 to 1 for full scale.
 - `write` and the calls with `non_blocking` in their name take no locks and allocate nothing, so audio callbacks can use them. `write` calls into the system only while a reader waits.
 - The writer never waits for readers, and no reader is detached.
-- Resampling and playing sound are up to the application.
+- The library does not resample or play sound. [lorius-audio](audio.md#flows) does.
 
 ## Times and clocks
 

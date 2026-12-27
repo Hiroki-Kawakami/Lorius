@@ -5,6 +5,8 @@
 
 //! The entry to Lorius: re-exports its crates.
 
+#[cfg(feature = "audio")]
+pub use lorius_audio as audio;
 pub use lorius_gfx as gfx;
 #[cfg(feature = "kit")]
 pub use lorius_kit as kit;
