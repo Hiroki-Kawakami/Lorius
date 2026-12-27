@@ -459,6 +459,8 @@ pub(crate) struct Moving {
     pub(crate) presence: Option<Presence>,
     /// When its keyframes started.
     pub(crate) cycle: Option<Duration>,
+    /// It is not just as the view last said.
+    pub(crate) shows: bool,
 }
 
 impl Moving {

@@ -29,6 +29,7 @@ pub(crate) mod moving;
 pub(crate) mod pickers;
 pub(crate) mod popover;
 pub(crate) mod recognizer;
+pub(crate) mod redraw;
 pub(crate) mod safe_area;
 pub(crate) mod scroll;
 pub(crate) mod scrollbar;

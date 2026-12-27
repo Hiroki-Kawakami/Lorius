@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use lorius_gfx::{Device, Rect, Result, Size};
+#[cfg(test)]
+use lorius_gfx::{Texture, TextureFormat};
 
 use super::{
     Appearance, Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Metrics, Panel, PanelPose,
@@ -29,6 +31,9 @@ struct Opened {
     /// Of a panel, in its parent; of a window, at the origin.
     frame: Rect,
     metrics: Option<Metrics>,
+    /// Of a panel, whatever its pose.
+    #[cfg(test)]
+    size: Size,
 }
 
 #[derive(Default)]
@@ -52,10 +57,90 @@ pub(crate) struct Headless {
     /// With what each is over.
     pickers: RefCell<BTreeMap<PickerId, (WindowId, PickerOptions)>>,
     activated_picker: Cell<Option<PickerId>>,
+    /// Where what is drawn goes, if anywhere.
+    #[cfg(test)]
+    screen: RefCell<Option<BTreeMap<WindowId, Buffers>>>,
+    /// How many pictures more cannot be taken.
+    #[cfg(test)]
+    busy: Cell<u32>,
 }
+
+/// The last pictures of a window with their numbers, the one that shows at the end.
+#[cfg(test)]
+type Buffers = VecDeque<(Texture, u64)>;
 
 #[cfg(test)]
 impl Headless {
+    /// Takes pictures from now on.
+    pub(crate) fn show(&self) {
+        self.screen.replace(Some(BTreeMap::new()));
+    }
+
+    pub(crate) fn refuse_pictures(&self, count: u32) {
+        self.busy.set(count);
+    }
+
+    /// The pixels that show of every window that is open.
+    pub(crate) fn pixels(&self) -> Vec<(WindowId, Vec<u8>)> {
+        let screen = self.screen.borrow();
+        let windows = self.windows.borrow();
+        let all = screen.iter().flatten();
+        all.filter(|(id, _)| windows.contains_key(id))
+            .filter_map(|(&id, buffers)| Some((id, buffers.back()?.0.read())))
+            .collect()
+    }
+
+    /// How many pictures `window` took.
+    pub(crate) fn taken(&self, window: WindowId) -> u64 {
+        let screen = self.screen.borrow();
+        let buffers = screen.as_ref().and_then(|screen| screen.get(&window));
+        buffers.and_then(|b| b.back()).map_or(0, |last| last.1)
+    }
+
+    fn take(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool> {
+        let mut screen = self.screen.borrow_mut();
+        let Some(screen) = screen.as_mut() else {
+            return Ok(true);
+        };
+        if self.busy.get() > 0 {
+            self.busy.set(self.busy.get() - 1);
+            (frame.finished)();
+            return Ok(false);
+        }
+        let windows = self.windows.borrow();
+        let mut metrics = windows.values().filter_map(|opened| opened.metrics);
+        let scale = metrics.next().map_or(1.0, |metrics| metrics.scale);
+        let opened = &windows[&window];
+        let size = opened.metrics.map_or(opened.size, |metrics| metrics.size);
+        let (width, height) = (size.width * scale, size.height * scale);
+        let (width, height) = (width.round() as u32, height.round() as u32);
+        let buffers = screen.entry(window).or_default();
+        buffers.retain(|(texture, _)| (texture.width(), texture.height()) == (width, height));
+        let before = buffers.back().map(|(texture, _)| texture.read());
+        let (texture, held) = match buffers.len() {
+            3.. => buffers.pop_front().expect("there are some"),
+            _ => (device.texture(width, height, TextureFormat::Target)?, 0),
+        };
+        let mut commands = device.commands()?;
+        (frame.record)(&mut commands, &texture, held)?;
+        commands.commit_and_wait()?;
+        (frame.finished)();
+        if let Some(mut before) = before {
+            let mut after = texture.read();
+            for [x, y, wide, high] in frame.changed.within(width, height) {
+                for y in y..y + high {
+                    let start = ((y * width + x) * 4) as usize;
+                    let row = start..start + wide as usize * 4;
+                    before[row.clone()].fill(0);
+                    after[row].fill(0);
+                }
+            }
+            assert!(before == after, "{window:?} changed where it was not said");
+        }
+        buffers.push_back((texture, frame.number));
+        Ok(true)
+    }
+
     pub(crate) fn blocked(&self) -> Vec<WindowId> {
         self.blocked.borrow().clone()
     }
@@ -164,12 +249,16 @@ impl Headless {
         }
     }
 
-    fn add(&self, frame: Rect, metrics: Option<Metrics>) -> WindowId {
+    fn add(&self, frame: Rect, pose: PanelPose, metrics: Option<Metrics>) -> WindowId {
         let id = WindowId(self.next.get());
         self.next.set(id.0 + 1);
-        self.windows
-            .borrow_mut()
-            .insert(id, Opened { frame, metrics });
+        let opened = Opened {
+            frame: pose.of(frame),
+            metrics,
+            #[cfg(test)]
+            size: frame.size(),
+        };
+        self.windows.borrow_mut().insert(id, opened);
         id
     }
 }
@@ -208,7 +297,8 @@ impl Platform for Headless {
             has_system_menu_bar: cfg!(target_os = "macos"),
             ..Metrics::default()
         };
-        let id = self.add(Rect::new(0.0, 0.0, width, height), Some(metrics));
+        let frame = Rect::new(0.0, 0.0, width, height);
+        let id = self.add(frame, PanelPose::REST, Some(metrics));
         self.change(id, |_| {});
         id
     }
@@ -218,7 +308,7 @@ impl Platform for Headless {
     }
 
     fn open_panel(&self, _: WindowId, frame: Rect, pose: PanelPose, _: Panel) -> WindowId {
-        self.add(pose.of(frame), None)
+        self.add(frame, pose, None)
     }
 
     fn panel_frame(&self, _: WindowId, panel: WindowId) -> Option<Rect> {
@@ -228,6 +318,10 @@ impl Platform for Headless {
     fn place_panel(&self, _: WindowId, panel: WindowId, frame: Rect, pose: PanelPose) {
         if let Some(panel) = self.windows.borrow_mut().get_mut(&panel) {
             panel.frame = pose.of(frame);
+            #[cfg(test)]
+            {
+                panel.size = frame.size();
+            }
         }
     }
 
@@ -267,12 +361,24 @@ impl Platform for Headless {
         ))
     }
 
+    #[cfg(not(test))]
     fn has_screen(&self) -> bool {
         false
     }
 
+    #[cfg(not(test))]
     fn draw(&self, _: WindowId, _: &Device, _: Frame) -> Result<bool> {
         Ok(true)
+    }
+
+    #[cfg(test)]
+    fn has_screen(&self) -> bool {
+        self.screen.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool> {
+        self.take(window, device, frame)
     }
 
     fn interpret_key(&self, window: WindowId, key: &KeyEvent) {

@@ -43,6 +43,24 @@ pub(crate) struct Tile {
     pub(crate) y: u32,
 }
 
+/// The row of an atlas that a picture is in, until that is given to others.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RowUse {
+    page: u32,
+    row: u32,
+    generation: u64,
+}
+
+impl Tile {
+    pub(crate) fn row(&self) -> RowUse {
+        RowUse {
+            page: self.page as u32,
+            row: self.row as u32,
+            generation: self.generation,
+        }
+    }
+}
+
 struct Row {
     y: u32,
     height: u32,
@@ -74,18 +92,27 @@ impl Atlas {
         }
     }
 
-    pub(crate) fn is_live(&self, tile: &Tile) -> bool {
+    #[cfg(test)]
+    fn is_live(&self, tile: &Tile) -> bool {
         let row = self.pages.get(tile.page).and_then(|p| p.rows.get(tile.row));
         row.is_some_and(|row| row.generation == tile.generation)
     }
 
     /// Notes that the frame being made draws `tile`. Returns false when it is stale.
     pub(crate) fn draw(&mut self, tile: &Tile, frames: &Frames) -> bool {
-        let live = self.is_live(tile);
-        if live {
-            self.pages[tile.page].rows[tile.row].used = frames.current;
-        }
-        live
+        self.keep(tile.row(), frames)
+    }
+
+    /// Notes that the frame being made draws from `row`. Returns false when what was there is
+    /// gone.
+    pub(crate) fn keep(&mut self, row: RowUse, frames: &Frames) -> bool {
+        let page = self.pages.get_mut(row.page as usize);
+        let found = page.and_then(|page| page.rows.get_mut(row.row as usize));
+        let Some(found) = found.filter(|found| found.generation == row.generation) else {
+            return false;
+        };
+        found.used = frames.current;
+        true
     }
 
     /// Room for a picture; `None` when everything is in use or it is larger than a page.
@@ -246,5 +273,20 @@ mod tests {
         let tile = atlas.allocate(15, 15, &frames).unwrap();
         assert_eq!(tile.page, old.page);
         assert!(!atlas.is_live(&old));
+        assert!(!atlas.keep(old.row(), &frames));
+    }
+
+    #[test]
+    fn rows_that_are_kept_stay() {
+        let mut atlas = Atlas::new(16);
+        let mut frames = Frames::default();
+        frames.begin()();
+        let tile = atlas.allocate(15, 15, &frames).unwrap();
+        for _ in 0..=KEPT {
+            frames.begin()();
+            assert!(atlas.keep(tile.row(), &frames));
+        }
+        assert_ne!(atlas.allocate(15, 15, &frames).unwrap().page, tile.page);
+        assert!(atlas.is_live(&tile));
     }
 }

@@ -18,8 +18,8 @@ use objc2_metal::{
     MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
     MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSamplerDescriptor,
-    MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLSize, MTLStorageMode,
-    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLScissorRect, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
 use super::{ShaderSource, TextureFormat, level_size};
@@ -89,6 +89,26 @@ impl Device {
         vertex: &str,
         fragment: &str,
     ) -> Result<Pipeline> {
+        self.make_pipeline(source, vertex, fragment, true)
+    }
+
+    /// As [`pipeline`](Self::pipeline), but with the colors in the place of what is there.
+    pub fn replacing_pipeline(
+        &self,
+        source: &ShaderSource,
+        vertex: &str,
+        fragment: &str,
+    ) -> Result<Pipeline> {
+        self.make_pipeline(source, vertex, fragment, false)
+    }
+
+    fn make_pipeline(
+        &self,
+        source: &ShaderSource,
+        vertex: &str,
+        fragment: &str,
+        blends: bool,
+    ) -> Result<Pipeline> {
         let source = source
             .metal
             .ok_or_else(|| Error::Failed(format!("{vertex}/{fragment}: no Metal source")))?;
@@ -113,7 +133,7 @@ impl Device {
         descriptor.setFragmentFunction(Some(&fragment_function));
         let attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
         attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        attachment.setBlendingEnabled(true);
+        attachment.setBlendingEnabled(blends);
         attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
         attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
         attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
@@ -442,6 +462,16 @@ pub struct RenderPass<'a> {
 }
 
 impl RenderPass<'_> {
+    /// Has only what is in the box show from here on, which must lie within the target.
+    pub fn set_scissor(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        self.encoder.setScissorRect(MTLScissorRect {
+            x: x as usize,
+            y: y as usize,
+            width: width as usize,
+            height: height as usize,
+        });
+    }
+
     pub fn set_pipeline(&mut self, pipeline: &Pipeline) {
         self.encoder.setRenderPipelineState(&pipeline.0.0);
     }

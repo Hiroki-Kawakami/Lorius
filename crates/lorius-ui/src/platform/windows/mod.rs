@@ -205,12 +205,6 @@ impl Platform for System {
         }) else {
             return Ok(true);
         };
-        let buttons = window::buttons_of(window);
-        let over = |canvas: &mut Canvas, ink: Color| {
-            if let Some((places, look)) = &buttons {
-                buttons::draw(canvas, device, places.iter().copied(), look, ink);
-            }
-        };
         let size = open.pixels();
         // Hidden, there is no change of the window to go along with.
         let with_window = frame.with_window && unsafe { IsWindowVisible(open.hwnd) }.as_bool();
@@ -218,7 +212,13 @@ impl Platform for System {
             with_window,
             ..frame
         };
-        stage.borrow_mut().draw(size, device, frame, &over)
+        stage.borrow_mut().draw(size, device, frame)
+    }
+
+    fn draw_over(&self, window: WindowId, device: &Device, canvas: &mut Canvas, ink: Color) {
+        if let Some((places, look)) = window::buttons_of(window) {
+            buttons::draw(canvas, device, places.iter().copied(), &look, ink);
+        }
     }
 
     fn interpret_key(&self, window: WindowId, key: &KeyEvent) {

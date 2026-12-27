@@ -17,7 +17,7 @@ mod windows;
 use lorius_gfx::{Point, Rect, Texture};
 #[cfg(target_os = "macos")]
 use macos::SystemFonts;
-pub(crate) use system::TextSystem;
+pub(crate) use system::{DrawnRow, TextSystem};
 #[cfg(windows)]
 use windows::SystemFonts;
 #[cfg(windows)]

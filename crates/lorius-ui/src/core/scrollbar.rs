@@ -10,6 +10,7 @@ use std::time::Duration;
 use lorius_gfx::{Corners, Point, Rect, Size};
 
 use crate::core::geometry::{Insets, RectExt};
+use crate::core::redraw::Redraw;
 use crate::core::style::Direction;
 use crate::core::tree::Tree;
 use crate::platform::Pointer;
@@ -480,10 +481,8 @@ impl Tree {
         }
     }
 
-    /// Keeps the bars that are to show. Returns whether one looks different from the last time
-    /// this was asked.
-    pub(crate) fn fade_scrollbars(&mut self) -> bool {
-        let mut changed = false;
+    /// Keeps the bars that are to show, and has those drawn that look different from the last time.
+    pub(crate) fn fade_scrollbars(&mut self) {
         for index in 0..self.nodes.len() {
             let Some(node) = &self.nodes[index] else {
                 continue;
@@ -499,6 +498,7 @@ impl Tree {
             let now = self.now;
             let since = |at: Duration| now.saturating_sub(at);
             let moved = node.scroll.moved;
+            let mut changed = false;
             let next = match mode {
                 Scrollbars::Always | Scrollbars::Hidden => None,
                 _ if is_on || (within && mode == Scrollbars::Hover) => {
@@ -511,8 +511,10 @@ impl Tree {
                 }
             };
             self.node_mut(index).scroll.moved = next;
+            if changed {
+                self.redraw(index, Redraw::CHANGED);
+            }
         }
-        changed
     }
 }
 

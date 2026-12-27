@@ -17,8 +17,9 @@ pub mod gpu;
 pub mod os;
 
 pub use canvas::{
-    Alpha, Border, Canvas, Chroma, ChromaSiting, Fill, Filter, ImageStyle, LayerStyle,
-    LinearGradient, Renderer, Shadow, Shape, Yuv, YuvMatrix, YuvRange, YuvTextures,
+    Alpha, Area, Border, Canvas, Chroma, ChromaSiting, Clip, Fill, Filter, ImageStyle, Layer,
+    LayerStyle, LinearGradient, Position, Renderer, Shadow, Shape, Yuv, YuvMatrix, YuvRange,
+    YuvTextures,
 };
 pub use color::Color;
 pub use error::{Error, Result};

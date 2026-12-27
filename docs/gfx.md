@@ -66,6 +66,18 @@ A border, or a side of a box, thinner than a pixel is drawn a whole pixel wide, 
 
 `Canvas::layer` takes a function too, and draws what it draws as one picture: faded, scaled and turned as a whole, by a `LayerStyle`. Parts that overlap do not show through each other as the layer fades. What is drawn before the layer is scaled is at the pixels it would have without it, so a layer that is scaled or turned is filtered. Each layer takes a texture as large as what shows of it while it is drawn, so only what needs one is to be in one.
 
+A `Layer` made of a canvas is such a picture to keep. `Canvas::put_layer` draws it, moved by whole pixels and changed by a style. The texture stays as long as the `Layer` does and is drawn into only when more of the picture shows than before, so a motion does not draw what moves again. Out of sight, it is let go.
+
+### Drawing only what changed
+
+`Renderer::draw_in` draws only in an `Area`, a few boxes, of a target that holds what is right for the rest. It gives the same pixels there as drawing all, over the same color. Commands that do not reach the area are not sent to the GPU. If the boxes take more than half of the target, it draws all, which then costs less.
+
+A `Canvas` can be kept to compare and to draw from again. `Canvas::position` tells how much is on it, so two of these are a part of it:
+
+- `add_changes` adds to an `Area` where a part looks other than one of another canvas, and `add_reach` all that a part reaches. What a texture holds is not compared.
+- `append` draws a part of another canvas again. The clips around both must be the same, which `is_same_clip` tells.
+- `clear_within` begins a part for a place inside the clips of another canvas, and `replace` puts it there, if it takes as many commands of each kind as what is there.
+
 ### Images
 
 `Canvas::image` stretches a part of a texture over a box. `Alpha` tells how the colors of the texture relate to its alpha.
@@ -82,7 +94,7 @@ A texture drawn at less than half its size skips pixels, and flickers as it move
 
 ## Shaders of one's own
 
-`gpu` is the layer the canvas is built on. `Device::pipeline` takes a `ShaderSource` with the source for each graphics API, and `Commands::render_pass` a target to draw into. What is bound has the same number in every API:
+`gpu` is the layer the canvas is built on. `Device::pipeline` takes a `ShaderSource` with the source for each graphics API, and `Commands::render_pass` a target to draw into. What a pipeline of `Device::replacing_pipeline` draws takes the place of what is there instead of blending with it. `RenderPass::set_scissor` limits what shows to a box. What is bound has the same number in every API:
 
 | | Number |
 |---|---|

@@ -27,8 +27,10 @@ const BUFFERS: usize = 3;
 struct Buffer {
     surface: CFRetained<IOSurfaceRef>,
     texture: Texture,
-    /// Of the picture it holds.
+    /// Of the picture it is for.
     number: u64,
+    /// The number of the picture it holds, as [`Frame::number`] has it.
+    holds: u64,
     /// The GPU is not done with it.
     drawing: bool,
 }
@@ -90,6 +92,7 @@ impl Stage {
                     surface,
                     texture,
                     number: 0,
+                    holds: 0,
                     drawing: false,
                 });
                 self.buffers.len() - 1
@@ -101,14 +104,17 @@ impl Stage {
         let buffer = &mut self.buffers[at];
         buffer.number = number;
         let mut commands = device.commands()?;
-        (frame.record)(&mut commands, &buffer.texture, &|_, _| {})?;
+        let held = std::mem::take(&mut buffer.holds);
+        (frame.record)(&mut commands, &buffer.texture, held)?;
         let finished = frame.finished;
         if frame.with_window {
             let done = commands.commit_and_wait();
             finished();
             done?;
+            buffer.holds = frame.number;
             self.show(number);
         } else {
+            buffer.holds = frame.number;
             buffer.drawing = true;
             commands.commit_then(move |done| {
                 finished();
@@ -132,7 +138,9 @@ impl Stage {
         let buffer = self.buffers.iter_mut().find(|b| b.number == number);
         if let Some(buffer) = buffer {
             buffer.drawing = false;
-            if drawn && number > self.shown {
+            if !drawn {
+                buffer.holds = 0;
+            } else if number > self.shown {
                 self.show(number);
             }
         }

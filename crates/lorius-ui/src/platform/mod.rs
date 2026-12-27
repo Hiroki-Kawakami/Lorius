@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_gfx::gpu::Commands;
-use lorius_gfx::{Canvas, Color, Corners, Device, Point, Rect, Result, Size, Texture};
+use lorius_gfx::{Area, Canvas, Color, Corners, Device, Point, Rect, Result, Size, Texture};
 
 use crate::behavior::edit::EditCommand;
 use crate::behavior::menu::FilledMenu;
@@ -617,16 +617,19 @@ pub(crate) enum Event {
 /// Has the handler get [`Event::Woken`] soon. Any thread may call it.
 pub(crate) type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
-/// Draws over the content, in points, with the color of text in the title bar.
-pub(crate) type Over<'a> = &'a dyn Fn(&mut Canvas, Color);
-
 /// How [`Platform::draw`] puts a picture on a window.
 pub(crate) struct Frame<'a> {
     /// The picture must show together with the change of the window being handled.
     pub(crate) with_window: bool,
     /// Runs on any thread once the GPU is done with the picture.
     pub(crate) finished: Box<dyn FnOnce() + Send>,
-    pub(crate) record: &'a mut dyn FnMut(&mut Commands, &Texture, Over) -> Result<()>,
+    /// Tells the picture from others of the window. It is never 0.
+    pub(crate) number: u64,
+    /// Where it differs from the one last taken.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) changed: &'a Area,
+    /// Draws into a texture that holds the picture with a number, or with 0 anything.
+    pub(crate) record: &'a mut dyn FnMut(&mut Commands, &Texture, u64) -> Result<()>,
 }
 
 /// What the system does for the app. Windows are named by the ids it hands out; one that is
@@ -679,6 +682,10 @@ pub(crate) trait Platform {
     /// Draws the content of `window`. Returns false when it cannot take a picture now; try
     /// again at the next frame.
     fn draw(&self, window: WindowId, device: &Device, frame: Frame) -> Result<bool>;
+
+    /// Draws what the system would have over the content of `window`, in points, with `ink` for
+    /// the color of text in the title bar. [`WindowEvent::Redraw`] tells when that changes.
+    fn draw_over(&self, _window: WindowId, _device: &Device, _canvas: &mut Canvas, _ink: Color) {}
 
     /// Lets the system's text input interpret `key`, which just went down in `window`, once the
     /// handler returns.

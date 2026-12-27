@@ -6,17 +6,24 @@
 //! Draws the tree: each node's box, then its content, then its children.
 
 mod painter;
+mod picture;
+#[cfg(all(test, feature = "automation"))]
+mod tests;
 
 use std::cell::RefCell;
 use std::ops::Range;
 
-use lorius_gfx::{Border, Canvas, Color, Corners, Device, LayerStyle, Point, Rect, Shape};
+use lorius_gfx::{Border, Canvas, Color, Corners, Device, LayerStyle, Point, Rect, Shape, Size};
 pub use painter::Painter;
+pub(crate) use picture::{Kept, Picture, Shows};
+use picture::{LayerKey, Log, Over, Who};
 
 use crate::behavior::field::Field;
 use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::core::animation::Drawn;
+use crate::core::carry::Carried;
 use crate::core::geometry::RectExt;
+use crate::core::redraw::Redraw;
 use crate::core::style::{Condition, Direction, Visual};
 use crate::core::tree::{ImageNode, NodeKind, Picked, Tree};
 use crate::platform::Appearance;
@@ -84,7 +91,7 @@ fn selection_from(tree: &Tree, from: Option<usize>) -> Color {
 }
 
 /// What a node takes from those around it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Inherited {
     opacity: f32,
     foreground: Color,
@@ -92,6 +99,17 @@ struct Inherited {
     selection: Color,
     /// The conditions of the nearest state source.
     source: Condition,
+}
+
+impl Inherited {
+    fn outermost(tree: &Tree) -> Self {
+        Self {
+            opacity: 1.0,
+            foreground: text_color(tree.metrics.appearance),
+            selection: SELECTION,
+            source: Condition::NONE,
+        }
+    }
 }
 
 /// What pictures of the tree are drawn with.
@@ -102,56 +120,62 @@ pub(crate) struct Drawer<'a> {
 }
 
 impl Drawer<'_> {
-    /// The window without its popovers, and what the topmost dialog covers it with.
-    pub(crate) fn window(&mut self, scale: f32) -> Canvas {
-        let mut canvas = Canvas::new(scale);
-        if let Some(root) = self.tree.root {
-            self.draw(&mut canvas, root, Point::default());
-            if let Some(scrim) = self.tree.scrim() {
-                let shape = Shape {
-                    fill: scrim.into(),
-                    ..Shape::default()
-                };
-                canvas.shape(self.tree.node(root).frame, &shape);
-            }
-        }
-        canvas
-    }
-
-    /// What is in popover `index`, for a picture showing what lies from `from` on.
-    pub(crate) fn popover(&mut self, index: usize, from: Point, scale: f32) -> Canvas {
-        let mut canvas = Canvas::new(scale);
-        let origin = Point {
-            x: -from.x,
-            y: -from.y,
-        };
-        self.draw(&mut canvas, index, origin);
-        canvas
-    }
-
+    /// Draws node `index`, which is that of a window or popover, and what lies over it, on
+    /// `canvas` moved by `origin`.
+    #[cfg(feature = "automation")]
     pub(crate) fn draw(&mut self, canvas: &mut Canvas, index: usize, origin: Point) {
-        let showing = RefCell::default();
-        let mut painter = Painter {
+        let tree = self.tree;
+        self.paint(canvas, None, |painter| {
+            painter.origin = origin;
+            visit(tree, index, painter, Inherited::outermost(tree));
+            draw_over(tree, index, painter);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        canvas: &mut Canvas,
+        log: Option<&mut Log>,
+        draw: impl FnOnce(&mut Painter),
+    ) {
+        draw(&mut Painter {
             canvas,
             text: self.text,
             device: self.device,
             images: &self.tree.images,
             surroundings: self.tree.surroundings.get(),
-            showing: &showing,
-            origin,
+            showing: &RefCell::default(),
+            log,
+            origin: Point::default(),
             opacity: 1.0,
-        };
-        let from = Inherited {
-            opacity: 1.0,
-            foreground: text_color(self.tree.metrics.appearance),
-            selection: SELECTION,
-            source: Condition::NONE,
-        };
-        visit(self.tree, index, &mut painter, from);
-        draw_lowered(self.tree, index, &mut painter);
-        draw_handles(self.tree, index, &mut painter);
-        draw_carried(self.tree, index, &mut painter);
+        });
     }
+}
+
+/// What lies over all nodes of the window or popover `root` that are in their places.
+fn draw_over(tree: &Tree, root: usize, painter: &mut Painter) {
+    draw_lowered(tree, root, painter);
+    let from = Inherited::outermost(tree);
+    painter.open(Who::Handles, Redraw::NONE, from, Size::default());
+    draw_handles(tree, root, painter);
+    draw_landing(tree, root, painter);
+    painter.close();
+    draw_carried(tree, root, painter);
+}
+
+/// [`draw_over`], with what covers a window.
+fn draw_rest(tree: &Tree, shows: &Shows, over: Over, painter: &mut Painter) {
+    let from = Inherited::outermost(tree);
+    painter.open(Who::Rest, Redraw::NONE, from, shows.size);
+    if let Some(root) = shows.root {
+        draw_over(tree, root, painter);
+        if let Some(scrim) = tree.scrim().filter(|_| shows.is_window) {
+            painter.opacity = 1.0;
+            fill(painter, tree.node(root).frame, scrim);
+        }
+    }
+    over(painter.canvas);
+    painter.close();
 }
 
 /// Title bars that gave way to the system, over all else in the window.
@@ -171,24 +195,28 @@ fn draw_lowered(tree: &Tree, root: usize, painter: &mut Painter) {
     }
 }
 
-/// The line where what the pointer carries would go, and a copy of that at the pointer, over all
-/// else in the window or popover `root`.
+/// What the pointer carries, if that is from the window or popover `root`.
+fn carried_from(tree: &Tree, root: usize) -> Option<&Carried> {
+    let carried = tree.carried.as_ref();
+    carried.filter(|c| tree.is_live(c.source) && tree.root_of(c.source) == root)
+}
+
+/// The line where what the pointer carries would go.
+fn draw_landing(tree: &Tree, root: usize, painter: &mut Painter) {
+    if carried_from(tree, root).is_some()
+        && let Some((line, color)) = tree.landing_line()
+    {
+        painter.opacity = 1.0;
+        fill(painter, line, color);
+    }
+}
+
+/// A copy of what the pointer carries, over all else in the window or popover `root`.
 fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
-    let Some(carried) = &tree.carried else {
+    let Some(carried) = carried_from(tree, root) else {
         return;
     };
     let source = carried.source;
-    if !tree.is_live(source) || tree.root_of(source) != root {
-        return;
-    }
-    if let Some((line, color)) = tree.landing_line() {
-        let shape = Shape {
-            fill: color.into(),
-            ..Shape::default()
-        };
-        painter.opacity = 1.0;
-        painter.shape(line, &shape);
-    }
     let (frame, to, origin) = (tree.node(source).frame, carried.origin(), painter.origin);
     painter.origin = Point {
         x: origin.x + to.x - frame.x,
@@ -238,6 +266,15 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
     if let NodeKind::Empty = node.kind {
         return;
     }
+    let who = Who::Node(tree.place(index));
+    if !painter.open(who, node.redraw, from, node.frame.size()) {
+        draw_placed(tree, index, painter, from);
+        painter.close();
+    }
+}
+
+fn draw_placed(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
+    let node = tree.node(index);
     let source = tree.source_of(index, from.source);
     let condition = node.look_condition(source);
     let visual = node.look.at(condition);
@@ -273,7 +310,13 @@ fn visit(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited) {
             rotation: drawn.rotation,
             pivot: node.frame.center(),
         };
-        painter.layer(&style, |painter| {
+        let key = LayerKey {
+            visual: visual.clone(),
+            size: drawn.size,
+            inherited,
+            origin: painter.origin,
+        };
+        painter.layer(&style, key, node.redraw, |painter| {
             draw_node(tree, index, &drawn, inherited, painter);
         });
     } else {
@@ -441,9 +484,18 @@ fn draw_content(
                 x: origin.x + view.x,
                 y: origin.y + view.y,
             };
-            draw(painter, view.size());
+            // All of it that a painter lets the function see or that shows in what it draws.
+            let inherited = Inherited {
+                opacity: from.opacity,
+                ..Inherited::outermost(tree)
+            };
+            let who = Who::Content(tree.place(index));
+            if !painter.open(who, node.redraw, inherited, view.size()) {
+                draw(painter, view.size());
+                painter.close();
+                node.images.replace(painter.showing.take());
+            }
             painter.origin = origin;
-            node.images.replace(painter.showing.take());
         }
         // What scrolls is clipped already.
         NodeKind::Field(field) if field.is_area() => {

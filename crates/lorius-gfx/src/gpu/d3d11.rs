@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HMODULE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, HANDLE, HMODULE, RECT, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
@@ -198,6 +198,7 @@ impl Device {
             FillMode: D3D11_FILL_SOLID,
             CullMode: D3D11_CULL_NONE,
             DepthClipEnable: true.into(),
+            ScissorEnable: true.into(),
             ..D3D11_RASTERIZER_DESC::default()
         };
         let rasterizer = made("CreateRasterizerState", |to| unsafe {
@@ -244,6 +245,26 @@ impl Device {
         vertex: &str,
         fragment: &str,
     ) -> Result<Pipeline> {
+        self.make_pipeline(source, vertex, fragment, true)
+    }
+
+    /// As [`pipeline`](Self::pipeline), but with the colors in the place of what is there.
+    pub fn replacing_pipeline(
+        &self,
+        source: &ShaderSource,
+        vertex: &str,
+        fragment: &str,
+    ) -> Result<Pipeline> {
+        self.make_pipeline(source, vertex, fragment, false)
+    }
+
+    fn make_pipeline(
+        &self,
+        source: &ShaderSource,
+        vertex: &str,
+        fragment: &str,
+        blends: bool,
+    ) -> Result<Pipeline> {
         let device = self.d3d11();
         let code = compile(source, vertex, "vs_5_0")?;
         let vertex = made("CreateVertexShader", |to| unsafe {
@@ -256,6 +277,7 @@ impl Device {
         Ok(Pipeline {
             vertex: Shared(vertex),
             fragment: Shared(fragment),
+            blends,
         })
     }
 
@@ -654,6 +676,7 @@ impl Texture {
 pub struct Pipeline {
     vertex: Shared<ID3D11VertexShader>,
     fragment: Shared<ID3D11PixelShader>,
+    blends: bool,
 }
 
 pub struct Buffer(Shared<ID3D11ShaderResourceView>);
@@ -693,7 +716,6 @@ impl Commands {
                 context.ClearRenderTargetView(drawn, &color);
             }
             context.OMSetRenderTargets(Some(std::slice::from_ref(view)), None);
-            context.OMSetBlendState(&device.blend.0, None, u32::MAX);
             context.RSSetState(&device.rasterizer.0);
             context.RSSetViewports(Some(&[viewport]));
             context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -701,7 +723,9 @@ impl Commands {
             context.VSSetConstantBuffers(0, Some(&constants));
             context.PSSetConstantBuffers(0, Some(&constants));
         }
-        Ok(RenderPass { commands: self })
+        let mut pass = RenderPass { commands: self };
+        pass.set_scissor(0, 0, target.width(), target.height());
+        Ok(pass)
     }
 
     fn submit(&self) -> Result<()> {
@@ -761,9 +785,22 @@ pub struct RenderPass<'a> {
 }
 
 impl RenderPass<'_> {
+    /// Has only what is in the box show from here on, which must lie within the target.
+    pub fn set_scissor(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        let rect = RECT {
+            left: x as i32,
+            top: y as i32,
+            right: (x + width) as i32,
+            bottom: (y + height) as i32,
+        };
+        unsafe { self.commands.context.RSSetScissorRects(Some(&[rect])) };
+    }
+
     pub fn set_pipeline(&mut self, pipeline: &Pipeline) {
         let context = &self.commands.context;
+        let blend = pipeline.blends.then_some(&self.commands.device.0.blend.0);
         unsafe {
+            context.OMSetBlendState(blend, None, u32::MAX);
             context.VSSetShader(&pipeline.vertex.0, None);
             context.PSSetShader(&pipeline.fragment.0, None);
         }

@@ -25,6 +25,7 @@ use std::time::Duration;
 use lorius_gfx::{Alpha, Device, Point, Rect, Size, Texture, YuvTextures};
 
 use crate::core::geometry::RectExt;
+use crate::core::redraw::Redraw;
 use crate::core::tree::{NodeKind, Tree};
 use crate::image::store::Textures;
 use crate::image::{Extent, Placing};
@@ -230,7 +231,7 @@ impl Tree {
             };
             if let Some(frame) = surface.source.frame(&cx) {
                 surface.shown = Some(frame);
-                self.paint_dirty = true;
+                self.redraw(index, Redraw::RENEWED);
             }
         }
     }

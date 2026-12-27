@@ -100,6 +100,22 @@ impl TestApp {
             .deliver(|platform, event| runtime.handle(platform, event));
     }
 
+    /// Whether every window shows what it would, had it been drawn as a whole.
+    #[cfg(test)]
+    fn check_screen(&mut self) {
+        for (surface, shown) in self.platform.pixels() {
+            let mut windows = self.runtime.windows.values();
+            let window = windows.find(|window| window.id == surface || window.owns(surface));
+            let Some(window) = window.filter(|window| !window.is_stale()) else {
+                continue;
+            };
+            let whole = window.drawn_anew(surface, &mut self.runtime.drawing);
+            assert_eq!(shown.len(), whole.len(), "{surface:?} has another size");
+            let wrong = shown.iter().zip(&whole).position(|(a, b)| a != b);
+            assert!(wrong.is_none(), "{surface:?} is wrong at byte {wrong:?}");
+        }
+    }
+
     /// Lets time pass, drawing 60 frames a second.
     pub fn advance(&mut self, by: Duration) {
         self.deliver();
@@ -108,6 +124,8 @@ impl TestApp {
             let step = left.min(FRAME);
             self.platform.advance(step);
             self.deliver();
+            #[cfg(test)]
+            self.check_screen();
             left -= step;
             if left.is_zero() {
                 return;

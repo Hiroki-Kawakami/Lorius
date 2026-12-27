@@ -38,6 +38,7 @@ use crate::core::menus::BarUse;
 use crate::core::moving::Leaving;
 use crate::core::pickers::OpenPicker;
 use crate::core::popover::{Anchor, Form, PopoverNode};
+use crate::core::redraw::Redraw;
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
 use crate::core::state::{ComponentId, Dirty, State, Subscriber, Uses, state};
@@ -177,6 +178,7 @@ pub(crate) struct Node {
     pub(crate) gone: bool,
     /// The node that opened it, of a popover.
     pub(crate) opened_by: Option<usize>,
+    pub(crate) redraw: Redraw,
 }
 
 impl Node {
@@ -193,6 +195,7 @@ impl Node {
             leaving: Vec::new(),
             gone: false,
             opened_by: None,
+            redraw: Redraw::NONE,
             parent: None,
             children: Vec::new(),
             attached: Vec::new(),
@@ -422,7 +425,12 @@ pub(crate) struct Tree {
     next_born: u64,
     pub(crate) root: Option<usize>,
     pub(crate) layout_dirty: bool,
+    /// Any node may look different.
     pub(crate) paint_dirty: bool,
+    /// Some nodes do: those that say so by their [`redraw`](Node::redraw).
+    pub(crate) touched: bool,
+    /// Those that say anything there.
+    pub(crate) redrawn: Vec<usize>,
     components: HashMap<ComponentId, Slot>,
     next_component: ComponentId,
     /// What components provide otherwise than before, until those that found it know.
@@ -532,6 +540,8 @@ impl Tree {
             root: None,
             layout_dirty: true,
             paint_dirty: true,
+            touched: false,
+            redrawn: Vec::new(),
             components: HashMap::new(),
             next_component: 0,
             provided_anew: Vec::new(),
@@ -629,6 +639,12 @@ impl Tree {
         live.then_some(place.node)
     }
 
+    /// The node `place` names, also while it is only a picture.
+    pub(crate) fn placed_at(&self, place: Place) -> Option<usize> {
+        let node = self.nodes.get(place.node)?.as_ref()?;
+        (node.born == place.born).then_some(place.node)
+    }
+
     /// Shows `component` as the whole window.
     pub(crate) fn show(&mut self, component: Rc<dyn AnyComponent>, key: Option<u64>) {
         let spec = Spec {
@@ -655,6 +671,14 @@ impl Tree {
             for node in self.nodes.iter_mut().flatten() {
                 if let NodeKind::Image(image) = &mut node.kind {
                     image.settle();
+                }
+            }
+        }
+        if before != now {
+            for index in 0..self.nodes.len() {
+                let node = self.nodes[index].as_ref();
+                if node.is_some_and(|node| !node.images.borrow().is_empty()) {
+                    self.redraw(index, Redraw::CHANGED);
                 }
             }
         }
@@ -689,6 +713,7 @@ impl Tree {
                 self.layout_dirty = true;
             }
         }
+        self.redraw_canvases();
         self.paint_dirty = true;
     }
 
@@ -1199,10 +1224,10 @@ impl Tree {
                     (NodeKind::Icon(old), NodeKind::Icon(new)) => old != new,
                     (NodeKind::Image(old), NodeKind::Image(new)) => old.placing != new.placing,
                     (NodeKind::Surface(old), NodeKind::Surface(new)) => old.differs(new),
-                    // It may draw anything new.
-                    (_, NodeKind::Canvas(_)) => true,
                     _ => false,
                 };
+                // It may draw anything new.
+                let redraws = matches!(kind, NodeKind::Canvas(_));
                 let reworded = match (&node.kind, &kind) {
                     (NodeKind::Text(old), NodeKind::Text(new)) => old.text != new.text,
                     _ => false,
@@ -1212,6 +1237,9 @@ impl Tree {
                     .take_if(|s| reworded && s.involves(index));
                 self.layout_dirty |= relayout || restyled;
                 self.paint_dirty |= repaint;
+                if redraws {
+                    self.redraw(index, Redraw::RENEWED);
+                }
                 index
             }
             None => {
@@ -1802,9 +1830,16 @@ impl Tree {
             return;
         }
         let new = node.condition.with(condition, on);
-        if new != node.condition {
-            node.condition = new;
-            self.paint_dirty = true;
+        if new == node.condition {
+            return;
+        }
+        node.condition = new;
+        let parent = node.parent;
+        self.redraw(index, Redraw::CHANGED);
+        // What lies over it has its conditions.
+        let last = parent.and_then(|parent| self.nodes[parent].as_ref()?.children.last().copied());
+        if let Some(mark) = last.filter(|&mark| self.node(mark).marks == Some(index)) {
+            self.redraw(mark, Redraw::CHANGED);
         }
     }
 

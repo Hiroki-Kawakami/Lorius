@@ -1,0 +1,249 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Hiroki Kawakami
+ */
+
+//! Pictures of which only what changed is drawn. Once an app shows them, each is compared with
+//! one drawn as a whole.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use lorius_gfx::{Alpha, Color, Point, Rect, Shape, TextureFormat};
+
+use crate::automation::{TestApp, open};
+use crate::platform::WindowId;
+use crate::*;
+
+const WINDOW: WindowId = WindowId(0);
+const TICK: Duration = Duration::from_micros(16_667);
+const RED: Color = Color::rgb(0xff0000);
+const BLUE: Color = Color::rgb(0x0000ff);
+const BLACK: Color = Color::rgb(0x000000);
+
+struct Shown<F> {
+    value: State<i32>,
+    view: F,
+}
+
+impl<F: Fn(i32, &mut ViewCx) -> Element + 'static> Component for Shown<F> {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let value = cx.read(&self.value);
+        (self.view)(value, cx)
+    }
+}
+
+struct Test {
+    app: TestApp,
+    value: State<i32>,
+}
+
+/// Shows `view` of 0 in a window of 200 by 120.
+fn show(view: impl Fn(i32, &mut ViewCx) -> Element + 'static) -> Test {
+    let value = state(0);
+    let shown = Shown {
+        value: value.clone(),
+        view,
+    };
+    let mut app = open(shown, 200.0, 120.0);
+    app.platform().show();
+    app.set_appearance(Appearance::Dark);
+    Test { app, value }
+}
+
+impl Test {
+    fn set(&mut self, value: i32) {
+        self.value.set(value);
+        self.app.advance(Duration::ZERO);
+    }
+
+    fn frames(&mut self, count: u32) {
+        self.app.advance(TICK * count);
+    }
+
+    fn taken(&self) -> u64 {
+        self.app.platform().taken(WINDOW)
+    }
+}
+
+fn motion(ms: u64) -> Motion {
+    Motion::new(Duration::from_millis(ms))
+}
+
+fn square(color: Color) -> Rc<Flex> {
+    row([]).size(20.0, 20.0).background(color)
+}
+
+/// One that goes to and fro, turning around.
+fn going() -> Element {
+    let way = keyframes(Duration::from_millis(400))
+        .at(0.0, |f| f.travel(0.0, 0.0))
+        .at(0.5, |f| f.travel(1.0, 0.0).rotate(45.0))
+        .at(1.0, |f| f.travel(0.0, 0.0).rotate(90.0));
+    row([square(RED).animate(way)])
+        .size(80.0, 24.0)
+        .radius(6.0)
+        .clip()
+        .into_element()
+}
+
+#[test]
+fn what_moves_shows_as_when_all_is_drawn() {
+    let mut test = show(|value, _| {
+        let on = value == 1;
+        let shadow = if on { BLUE } else { RED };
+        let fading = keyframes(Duration::from_millis(300))
+            .at(0.0, |f| f.opacity(0.2).scale(0.5))
+            .at(1.0, |f| f.opacity(1.0).scale(1.2))
+            .alternate();
+        column([
+            going(),
+            row([text("fades"), square(BLUE).into_element()])
+                .shadow(Point { x: 3.0, y: 4.0 }, 8.0, BLACK)
+                .animate(fading)
+                .into_element(),
+            row([text(if on { "on" } else { "off" })])
+                .padding(if on { 8.0 } else { 2.0 })
+                .shadow(Point::default(), 10.0, shadow)
+                .animate(transition(
+                    Animated::COLOR | Animated::POSITION | Animated::SIZE,
+                    motion(100),
+                ))
+                .into_element(),
+            text("stays"),
+        ])
+        .gap(6.0)
+        .into_element()
+    });
+    test.frames(15);
+    test.set(1);
+    test.frames(15);
+    assert!(test.taken() > 25, "{}", test.taken());
+}
+
+#[test]
+fn what_comes_and_goes_shows_as_when_all_is_drawn() {
+    let mut test = show(|value, _| {
+        let squares = (0..value).map(|i| {
+            square(if i % 2 == 0 { RED } else { BLUE })
+                .key(i as u64)
+                .animate(appear(motion(80), |f| f.opacity(0.0).offset(9.5, 3.0)))
+                .animate(transition(Animated::POSITION, motion(80)))
+        });
+        column([row([]).children(squares).gap(3.0).into_element(), going()]).into_element()
+    });
+    for count in [5, 2, 9, 0, 3] {
+        test.set(count);
+        test.frames(3);
+    }
+    test.frames(10);
+    test.app.resize(150.0, 90.0);
+    test.frames(3);
+}
+
+#[test]
+fn panels_are_drawn_only_as_they_change() {
+    let mut test = show(|value, _| {
+        let inside = move || {
+            row([going(), text(value.to_string())])
+                .shadow(Point { x: 0.0, y: 4.0 }, 12.0, BLACK)
+                .animate(appear(motion(50), |f| f.opacity(0.0).scale(0.9)))
+        };
+        let mut all = column([text("below")]);
+        if value > 0 {
+            all = all.children([popover_at(Point { x: 20.0, y: 20.0 }, inside())]);
+        }
+        all.into_element()
+    });
+    test.set(1);
+    test.frames(5);
+    let panel = test.app.panels()[0];
+    let (window, before) = (test.taken(), test.app.platform().taken(panel));
+    test.frames(10);
+    assert_eq!(test.taken(), window);
+    assert!(test.app.platform().taken(panel) >= before + 10);
+    test.set(2);
+    test.frames(2);
+    test.set(0);
+    test.frames(6);
+}
+
+#[test]
+fn nothing_is_drawn_where_nothing_changes() {
+    let mut test = show(|value, _| text(if value < 2 { "same" } else { "other" }));
+    let before = test.taken();
+    test.set(1);
+    test.frames(3);
+    assert_eq!(test.taken(), before);
+    test.set(2);
+    assert_eq!(test.taken(), before + 1);
+}
+
+#[test]
+fn a_picture_that_was_refused_is_not_lost() {
+    let mut test = show(|value, _| {
+        let color = if value % 2 == 1 { RED } else { BLUE };
+        column([square(color).into_element(), going()]).into_element()
+    });
+    for value in 1..6 {
+        test.app.platform().refuse_pictures(value % 3);
+        test.set(value as i32);
+        test.frames(1);
+    }
+    test.app.platform().refuse_pictures(0);
+    test.frames(2);
+}
+
+#[test]
+fn a_canvas_is_drawn_once_for_each_view() {
+    let draws = Rc::new(Cell::new(0));
+    let count = Rc::clone(&draws);
+    let mut test = show(move |value, _| {
+        let count = Rc::clone(&count);
+        let drawn = canvas(move |painter, size| {
+            count.set(count.get() + 1);
+            let shape = Shape {
+                fill: if value == 0 { RED } else { BLUE }.into(),
+                ..Shape::default()
+            };
+            painter.shape(Rect::new(0.0, 0.0, size.width / 2.0, size.height), &shape);
+        });
+        column([
+            drawn.size(50.0, 20.0).into_element(),
+            going(),
+            text("hovered").on_press(|_| {}),
+        ])
+        .into_element()
+    });
+    // Each comparison draws it too.
+    draws.set(0);
+    test.frames(5);
+    assert_eq!(draws.take(), 5);
+    test.set(1);
+    assert_eq!(draws.take(), 2);
+}
+
+#[test]
+fn a_surface_shows_anew_where_it_is() {
+    let sender = surface_sender();
+    let shown = Rc::clone(&sender);
+    let mut test = show(move |_, _| {
+        let half = row([surface(&shown).size(40.0, 40.0).into_element()]).opacity(0.5);
+        column([half.into_element(), text("beside")]).into_element()
+    });
+    test.frames(1);
+    let device = sender.device().unwrap();
+    for shade in [50u8, 150, 250] {
+        let texture = device.texture(4, 4, TextureFormat::Rgba8).unwrap();
+        texture.write(0, 0, 4, 4, &[shade, 0, 0, 255].repeat(16), 16);
+        let before = test.taken();
+        sender.send(SurfaceFrame::new(texture, Alpha::Opaque));
+        test.frames(1);
+        assert_eq!(test.taken(), before + 1);
+    }
+}

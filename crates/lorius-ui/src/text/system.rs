@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use lorius_gfx::{Device, Point, Rect, Texture, TextureFormat};
 
-use super::atlas::{Atlas, Frames, Tile};
+use super::atlas::{Atlas, Frames, RowUse, Tile};
 use super::{Bitmap, FontId, Fonts, GlyphImage, ShapedText, Shaper, SystemFonts};
 use crate::core::style::{Family, Icon, TextStyle};
 
@@ -121,7 +121,18 @@ pub(crate) struct TextSystem {
     sheets: Sheets,
     /// Keyed by the side of the square in physical pixels and hundredths of the scale too.
     icons: HashMap<(Icon, u32, u32), Option<IconGlyph>>,
+    /// Those drawn from since the picture began, once for each part of it.
+    rows: Vec<DrawnRow>,
+    /// Where those of the part being drawn start.
+    part: usize,
     failure_warned: bool,
+}
+
+/// A row of glyphs a picture draws from, which must be kept for as long as the picture is.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct DrawnRow {
+    row: RowUse,
+    colored: bool,
 }
 
 /// `x` in physical pixels as a whole pixel and how many quarters of one after it.
@@ -167,6 +178,8 @@ impl TextSystem {
             fonts: SystemFonts::new(),
             sheets: Sheets::new(),
             icons: HashMap::new(),
+            rows: Vec::new(),
+            part: 0,
             failure_warned: false,
         }
     }
@@ -181,7 +194,45 @@ impl TextSystem {
     /// Starts a picture to draw glyphs into. What is returned is to run once the GPU is done
     /// with it.
     pub(crate) fn begin_frame(&mut self) -> Box<dyn FnOnce() + Send> {
+        self.rows.clear();
+        self.part = 0;
         self.sheets.frames.begin()
+    }
+
+    /// Begins another part of the picture, and returns how many rows those before it take.
+    pub(crate) fn begin_part(&mut self) -> usize {
+        self.part = self.rows.len();
+        self.part
+    }
+
+    /// Takes the rows drawn from so far for `rows`, which are then the ones so far.
+    pub(crate) fn swap_rows(&mut self, rows: &mut Vec<DrawnRow>) {
+        std::mem::swap(&mut self.rows, rows);
+        self.part = self.rows.len();
+    }
+
+    /// Notes that the picture draws again what was drawn from `rows`.
+    pub(crate) fn add_rows(&mut self, rows: &[DrawnRow]) {
+        self.rows.extend_from_slice(rows);
+    }
+
+    /// Keeps `rows` for the picture being made. Returns false when what was drawn from them is
+    /// no longer there.
+    pub(crate) fn keep_rows(&mut self, rows: &[DrawnRow]) -> bool {
+        let Sheets {
+            coverage,
+            color,
+            frames,
+            ..
+        } = &mut self.sheets;
+        rows.iter().all(|drawn| {
+            let sheet = if drawn.colored {
+                &mut *color
+            } else {
+                &mut *coverage
+            };
+            sheet.atlas.keep(drawn.row, frames)
+        })
     }
 
     /// Lets go of what was made with a device, before another is drawn with.
@@ -288,6 +339,13 @@ impl TextSystem {
                 placed
             }
         };
+        let drawn = DrawnRow {
+            row: placed.tile.row(),
+            colored: placed.colored,
+        };
+        if !self.rows[self.part..].contains(&drawn) {
+            self.rows.push(drawn);
+        }
         let sheet = self.sheets.sheet(placed.colored);
         Some(GlyphImage {
             texture: sheet.pages[placed.tile.page].clone(),

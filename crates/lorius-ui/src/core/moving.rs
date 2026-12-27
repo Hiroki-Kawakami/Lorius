@@ -11,6 +11,7 @@ use lorius_gfx::{Color, Point, Size};
 use crate::core::animation::{Entrance, Motion, Presence, Run, same_colors};
 use crate::core::geometry::RectExt;
 use crate::core::popover::{Form, PopoverNode};
+use crate::core::redraw::Redraw;
 use crate::core::style::{Condition, Visual};
 use crate::core::tree::{Node, NodeKind, Tree};
 use crate::platform::PanelPose;
@@ -53,13 +54,13 @@ fn is_near(a: f32, b: f32) -> bool {
 impl Tree {
     /// Whether there may be anything for [`animate`](Self::animate) to do.
     pub(crate) fn is_animated(&self) -> bool {
-        self.paint_dirty || self.moving || self.cycling || self.settling
+        self.paint_dirty || self.touched || self.moving || self.cycling || self.settling
     }
 
     /// Starts what the last view, layout and conditions have move, and ends what is over.
     pub(crate) fn animate(&mut self) {
         // What it shows as it ends has yet to be painted.
-        self.paint_dirty |= self.moving || self.cycling;
+        self.touched |= self.moving || self.cycling;
         self.moving = false;
         self.cycling = false;
         for root in self.root.into_iter().chain(self.popovers()) {
@@ -72,6 +73,7 @@ impl Tree {
         }
         for popover in std::mem::take(&mut self.leaving) {
             if self.goes_on_leaving(popover) {
+                self.redraw_moving(popover);
                 self.leaving.push(popover);
             } else {
                 self.discard(popover);
@@ -79,7 +81,7 @@ impl Tree {
         }
         self.settling = false;
         self.unshown = false;
-        self.paint_dirty |= self.moving || self.cycling;
+        self.touched |= self.moving || self.cycling;
     }
 
     fn animate_in(&mut self, index: usize, around: Around) {
@@ -128,8 +130,10 @@ impl Tree {
         }
         for leaving in std::mem::take(&mut self.node_mut(index).leaving) {
             if self.goes_on_leaving(leaving.node) {
+                self.redraw_moving(leaving.node);
                 self.node_mut(index).leaving.push(leaving);
             } else {
+                self.redraw(index, Redraw::CHANGED);
                 self.discard(leaving.node);
             }
         }
@@ -253,8 +257,15 @@ impl Tree {
             height: around.room.height - size.height,
         };
         self.cycling |= cycles;
-        self.moving |= moving.go_on(now);
+        let goes_on = moving.go_on(now);
+        self.moving |= goes_on;
+        let shows = cycles || goes_on;
+        // How it shows as it ends is new too.
+        let redraws = std::mem::replace(&mut moving.shows, shows) || shows;
         self.node_mut(index).moving = Some(Box::new(moving));
+        if redraws {
+            self.redraw(index, Redraw::MOVED);
+        }
     }
 
     /// How node `index` is to go once no view places it, where its picture is to stay for that.

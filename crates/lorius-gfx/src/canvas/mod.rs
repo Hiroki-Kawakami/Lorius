@@ -3,18 +3,24 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+mod area;
 mod instance;
+mod layer;
+mod parts;
 mod pixels;
 mod renderer;
 mod style;
 mod yuv;
 
+pub use area::Area;
 use instance::{
     BT601, BT709, BT2020, CR_APART, CR_FIRST, ClipInstance, DROP_SHADOW, FULL_RANGE,
     GradientInstance, INNER_SHADOW, LEFT, MASK, NONE, OPAQUE, PREMULTIPLIED, SHAPE, STRAIGHT,
     ShapeInstance, SpriteInstance, TOP, UNFILTERED, WIDE,
 };
-use pixels::{around_turned, intersection, is_empty, radii, snap, thinned, union};
+pub use layer::Layer;
+pub use parts::{Clip, Position};
+use pixels::{intersection, is_empty, radii, snap, thinned, union};
 pub use renderer::Renderer;
 pub use style::{
     Alpha, Border, Fill, Filter, ImageStyle, LayerStyle, LinearGradient, Shadow, Shape,
@@ -27,38 +33,51 @@ use crate::{Color, Corners, Point, Rect, Texture, TextureFormat};
 pub struct Canvas {
     scale: f32,
     clips: Vec<ClipInstance>,
+    /// The pixels outside which nothing shows in each clip.
+    bounds: Vec<[f32; 4]>,
     shapes: Vec<ShapeInstance>,
     gradients: Vec<GradientInstance>,
     sprites: Vec<SpriteInstance>,
     batches: Vec<Batch>,
     clip: CurrentClip,
+    /// The clip of another canvas that this is a part for.
+    outer: CurrentClip,
     /// The pixels that what was drawn reaches.
     reach: Option<[f32; 4]>,
+    /// What comes next is not to go into the last batch.
+    is_cut: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct CurrentClip {
     index: u32,
     /// The pixels outside which nothing shows, if any clip is set.
     bounds: Option<[f32; 4]>,
 }
 
-struct Batch {
-    kind: BatchKind,
-    first: usize,
-    count: usize,
+impl Default for CurrentClip {
+    fn default() -> Self {
+        Self {
+            index: NONE,
+            bounds: None,
+        }
+    }
 }
 
+struct Batch {
+    kind: BatchKind,
+    first: u32,
+    count: u32,
+    reach: [f32; 4],
+}
+
+#[derive(Clone)]
 enum BatchKind {
     Shapes,
     Sprites(Texture),
-    Yuv(YuvTextures),
-    /// Drawn first, into a texture of so many pixels.
-    Layer(Box<Canvas>, (u32, u32)),
+    Yuv(Box<YuvTextures>),
+    Layer(Layer),
 }
-
-/// The longest side of a texture any GPU can draw into.
-const LAYER_MAX: f32 = 16384.0;
 
 impl Canvas {
     /// `scale` is physical pixels per point.
@@ -67,15 +86,15 @@ impl Canvas {
         Self {
             scale,
             clips: Vec::new(),
+            bounds: Vec::new(),
             shapes: Vec::new(),
             gradients: Vec::new(),
             sprites: Vec::new(),
             batches: Vec::new(),
-            clip: CurrentClip {
-                index: NONE,
-                bounds: None,
-            },
+            clip: CurrentClip::default(),
+            outer: CurrentClip::default(),
             reach: None,
+            is_cut: false,
         }
     }
 
@@ -214,7 +233,8 @@ impl Canvas {
             _ => 0,
         };
         self.push(
-            BatchKind::Yuv(textures.clone()),
+            BatchKind::Yuv(Box::new(textures.clone())),
+            rect,
             SpriteInstance {
                 rect,
                 uv: uv(&textures.luma, src),
@@ -264,92 +284,19 @@ impl Canvas {
             parent: outer.index,
             ..ClipInstance::default()
         });
+        let bounds = outer.bounds.map_or(rect, |b| intersection(b, rect));
+        self.bounds.push(bounds);
         self.clip = CurrentClip {
             index: self.clips.len() as u32 - 1,
-            bounds: Some(outer.bounds.map_or(rect, |b| intersection(b, rect))),
+            bounds: Some(bounds),
         };
         let result = draw(self);
         self.clip = outer;
         result
     }
 
-    /// Draws what `draw` adds as one picture, changed as a whole by `style`: where it overlaps
-    /// itself it does not show through as it fades.
-    pub fn layer<R>(&mut self, style: &LayerStyle, draw: impl FnOnce(&mut Self) -> R) -> R {
-        let mut inner = Self::new(self.scale);
-        let result = draw(&mut inner);
-        let Some(reach) = inner.reach else {
-            return result;
-        };
-        let turn = style.rotation.to_radians();
-        let pivot = [style.pivot.x * self.scale, style.pivot.y * self.scale];
-        let area = match self.clip.bounds {
-            Some([x, y, width, height]) if turn == 0.0 && style.scale > 0.0 => {
-                let before = |at: f32, pivot: f32| pivot + (at - pivot) / style.scale;
-                let (x, y) = (before(x, pivot[0]), before(y, pivot[1]));
-                let seen = [x, y, width / style.scale, height / style.scale];
-                intersection(reach, seen)
-            }
-            _ => reach,
-        };
-        // With a clear pixel around it, for its edges to be smooth wherever they land.
-        let [left, top] = [area[0].floor() - 1.0, area[1].floor() - 1.0];
-        let side = |start: f32, length: f32, from: f32| {
-            ((start + length).ceil() + 1.0 - from).clamp(1.0, LAYER_MAX)
-        };
-        let (width, height) = (side(area[0], area[2], left), side(area[1], area[3], top));
-        if is_empty(area) || style.scale <= 0.0 || style.opacity <= 0.0 {
-            return result;
-        }
-        inner.shift([-left, -top]);
-        let (sin, cos) = turn.sin_cos();
-        let middle = [
-            (left + width / 2.0 - pivot[0]) * style.scale,
-            (top + height / 2.0 - pivot[1]) * style.scale,
-        ];
-        let middle = [
-            pivot[0] + middle[0] * cos - middle[1] * sin,
-            pivot[1] + middle[0] * sin + middle[1] * cos,
-        ];
-        let (wide, high) = (width * style.scale, height * style.scale);
-        let rect = [middle[0] - wide / 2.0, middle[1] - high / 2.0, wide, high];
-        let instance = SpriteInstance {
-            rect,
-            uv: [0.0, 0.0, 1.0, 1.0],
-            color: [style.opacity; 4],
-            radii: [0.0; 4],
-            clip: self.clip.index,
-            kind: PREMULTIPLIED,
-            level: if turn == 0.0 && style.scale == 1.0 {
-                UNFILTERED
-            } else {
-                0.0
-            },
-            turn,
-        };
-        self.reaches(around_turned(rect, turn));
-        self.sprites.push(instance);
-        self.batches.push(Batch {
-            kind: BatchKind::Layer(Box::new(inner), (width as u32, height as u32)),
-            first: self.sprites.len() - 1,
-            count: 1,
-        });
-        result
-    }
-
-    /// Moves everything by whole pixels.
-    fn shift(&mut self, [x, y]: [f32; 2]) {
-        let shapes = self.shapes.iter_mut();
-        let boxes = shapes.flat_map(|shape| [&mut shape.rect, &mut shape.caster]);
-        let sprites = self.sprites.iter_mut().map(|sprite| &mut sprite.rect);
-        let clips = self.clips.iter_mut().map(|clip| &mut clip.rect);
-        for rect in boxes.chain(sprites).chain(clips) {
-            rect[0] += x;
-            rect[1] += y;
-        }
-    }
-
-    fn reaches(&mut self, rect: [f32; 4]) {
+    /// Notes that something is drawn in `rect`, and returns what of it shows.
+    fn reaches(&mut self, rect: [f32; 4]) -> [f32; 4] {
         let rect = match self.clip.bounds {
             Some(bounds) => intersection(bounds, rect),
             None => rect,
@@ -357,6 +304,7 @@ impl Canvas {
         if !is_empty(rect) {
             self.reach = Some(self.reach.map_or(rect, |reach| union(reach, rect)));
         }
+        rect
     }
 
     fn hidden(&self, rect: [f32; 4]) -> bool {
@@ -418,43 +366,50 @@ impl Canvas {
     }
 
     fn push_shape(&mut self, instance: ShapeInstance) {
-        self.reaches(instance.rect);
+        let reach = self.reaches(instance.rect);
         self.shapes.push(instance);
         match self.batches.last_mut() {
-            Some(batch) if matches!(batch.kind, BatchKind::Shapes) => batch.count += 1,
+            Some(batch) if !self.is_cut && matches!(batch.kind, BatchKind::Shapes) => {
+                batch.count += 1;
+                batch.reach = union(batch.reach, reach);
+            }
             _ => self.batches.push(Batch {
                 kind: BatchKind::Shapes,
-                first: self.shapes.len() - 1,
+                first: self.shapes.len() as u32 - 1,
                 count: 1,
+                reach,
             }),
         }
+        self.is_cut = false;
     }
 
     fn push_sprite(&mut self, texture: &Texture, instance: SpriteInstance) {
-        if let Some(Batch {
-            kind: BatchKind::Sprites(last),
-            count,
-            ..
-        }) = self.batches.last_mut()
+        let reach = self.reaches(instance.rect);
+        if !self.is_cut
+            && let Some(batch) = self.batches.last_mut()
+            && let BatchKind::Sprites(last) = &batch.kind
             && last.is_same(texture)
         {
-            *count += 1;
-            self.reaches(instance.rect);
+            batch.count += 1;
+            batch.reach = union(batch.reach, reach);
             self.sprites.push(instance);
         } else {
-            self.push(BatchKind::Sprites(texture.clone()), instance);
+            let kind = BatchKind::Sprites(texture.clone());
+            self.push(kind, instance.rect, instance);
         }
     }
 
-    /// Adds a sprite in a batch of its own.
-    fn push(&mut self, kind: BatchKind, instance: SpriteInstance) {
-        self.reaches(instance.rect);
+    /// Adds a sprite that reaches as far as `rect` in a batch of its own.
+    fn push(&mut self, kind: BatchKind, rect: [f32; 4], instance: SpriteInstance) {
+        let reach = self.reaches(rect);
         self.batches.push(Batch {
             kind,
-            first: self.sprites.len(),
+            first: self.sprites.len() as u32,
             count: 1,
+            reach,
         });
         self.sprites.push(instance);
+        self.is_cut = false;
     }
 }
 

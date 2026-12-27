@@ -26,16 +26,17 @@ use crate::core::keymap::Keymap;
 use crate::core::language::language;
 use crate::core::popover::{Form, PopoverNode};
 use crate::core::recognizer::KeyPriority;
+use crate::core::redraw::Redraw;
 use crate::core::style::Condition;
 use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
 use crate::image::Surroundings;
 use crate::image::store::Images;
 use crate::platform::{
-    Button, Frame, Key, KeyEvent, MenuEntry, Metrics, Over, Panel, PanelPose, Platform, Pointer,
+    Button, Frame, Key, KeyEvent, MenuEntry, Metrics, Panel, PanelPose, Platform, Pointer,
     PointerButton, SystemAction, TextEvent, TextState, WindowEvent, WindowId,
 };
-use crate::render::{Drawer, ground, title_bar_color};
+use crate::render::{Drawer, Kept, Picture, Shows, ground, title_bar_color};
 use crate::text::TextSystem;
 
 /// Around what is in a popover, for the shadow it draws. A dialog has the system's.
@@ -52,6 +53,8 @@ pub(crate) struct Drawing {
     pub(crate) images: Images,
     /// How many times the GPU was lost.
     losses: u64,
+    /// For pictures to be made in.
+    spare: Option<Kept>,
 }
 
 impl Drawing {
@@ -61,6 +64,7 @@ impl Drawing {
             text: TextSystem::new(),
             images: Images::default(),
             losses: 0,
+            spare: None,
         }
     }
 
@@ -109,6 +113,7 @@ pub(super) struct Overlay {
     /// Its popover is only a picture any more.
     retired: bool,
     stale: bool,
+    picture: Picture,
 }
 
 /// A button or finger that is down on a node.
@@ -131,6 +136,7 @@ pub(crate) struct Window {
     pub(super) overlays: BTreeMap<usize, Overlay>,
     /// What shows is not what the tree says.
     stale: bool,
+    picture: Picture,
     /// How many times the GPU had been lost when it was last looked at.
     losses: u64,
     pub(super) pointer: Option<Point>,
@@ -213,6 +219,7 @@ impl Window {
             tree,
             overlays: BTreeMap::new(),
             stale: true,
+            picture: Picture::new(),
             losses: 0,
             pointer: None,
             hovered: None,
@@ -360,7 +367,7 @@ impl Window {
             WindowEvent::Changed(metrics) => return !own || self.change(metrics, shared),
             WindowEvent::Frame => return !own || self.frame(false, shared),
             WindowEvent::Redraw => {
-                self.tree.paint_dirty = true;
+                self.tree.touched = true;
                 return true;
             }
             WindowEvent::CloseRequested if !own => {
@@ -1152,29 +1159,39 @@ impl Window {
             self.sync_text(platform);
         }
         let paint_dirty = std::mem::take(&mut self.tree.paint_dirty);
+        let touched = std::mem::take(&mut self.tree.touched);
         self.tree.apply_focus_request(false);
         if !self.tree.apply_action_requests(false) {
             return false;
         }
-        if self.tree.paint_dirty && !self.tree.layout_dirty {
+        if (self.tree.paint_dirty || self.tree.touched) && !self.tree.layout_dirty {
             // Else the new looks would show for a frame before they are moved to.
             self.tree.animate();
         }
         self.tree.paint_dirty |= paint_dirty;
-        let caret = self.tree.focused_field().is_some() && self.tree.caret_on();
-        self.tree.paint_dirty |= std::mem::replace(&mut self.caret_shown, caret) != caret;
-        self.tree.paint_dirty |= self.tree.fade_scrollbars();
+        self.tree.touched |= touched;
+        let field = self.tree.focused_field();
+        let caret = field.is_some() && self.tree.caret_on();
+        if std::mem::replace(&mut self.caret_shown, caret) != caret {
+            match field {
+                Some(field) => self.tree.redraw(field, Redraw::CHANGED),
+                None => self.tree.paint_dirty = true,
+            }
+        }
+        self.tree.fade_scrollbars();
         let losses = shared.drawing.losses();
         if std::mem::replace(&mut self.losses, losses) != losses {
             self.tree.forget_surfaces();
             self.tree.paint_dirty = true;
+            self.forget_pictures();
         }
         if !self.tree.surfaces.is_empty()
             && let Ok((gpu, _)) = shared.drawing.open()
         {
             self.tree.ask_surfaces(&gpu.device);
         }
-        if std::mem::take(&mut self.tree.paint_dirty) {
+        let all = std::mem::take(&mut self.tree.paint_dirty);
+        if std::mem::take(&mut self.tree.touched) || all {
             self.sync_cursor(platform);
             self.stale = true;
             for overlay in self.overlays.values_mut() {
@@ -1185,76 +1202,163 @@ impl Window {
             self.sync_menus(platform);
         }
         if platform.has_screen() {
-            self.draw(with_window, shared);
+            self.draw(all, with_window, shared);
         }
+        self.tree.drawn();
         true
     }
 
-    fn draw(&mut self, with_window: bool, shared: &mut Shared) {
+    fn forget_pictures(&mut self) {
+        self.picture.forget();
+        for overlay in self.overlays.values_mut() {
+            overlay.picture.forget();
+        }
+    }
+
+    /// Draws what is stale. Unless it is `all`, only what is to be drawn again changed.
+    fn draw(&mut self, all: bool, with_window: bool, shared: &mut Shared) {
         let any = self.stale || self.overlays.values().any(|overlay| overlay.stale);
-        if !any || self.tree.metrics.scale <= 0.0 {
+        if !any {
             return;
         }
+        if self.tree.metrics.scale <= 0.0 {
+            self.forget_pictures();
+            return;
+        }
+        let mut spare = shared.drawing.spare.take();
         let (gpu, text) = match shared.drawing.open() {
             Ok(opened) => opened,
             Err(e) => {
                 eprintln!("[lorius] no GPU to draw with: {e}");
                 self.stale = false;
+                self.forget_pictures();
                 return;
             }
         };
-        let scale = self.tree.metrics.scale;
-        let mut put = |surface, with_window, clear, make: &dyn Fn(&mut Drawer) -> Canvas| {
-            let (drawn, frames) = (text.begin_frame(), self.tree.surface_frames());
-            let finished = Box::new(move || {
+        let tree = &self.tree;
+        let mut put = |surface, with_window, picture: &mut Picture, shows: Shows| {
+            let (drawn, frames) = (text.begin_frame(), tree.surface_frames());
+            let finished: Box<dyn FnOnce() + Send> = Box::new(move || {
                 drop(frames);
                 drawn();
             });
-            self.tree.images.begin_frame();
+            tree.images.begin_frame();
             let mut drawer = Drawer {
-                tree: &self.tree,
+                tree,
                 text: &mut *text,
                 device: &gpu.device,
             };
-            let mut record = |commands: &mut Commands, target: &Texture, over: Over| {
-                let mut canvas = make(&mut drawer);
-                over(&mut canvas, title_bar_color(&self.tree));
-                gpu.renderer.draw(commands, target, Some(clear), &canvas)
+            let over = |canvas: &mut Canvas| {
+                let ink = title_bar_color(tree);
+                shared.platform.draw_over(surface, &gpu.device, canvas, ink);
+            };
+            picture.update(&mut drawer, &shows, &over, all, &mut spare);
+            if !picture.is_new() {
+                finished();
+                return true;
+            }
+            let mut record = |commands: &mut Commands, target: &Texture, held: u64| {
+                picture.draw(&gpu.renderer, commands, target, held)
             };
             let frame = Frame {
                 with_window,
                 finished,
+                number: picture.number(),
+                changed: picture.changed(),
                 record: &mut record,
             };
-            let shown = shared.platform.draw(surface, &gpu.device, frame);
-            shown.unwrap_or_else(|e| {
-                eprintln!("[lorius] draw: {e}");
-                true
-            })
+            match shared.platform.draw(surface, &gpu.device, frame) {
+                Ok(shown) => {
+                    if shown {
+                        picture.has_shown();
+                    }
+                    shown
+                }
+                Err(e) => {
+                    eprintln!("[lorius] draw: {e}");
+                    picture.forget();
+                    true
+                }
+            }
         };
         if self.stale {
-            let clear = ground(self.tree.metrics.appearance);
-            let shown = put(self.id, with_window, clear, &|drawer| drawer.window(scale));
-            self.stale = !shown;
+            let shows = Self::shows(tree, None);
+            self.stale = !put(self.id, with_window, &mut self.picture, shows);
         }
         for (&popover, overlay) in &mut self.overlays {
             if !overlay.stale {
                 continue;
             }
-            let from = Point {
-                x: overlay.frame.x,
-                y: overlay.frame.y,
+            let shows = Self::shows(tree, Some((popover, overlay)));
+            overlay.stale = !put(overlay.id, false, &mut overlay.picture, shows);
+        }
+        shared.drawing.spare = spare;
+    }
+
+    /// What is in the window, or in the `overlay` of a popover.
+    fn shows(tree: &Tree, overlay: Option<(usize, &Overlay)>) -> Shows {
+        let ground = ground(tree.metrics.appearance);
+        let Some((popover, overlay)) = overlay else {
+            return Shows {
+                root: tree.root,
+                from: Point::default(),
+                size: tree.metrics.size,
+                ground,
+                is_window: true,
             };
-            let clear = if overlay.dialog {
-                ground(self.tree.metrics.appearance)
+        };
+        let frame = overlay.frame;
+        Shows {
+            root: Some(popover),
+            from: Point {
+                x: frame.x,
+                y: frame.y,
+            },
+            size: frame.size(),
+            ground: if overlay.dialog {
+                ground
             } else {
                 Color::TRANSPARENT
-            };
-            let shown = put(overlay.id, false, clear, &|drawer| {
-                drawer.popover(popover, from, scale)
-            });
-            overlay.stale = !shown;
+            },
+            is_window: false,
         }
+    }
+
+    /// Whether something has yet to show.
+    #[cfg(all(test, feature = "automation"))]
+    pub(crate) fn is_stale(&self) -> bool {
+        let tree = &self.tree;
+        tree.layout_dirty
+            || tree.paint_dirty
+            || tree.touched
+            || self.stale
+            || self.overlays.values().any(|overlay| overlay.stale)
+    }
+
+    /// The pixels of the window or its panel `surface`, had it never been drawn before.
+    #[cfg(all(test, feature = "automation"))]
+    pub(crate) fn drawn_anew(&self, surface: WindowId, drawing: &mut Drawing) -> Vec<u8> {
+        let overlay = self.overlays.iter().find(|(_, o)| o.id == surface);
+        let shows = Self::shows(&self.tree, overlay.map(|(&popover, o)| (popover, o)));
+        let (gpu, text) = drawing.open().unwrap();
+        let finished = text.begin_frame();
+        let mut drawer = Drawer {
+            tree: &self.tree,
+            text,
+            device: &gpu.device,
+        };
+        let mut picture = Picture::new();
+        picture.update(&mut drawer, &shows, &|_| {}, true, &mut None);
+        let pixels = |length: f32| (length * self.tree.metrics.scale).round() as u32;
+        let (width, height) = (pixels(shows.size.width), pixels(shows.size.height));
+        let format = lorius_gfx::TextureFormat::Target;
+        let target = gpu.device.texture(width, height, format).unwrap();
+        let mut commands = gpu.device.commands().unwrap();
+        let drawn = picture.draw(&gpu.renderer, &mut commands, &target, 0);
+        drawn.unwrap();
+        commands.commit_and_wait().unwrap();
+        finished();
+        target.read()
     }
 
     #[cfg(all(test, feature = "automation"))]
@@ -1427,6 +1531,7 @@ impl Window {
                         title: title.cloned(),
                         retired: false,
                         stale: true,
+                        picture: Picture::new(),
                     }
                 }
             };

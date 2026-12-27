@@ -7,10 +7,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lorius_gfx::{
-    Alpha, Border, Canvas, Color, Corners, Device, Filter, ImageStyle, LayerStyle, Point, Rect,
-    Shadow, Shape, Size, Texture,
+    Alpha, Border, Canvas, Color, Corners, Device, Filter, ImageStyle, Point, Rect, Shadow, Shape,
+    Size, Texture,
 };
 
+use super::picture::Log;
 use crate::core::style::{Icon, TextStyle};
 use crate::image::pixels::LONGEST;
 use crate::image::store::{Entry, Images, Showing, Textures};
@@ -36,6 +37,7 @@ pub struct Painter<'a> {
     pub(super) surroundings: Surroundings,
     /// What was drawn of them since the node began.
     pub(super) showing: &'a RefCell<Vec<Showing>>,
+    pub(super) log: Option<&'a mut Log>,
     /// Of what is drawn, in the picture.
     pub(super) origin: Point,
     pub(super) opacity: f32,
@@ -241,7 +243,7 @@ impl Painter<'_> {
         let rect = self.moved(rect);
         let (text, device) = (&mut *self.text, self.device);
         let (images, showing) = (self.images, self.showing);
-        let surroundings = self.surroundings;
+        let (surroundings, log) = (self.surroundings, self.log.as_deref_mut());
         let (origin, opacity) = (self.origin, self.opacity);
         self.canvas.clip(rect, radius, |canvas| {
             draw(&mut Painter {
@@ -251,36 +253,11 @@ impl Painter<'_> {
                 images,
                 surroundings,
                 showing,
+                log,
                 origin,
                 opacity,
             })
         })
-    }
-
-    pub(super) fn layer(&mut self, style: &LayerStyle, draw: impl FnOnce(&mut Painter)) {
-        let style = LayerStyle {
-            pivot: Point {
-                x: style.pivot.x + self.origin.x,
-                y: style.pivot.y + self.origin.y,
-            },
-            ..*style
-        };
-        let (text, device) = (&mut *self.text, self.device);
-        let (images, showing) = (self.images, self.showing);
-        let surroundings = self.surroundings;
-        let (origin, opacity) = (self.origin, self.opacity);
-        self.canvas.layer(&style, |canvas| {
-            draw(&mut Painter {
-                canvas,
-                text,
-                device,
-                images,
-                surroundings,
-                showing,
-                origin,
-                opacity,
-            });
-        });
     }
 
     /// Text in one line for each of its own, the first with its top left at `at`.

@@ -658,9 +658,14 @@ With the feature `media-interposer`, on macOS and Windows, `flow_source(domain, 
 
 ## Drawing
 
-`canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text, `Painter::icon` icons, and `Painter::picture` [images](#images).
+`canvas` calls its function with a `Painter`, whose origin is the top left of the element. It is drawn again when its view runs, and as its place, its size or the clips around it change. What the function reads by itself, such as a `Cell`, does not have it called when that changes. What it can draw is in [gfx.md](gfx.md); `Painter::text` adds text, `Painter::icon` icons, and `Painter::picture` [images](#images).
 
-Windows draw only when something changed or moves.
+Windows draw only when something changed or moves, and only where it did:
+
+- Each window, menus and dialogs included, keeps the commands it was last drawn with. An element that looks the same is not visited for the next picture; its commands are taken over.
+- The commands that differ tell where the picture does. The GPU draws only there, in a few boxes, or everywhere if these take more than half of the window. So what scrolls all of a window gains nothing.
+- What fades, scales or turns is drawn once into a texture of its own, which is kept until the motion ends as long as only the motion changes it.
+- What a `surface` shows, and a `canvas` whose view ran, is always drawn.
 
 ## Structure
 
