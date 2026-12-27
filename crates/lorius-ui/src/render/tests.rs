@@ -244,6 +244,35 @@ fn a_canvas_is_drawn_once_for_each_view() {
 }
 
 #[test]
+fn what_is_transformed_shows_as_when_all_is_drawn() {
+    let mut test = show(|value, _| {
+        let turned = transformed(
+            row([
+                text(if value % 2 == 0 { "even" } else { "odd" }).into_element(),
+                square(BLUE).into_element(),
+                transformed(going()).scale(0.5).into_element(),
+            ])
+            .gap(2.0),
+        );
+        column([
+            row([
+                turned.clone().rotate(90.0 * value as f32).into_element(),
+                turned.scale_xy(-0.7, 0.7).rotate(20.0).into_element(),
+            ])
+            .into_element(),
+            square(RED).width(value as f32 * 5.0).into_element(),
+        ])
+        .padding(value as f32 / 3.0)
+        .into_element()
+    });
+    for value in 1..6 {
+        test.set(value);
+        test.frames(3);
+    }
+    assert!(test.taken() > 15, "{}", test.taken());
+}
+
+#[test]
 fn a_surface_shows_anew_where_it_is() {
     let sender = surface_sender();
     let shown = Rc::clone(&sender);

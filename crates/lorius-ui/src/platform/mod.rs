@@ -37,6 +37,7 @@ use crate::core::events::DragPhase;
 use crate::core::geometry::{RectExt, SafeArea};
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::Icon;
+use crate::core::transform::Mapping;
 use crate::files::picker::PickerOptions;
 use crate::text::lines::{Lines, Spot};
 
@@ -530,8 +531,9 @@ pub(crate) struct TextState {
 #[derive(Debug, Clone)]
 pub(crate) struct TextPlace {
     pub(crate) lines: Rc<Lines>,
-    /// Of the first line.
+    /// Of the first line, before the mapping.
     pub(crate) origin: Point,
+    pub(crate) mapping: Mapping,
     /// The part of the window the text shows in.
     pub(crate) shown: Rect,
 }
@@ -540,6 +542,7 @@ impl PartialEq for TextPlace {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.lines, &other.lines)
             && self.origin == other.origin
+            && self.mapping == other.mapping
             && self.shown == other.shown
     }
 }
@@ -554,15 +557,22 @@ impl TextState {
     /// The boxes of `range`, one for each line, each with the end of what it holds; for an empty
     /// one that of a caret.
     pub(crate) fn boxes(&self, range: &Range<usize>) -> Vec<(Rect, usize)> {
-        let Some(TextPlace { lines, origin, .. }) = self.placed() else {
+        let Some(TextPlace {
+            lines,
+            origin,
+            mapping,
+            ..
+        }) = self.placed()
+        else {
             return vec![(self.caret, range.end)];
         };
+        let placed = |rect: Rect| mapping.rect(rect.moved(*origin));
         if range.is_empty() {
             let caret = lines.caret(Spot::at(range.start));
-            return vec![(caret.moved(*origin), range.end)];
+            return vec![(placed(caret), range.end)];
         }
         let boxes = lines.boxes(range.clone());
-        let boxes = boxes.map(|(rect, end)| (rect.moved(*origin), end));
+        let boxes = boxes.map(|(rect, end)| (placed(rect), end));
         boxes.collect()
     }
 
@@ -580,11 +590,13 @@ impl TextState {
         let TextPlace {
             lines,
             origin,
+            mapping,
             shown,
         } = self.placed()?;
+        let at = mapping.inverse().point(point);
         let inside = Point {
-            x: point.x - origin.x,
-            y: point.y - origin.y,
+            x: at.x - origin.x,
+            y: at.y - origin.y,
         };
         shown.contains(point).then(|| lines.spot_at(inside).at)
     }

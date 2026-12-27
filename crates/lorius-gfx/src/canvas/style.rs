@@ -186,6 +186,19 @@ impl Default for LayerStyle {
     }
 }
 
+/// Where a [`Layer`](crate::Layer) that has a scale of its own goes: scaled, then turned, with
+/// `from` of it at `to`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerPlace {
+    /// In points of the layer.
+    pub from: Point,
+    pub to: Point,
+    /// Across and down, of the points of the layer. A negative one mirrors it.
+    pub scale: [f32; 2],
+    /// In degrees, clockwise.
+    pub rotation: f32,
+}
+
 /// How a texture's colors relate to its alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Alpha {

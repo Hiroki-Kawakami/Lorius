@@ -130,8 +130,10 @@ impl Tree {
                 Direction::Row => (own.height, own.max_height),
                 Direction::Column => (own.width, own.max_width),
             };
-            let sized =
-                fixed.is_some() || max.is_some() || own.aspect_ratio.is_some() || node.keeps_size();
+            let sized = fixed.is_some()
+                || max.is_some()
+                || own.aspect_ratio.is_some()
+                || self.keeps_size(child);
             sides
                 | match own.align_self.or(layout.align).unwrap_or_default() {
                     Align::Stretch if !sized => cross_start | cross_end,

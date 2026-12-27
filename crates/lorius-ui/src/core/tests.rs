@@ -259,6 +259,110 @@ fn padding_keeps_the_safe_area_from_those_inside() {
     assert_eq!(test.node("in").padding, Insets::xy(0.0, 8.0));
 }
 
+#[test]
+fn what_is_turned_takes_the_room_it_shows_in() {
+    let test = Test::new(200.0, 100.0, |_, _| {
+        let turned = |label: &str, degrees| {
+            transformed(boxed("in", 30.0, 10.0))
+                .rotate(degrees)
+                .label(label)
+        };
+        row([
+            turned("quarter", 90.0),
+            turned("half", -180.0),
+            turned("eighth", 45.0),
+            transformed(boxed("in", 30.0, 10.0))
+                .scale_xy(-2.0, 0.5)
+                .padding(3.0)
+                .label("scaled"),
+        ])
+        .align(Align::Start)
+    });
+    let size = |label: &str| test.frame(label).size();
+    let of = |width, height| Size { width, height };
+    assert_eq!(size("quarter"), of(10.0, 30.0));
+    assert_eq!(size("half"), of(30.0, 10.0));
+    let Size { width, height } = size("eighth");
+    assert!((width - 28.284).abs() < 0.01 && (height - 28.284).abs() < 0.01);
+    assert_eq!(size("scaled"), of(66.0, 11.0));
+}
+
+#[test]
+fn what_is_turned_by_quarters_has_the_room_as_seen_from_inside() {
+    let mut test = Test::new(100.0, 40.0, |value, _| {
+        row([
+            transformed(words("one two three"))
+                .rotate(90.0)
+                .label("text"),
+            transformed(row([]).label("wide"))
+                .rotate(90.0 * value as f32)
+                .scale(0.5)
+                .grow(1.0),
+        ])
+    });
+    assert_eq!(
+        test.frame("text").width,
+        24.0,
+        "two lines beside each other"
+    );
+    assert_eq!(test.frame("one two three").width, 40.0);
+    let size = |test: &Test| test.frame("wide").size();
+    let (width, height) = (152.0, 80.0);
+    assert_eq!(size(&test), Size { width, height });
+    test.set(1);
+    let turned = Size {
+        width: height,
+        height: width,
+    };
+    assert_eq!(size(&test), turned);
+}
+
+#[test]
+fn the_safe_area_turns_with_what_reaches_it() {
+    let mut test = Test::new(100.0, 100.0, |value, _| {
+        transformed(row([]).label("in").safe_area())
+            .rotate(45.0 * value as f32)
+            .scale(2.0)
+    });
+    test.cover(SafeArea {
+        hidden: Insets {
+            top: 10.0,
+            left: 6.0,
+            ..Insets::ZERO
+        },
+        margin: Insets::ZERO,
+    });
+    let padding = |top, right, bottom, left| Insets {
+        top,
+        right,
+        bottom,
+        left,
+    };
+    assert_eq!(test.node("in").padding, padding(5.0, 0.0, 0.0, 3.0));
+    test.set(2);
+    assert_eq!(test.node("in").padding, padding(0.0, 0.0, 3.0, 5.0));
+    test.set(1);
+    assert_eq!(test.node("in").padding, Insets::ZERO);
+}
+
+#[test]
+fn the_caret_is_told_where_it_shows() {
+    let mut test = Test::new(100.0, 100.0, |_, _| {
+        row([transformed(text_input("").label("field").size(60.0, 20.0)).rotate(90.0)])
+            .align(Align::Start)
+    });
+    let mut nodes = test.tree.nodes.iter();
+    let is_field = |node: &crate::core::tree::Node| node.label.as_deref() == Some("field");
+    let field = nodes.position(|node| node.as_ref().is_some_and(is_field));
+    test.tree.set_focus(field, true);
+    test.settle();
+    let state = test.tree.text_state().unwrap();
+    assert!(state.caret.width > state.caret.height, "{:?}", state.caret);
+    assert!(state.caret.y < 10.0, "{:?}", state.caret);
+    let (boxes, _) = state.boxes(&(0..0))[0];
+    assert!(boxes.width > boxes.height, "{boxes:?}");
+}
+
 /// Counts how often each is made and viewed.
 struct Counted {
     name: &'static str,

@@ -616,7 +616,7 @@ impl Operator<'_> {
         if shown.is_empty() {
             return Err(format!("{} does not show", item.line()));
         }
-        let at = shown.center();
+        let at = tree.mapping_of(node).point(shown.center());
         let path = tree.path_at(at);
         if !path.contains(&node) {
             let over = path.iter().rev().find_map(|&i| {

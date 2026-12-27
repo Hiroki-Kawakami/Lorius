@@ -74,6 +74,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `collection` | scrolls [many items](#collections), building only those near the view |
 | `popover`, `popover_at` | over the window |
 | `split` | [regions](#splits) with lines between them that can be moved |
+| `transformed` | one element, [scaled and turned](#scaled-and-turned) |
 | `arranged` | children placed by an `Arrange` of one's own |
 | `title_bar` | stands for the title bar of a window |
 | `component` | another component |
@@ -253,6 +254,25 @@ Sizes are in points. Lines work as in CSS flexbox, with these differences:
 - `absolute` places an element over the content box of its parent.
 
 An `Arrange` measures its children and places them by itself.
+
+### Scaled and turned
+
+`transformed` shows an element scaled and then turned, and takes the room that this fills:
+
+```rust
+transformed(label).rotate(90.0)
+transformed(preview).scale(0.5)
+transformed(photo).scale_xy(-1.0, 1.0)
+```
+
+- `rotate` is in degrees, clockwise. A negative scale mirrors.
+- What is set on the element inside counts before it is scaled and turned; what is set on `transformed` counts after, so its `width` is that on the screen and its background does not turn.
+- Turned by quarters, the element inside has the room of the box as seen from inside: at 90 degrees its width is the height of the box, and at half the scale it has twice the room. Text wraps to that, and the element fills it.
+- At other angles there is no such room. The element is as large as it wants to be, in the middle of the box around its corners.
+- Clicks, drags, scrolling and selecting text work where and in the direction they show. `on_drag` and gesture recognizers get positions and distances as seen from inside the element; the position of a `Click` is in the window, as everywhere. Menus and popovers open beside where their anchor shows, upright and at their own scale.
+- What is drawn is as sharp as without it when turned by quarters, at any scale that is the same in both directions. Otherwise it is filtered.
+- `safe_area` works turned by quarters, on the side that reaches the edge. At other angles nothing inside is padded.
+- A change shows at once. To have only the look of an element move, and not its place, see [Motion](#motion).
 
 ### Splits
 
@@ -769,6 +789,7 @@ Windows draw only when something changed or moves, and only where it did:
 - Each window, menus and dialogs included, keeps the commands it was last drawn with. An element that looks the same is not visited for the next picture; its commands are taken over. The room to make the next picture in is shared by all windows, and let go of when nothing was drawn for a second.
 - The commands that differ tell where the picture does. The GPU draws only there, in a few boxes, or everywhere if these take more than half of the window. So what scrolls all of a window gains nothing.
 - What fades, scales or turns is drawn once into a texture of its own, which is kept until the motion ends as long as only the motion changes it.
+- What is in a `transformed` has such a texture too, and is drawn again as a whole when anything in it changes, each `canvas` included.
 - What a `surface` shows, and a `canvas` whose view ran, is always drawn.
 
 ## Structure

@@ -251,7 +251,7 @@ impl Window {
             (Gesture::SlideStart, Some(Doing::Undecided | Doing::Held)) => self.decide(),
             (Gesture::Slide(by), Some(Doing::Scrolling { scroller })) => {
                 if self.tree.is_live(scroller) {
-                    self.tree.scroll_node(scroller, by);
+                    self.tree.scroll_along_with(scroller, by);
                 }
             }
             (Gesture::SlideEnd(speed), Some(Doing::Scrolling { scroller })) => {
@@ -261,7 +261,7 @@ impl Window {
                 let moved = self.glide.as_mut().is_some_and(|glide| {
                     self.tree.is_live(glide.scroller)
                         && self.tree.node(glide.scroller).scroll.turns == glide.turns
-                        && self.tree.scroll_node(glide.scroller, by)
+                        && self.tree.scroll_along_with(glide.scroller, by)
                 });
                 if moved && let Some(glide) = &mut self.glide {
                     glide.turns = self.tree.node(glide.scroller).scroll.turns;
@@ -290,22 +290,21 @@ impl Window {
             return;
         };
         let (from, at) = (finger.down.pointer.position, finger.at);
-        let (x, y) = (at.x - from.x, at.y - from.y);
-        let toward = if x.abs() >= y.abs() {
-            Direction::Row
-        } else {
-            Direction::Column
+        let way = Point {
+            x: at.x - from.x,
+            y: at.y - from.y,
         };
         let pressed = self.pressed.as_ref().map(|press| press.node);
         let pressed = pressed.filter(|&node| self.tree.is_live(node));
         let drags = pressed.is_some_and(|node| {
             let on = &self.tree.node(node).on;
+            let toward = Direction::of(self.tree.way_at(node, way));
             on.on_drag.is_some() && on.drag_along == Some(toward)
         });
         let start = pressed.or_else(|| self.tree.path_at(from).last().copied());
         let scroller = start
             .filter(|_| !drags)
-            .and_then(|start| self.tree.scroller_along(start, toward, Point { x, y }));
+            .and_then(|start| self.tree.scroller_along(start, way));
         let doing = match scroller {
             Some(scroller) => Doing::Scrolling { scroller },
             None => Doing::Pressing,
@@ -491,7 +490,7 @@ impl Window {
             speed.x *= left;
             speed.y *= left;
             *at = now;
-            let moved = self.tree.scroll_node(scroller, by);
+            let moved = self.tree.scroll_along_with(scroller, by);
             glide.turns = self.tree.node(scroller).scroll.turns;
             !moved || speed.x.hypot(speed.y) < GLIDE_TO
         });

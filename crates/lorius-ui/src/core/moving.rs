@@ -41,6 +41,10 @@ impl Node {
     /// Where what is in it starts, in the window, or would if nothing had come or gone before
     /// what stayed in view.
     pub(crate) fn content_origin(&self) -> Point {
+        if self.transform().is_some() {
+            // The middle is what stays in place in there.
+            return self.frame.inset(self.padding).center();
+        }
         let scroll = &self.scroll;
         Point {
             x: self.frame.x - scroll.offset.x + scroll.shift.x,
@@ -94,13 +98,21 @@ impl Tree {
         let source = self.source_of(index, around.source);
         let node = self.node(index);
         let condition = node.look_condition(source);
+        // What is transformed has nowhere to go in there.
+        let transformed = node.transform().and(node.children.first());
+        let transformed = transformed.map(|&content| self.node(content).frame);
         let inside = Around {
-            origin: match node.kind {
-                NodeKind::Component(_) => around.origin,
+            origin: match (&node.kind, transformed) {
+                (NodeKind::Component(_), _) => around.origin,
+                (_, Some(frame)) => Point {
+                    x: frame.x,
+                    y: frame.y,
+                },
                 _ => node.content_origin(),
             },
-            room: match node.kind {
-                NodeKind::Component(_) => around.room,
+            room: match (&node.kind, transformed) {
+                (NodeKind::Component(_), _) => around.room,
+                (_, Some(frame)) => frame.size(),
                 _ => node.frame.inset(node.padding).size(),
             },
             source: if node.on.state_source {

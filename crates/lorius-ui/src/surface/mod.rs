@@ -210,13 +210,14 @@ impl Tree {
     /// Has surfaces show what their sources have for this frame, which is on the screen
     /// `until_shown` from now.
     pub(crate) fn ask_surfaces(&mut self, device: &Device, until_shown: Duration) {
-        let (scale, time) = (self.metrics.scale, self.now);
+        let time = self.now;
         for at in 0..self.surfaces.len() {
             let index = self.surfaces[at];
             let mut around = std::iter::successors(Some(index), |&i| self.node(i).parent);
             if !self.is_live(index) || around.any(|i| self.is_hidden(i)) {
                 continue;
             }
+            let scale = self.scale_at(index);
             let node = self.node_mut(index);
             let size = pixels(node.frame.inset(node.padding), scale);
             let NodeKind::Surface(surface) = &mut node.kind else {
@@ -240,7 +241,8 @@ impl Tree {
         }
     }
 
-    /// The place `at` of the window on what surface `index` shows, in pixels of that.
+    /// The place `at`, which is as the frame of surface `index`, on what that shows, in pixels of
+    /// it.
     pub(crate) fn picture_point(&self, index: usize, at: Point) -> Option<Point> {
         let node = self.node(index);
         let NodeKind::Surface(surface) = &node.kind else {
@@ -249,7 +251,7 @@ impl Tree {
         let (textures, _) = surface.shown.as_ref()?.picture()?;
         let texture = textures.first();
         let (width, height) = (texture.width() as f32, texture.height() as f32);
-        let scale = self.metrics.scale;
+        let scale = self.scale_at(index);
         let size = Size {
             width: width / scale,
             height: height / scale,

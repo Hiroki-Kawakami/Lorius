@@ -10,7 +10,8 @@ use std::ops::Range;
 
 use lorius_gfx::gpu::Commands;
 use lorius_gfx::{
-    Area, Canvas, Clip, Color, Layer, LayerStyle, Point, Position, Renderer, Result, Size, Texture,
+    Area, Canvas, Clip, Color, Layer, LayerPlace, LayerStyle, Point, Position, Renderer, Result,
+    Size, Texture,
 };
 
 use super::{Drawer, Inherited, Painter, draw_rest, visit};
@@ -88,6 +89,8 @@ pub(super) struct LayerKey {
     pub(super) size: Option<Size>,
     pub(super) inherited: Inherited,
     pub(super) origin: Point,
+    /// How much larger than around it things are drawn in it, if it is of what is transformed.
+    pub(super) density: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -324,9 +327,52 @@ impl Painter<'_> {
             },
             ..*style
         };
-        let scale = self.scale();
+        let (scale, origin) = (self.scale(), self.origin);
+        let put = |canvas: &mut Canvas, layer: &Layer, by| canvas.put_layer(layer, &style, by);
+        self.kept_layer(scale, origin, Some(key), redraw, put, draw);
+    }
+
+    /// Draws what `draw` does, with `from` at the top left, as one picture that goes to `place`
+    /// and is drawn `density` times as fine. With a `key` it is taken over as a
+    /// [`layer`](Self::layer) is.
+    pub(super) fn transformed(
+        &mut self,
+        from: Point,
+        place: &LayerPlace,
+        density: f32,
+        key: Option<LayerKey>,
+        redraw: Redraw,
+        draw: impl FnOnce(&mut Painter),
+    ) {
+        let place = LayerPlace {
+            to: Point {
+                x: place.to.x + self.origin.x,
+                y: place.to.y + self.origin.y,
+            },
+            ..*place
+        };
+        let origin = Point {
+            x: -from.x,
+            y: -from.y,
+        };
+        let put = |canvas: &mut Canvas, layer: &Layer, _| canvas.place_layer(layer, &place);
+        self.kept_layer(self.scale() * density, origin, key, redraw, put, draw);
+    }
+
+    /// Has `put` put what `draw` draws, at `scale` and moved by `origin`, or the same from before
+    /// and how many pixels that moved since.
+    fn kept_layer(
+        &mut self,
+        scale: f32,
+        origin: Point,
+        key: Option<LayerKey>,
+        redraw: Redraw,
+        put: impl Fn(&mut Canvas, &Layer, [i32; 2]),
+        draw: impl FnOnce(&mut Painter),
+    ) {
         let mut before = None;
-        if let Some(log) = self.log.as_deref_mut()
+        if let Some(key) = &key
+            && let Some(log) = self.log.as_deref_mut()
             && let Some(open) = log.open.last()
         {
             log.records[open.record].is_layer = true;
@@ -341,10 +387,10 @@ impl Painter<'_> {
                 !log.all && !redraw.any_of(Redraw::WITHIN | Redraw::CHANGED | Redraw::RENEWED);
             if stays
                 && let Some((kept, rows)) = &before
-                && let Some(by) = kept.key.moved_to(&key, scale)
+                && let Some(by) = kept.key.moved_to(key, scale)
                 && let Some(old) = &log.old
             {
-                self.canvas.put_layer(&kept.layer, &style, by);
+                put(self.canvas, &kept.layer, by);
                 self.text.add_rows(&old.rows[rows.clone()]);
                 log.layers.push(kept.clone());
                 return;
@@ -359,7 +405,7 @@ impl Painter<'_> {
             surroundings: self.surroundings,
             showing: self.showing,
             log: None,
-            origin: self.origin,
+            origin,
             opacity: self.opacity,
         });
         let mut layer = Layer::new(inner);
@@ -369,8 +415,8 @@ impl Painter<'_> {
         {
             layer = kept.layer;
         }
-        self.canvas.put_layer(&layer, &style, [0, 0]);
-        if let Some(log) = self.log.as_deref_mut() {
+        put(self.canvas, &layer, [0, 0]);
+        if let Some((log, key)) = self.log.as_deref_mut().zip(key) {
             log.layers.push(KeptLayer { key, layer });
         }
     }
@@ -386,6 +432,7 @@ impl LayerKey {
         let whole = by.iter().all(|by| (by - by.round()).abs() < 0.001);
         let alike = whole
             && self.size == other.size
+            && self.density == other.density
             && self.inherited == other.inherited
             && self.visual == other.visual;
         alike.then(|| by.map(|by| by.round() as i32))

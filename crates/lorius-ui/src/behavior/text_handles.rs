@@ -13,9 +13,10 @@ use crate::text::lines::Spot;
 
 pub(crate) const HANDLE_RADIUS: f32 = 6.0;
 
-/// An end of the selected text, and the handle below it.
+/// An end of the selected text, and the handle below it, as the frame of `node` is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Handle {
+    pub(crate) node: usize,
     pub(crate) starts: bool,
     pub(crate) x: f32,
     /// Of the text.
@@ -69,6 +70,7 @@ impl Tree {
             && shown.y <= middle
             && middle <= shown.y + shown.height;
         shows.then_some(Handle {
+            node: index,
             starts,
             x: caret.x,
             top: caret.y,
@@ -81,17 +83,27 @@ impl Tree {
     pub(crate) fn grab_handle(&mut self, point: Point) -> Option<(usize, Point)> {
         let (index, handles) = self.handles()?;
         let away = |handle: &Handle| {
-            let circle = handle.circle().center();
+            let circle = self.mapping_of(handle.node).rect(handle.circle());
+            let circle = circle.center();
             (circle.x - point.x).hypot(circle.y - point.y)
+        };
+        let reaches = |handle: &Handle| {
+            let mapping = self.mapping_of(handle.node);
+            let point = mapping.inverse().point(point);
+            touch_area(handle.circle(), mapping.scale()).contains(point)
         };
         let grabbed = handles
             .into_iter()
-            .filter(|handle| touch_area(handle.circle()).contains(point))
+            .filter(reaches)
             .min_by(|a, b| away(a).total_cmp(&away(b)))?;
+        let end = self.mapping_of(grabbed.node).point(Point {
+            x: grabbed.x,
+            y: (grabbed.top + grabbed.bottom) / 2.0,
+        });
         self.take_end(index, grabbed.starts);
         let by = Point {
-            x: grabbed.x - point.x,
-            y: (grabbed.top + grabbed.bottom) / 2.0 - point.y,
+            x: end.x - point.x,
+            y: end.y - point.y,
         };
         Some((index, by))
     }

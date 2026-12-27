@@ -18,8 +18,8 @@ pub mod os;
 
 pub use canvas::{
     Alpha, Area, Border, Canvas, Chroma, ChromaSiting, Clip, Fill, Filter, ImageStyle, Layer,
-    LayerStyle, LinearGradient, Position, Renderer, Shadow, Shape, Yuv, YuvMatrix, YuvRange,
-    YuvTextures,
+    LayerPlace, LayerStyle, LinearGradient, Position, Renderer, Shadow, Shape, Yuv, YuvMatrix,
+    YuvRange, YuvTextures,
 };
 pub use color::Color;
 pub use error::{Error, Result};

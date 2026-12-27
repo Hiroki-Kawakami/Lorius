@@ -675,6 +675,7 @@ impl Window {
         let node = self.tree.node(press.node);
         let handler = node.on.on_drag.clone()?;
         let frame = node.frame;
+        let at = self.tree.point_at(press.node, at);
         let drag = Drag {
             phase,
             pointer: press.down.pointer.kind,
@@ -1707,8 +1708,7 @@ impl Window {
             };
             state.caret = state.caret.moved(by);
             if let Some(place) = &mut state.place {
-                place.origin.x += by.x;
-                place.origin.y += by.y;
+                place.mapping = place.mapping.moved(by);
                 place.shown = place.shown.moved(by);
             }
             state

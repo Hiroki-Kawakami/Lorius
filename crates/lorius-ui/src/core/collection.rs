@@ -788,6 +788,7 @@ impl Tree {
         let &last = path.last()?;
         let collection = self.collection_of(last).filter(|c| c.takes_items())?;
         let node = self.node(last);
+        let at = self.point_at(last, at);
         let near = Rect::new(
             at.x - node.frame.x - node.padding.left + node.scroll.offset.x - NEAR,
             at.y - node.frame.y - node.padding.top + node.scroll.offset.y - NEAR,

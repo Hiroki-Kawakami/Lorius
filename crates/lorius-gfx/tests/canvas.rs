@@ -11,9 +11,9 @@ use std::time::Duration;
 use common::{Gpu, assert_golden};
 use lorius_gfx::gpu::level_size;
 use lorius_gfx::{
-    Alpha, Border, Canvas, Chroma, ChromaSiting, Color, Corners, Fill, Filter, ImageStyle,
-    LayerStyle, LinearGradient, Point, Rect, Shadow, Shape, Texture, TextureFormat, Yuv, YuvMatrix,
-    YuvRange, YuvTextures,
+    Alpha, Border, Canvas, Chroma, ChromaSiting, Color, Corners, Fill, Filter, ImageStyle, Layer,
+    LayerPlace, LayerStyle, LinearGradient, Point, Rect, Shadow, Shape, Texture, TextureFormat,
+    Yuv, YuvMatrix, YuvRange, YuvTextures,
 };
 
 const DARK: Color = Color::rgb(0x1b1d1f);
@@ -633,5 +633,58 @@ fn a_layer_that_changes_nothing_is_as_without_it() {
         let (a, b) = (plain.at(x, y), layered.at(x, y));
         let near = a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
         assert!(near, "at ({x}, {y}): {b:?} instead of {a:?}");
+    }
+}
+
+#[test]
+fn a_layer_turned_by_quarters_keeps_its_pixels() {
+    let gpu = Gpu::new();
+    // Of 1.5 pixels for each point, half as large on a canvas of 3.
+    let mut inner = Canvas::new(1.5);
+    let shape = Shape {
+        radius: Corners {
+            top_left: 6.0,
+            ..Corners::SQUARE
+        },
+        fill: LinearGradient::new(30.0, &[(0.0, BLUE), (1.0, WHITE)]).into(),
+        border: border(1.0, WHITE),
+    };
+    inner.shape(Rect::new(0.0, 0.0, 20.0, 12.0), &shape);
+    inner.shape(Rect::new(3.0, 6.0, 5.3, 2.0), &shape);
+    let plain = gpu.draw(30, 18, DARK, &inner);
+    let layer = Layer::new(inner);
+
+    // Where the pixel at the top left goes, and the way to the next across and down.
+    type Way = (i32, i32);
+    let cases: [(f32, [f32; 2], Way, Way, Way); 5] = [
+        (0.0, [0.5, 0.5], (30, 30), (1, 0), (0, 1)),
+        (90.0, [0.5, 0.5], (29, 30), (0, 1), (-1, 0)),
+        (180.0, [0.5, 0.5], (29, 29), (-1, 0), (0, -1)),
+        (-90.0, [0.5, 0.5], (30, 29), (0, -1), (1, 0)),
+        (90.0, [-0.5, 0.5], (29, 29), (0, -1), (-1, 0)),
+    ];
+    for (rotation, scale, start, across, down) in cases {
+        let place = LayerPlace {
+            from: Point { x: 0.0, y: 0.0 },
+            // Not quite on a pixel.
+            to: Point { x: 10.1, y: 9.9 },
+            scale,
+            rotation,
+        };
+        let mut canvas = Canvas::new(3.0);
+        canvas.clip(Rect::new(0.0, 0.0, 20.0, 20.0), Corners::SQUARE, |canvas| {
+            canvas.place_layer(&layer, &place)
+        });
+        let image = gpu.draw(60, 60, DARK, &canvas);
+        for (x, y) in (0..30).flat_map(|x| (0..18).map(move |y| (x, y))) {
+            let at = |from: i32, right: i32, down: i32| (from + right * x + down * y) as u32;
+            let there = image.at(at(start.0, across.0, down.0), at(start.1, across.1, down.1));
+            let here = plain.at(x as u32, y as u32);
+            let near = here.iter().zip(there).all(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(
+                near,
+                "{place:?} at ({x}, {y}): {there:?} instead of {here:?}"
+            );
+        }
     }
 }

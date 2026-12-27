@@ -73,6 +73,7 @@ pub use core::style::{
     Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,
     Style, TextStyle, Visual, style,
 };
+pub use core::transform::{Transformed, transformed};
 pub use files::picker::{
     FileFilter, FilePicker, SavePicker, any_file, extensions, file_picker, folders, save_picker,
 };

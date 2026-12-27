@@ -182,7 +182,7 @@ impl Tree {
             name,
             value,
             states: states(node),
-            frame: node.frame,
+            frame: self.frame_in_window(index),
             node: Some(index),
             children,
         });

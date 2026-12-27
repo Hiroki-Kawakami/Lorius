@@ -278,6 +278,9 @@ impl<'p> Pass<'p> {
                 arrange.measure(room.width, room.height, &mut children)
             }
             &NodeKind::Scroll(way) => self.measure_scroll(index, way, room),
+            &NodeKind::Transformed(transform) => {
+                self.measure_transformed(index, transform, room, inner)
+            }
             NodeKind::Collection(_) => Size {
                 width: room.width.unwrap_or(0.0),
                 height: room.height.unwrap_or(0.0),
@@ -542,6 +545,9 @@ impl<'p> Pass<'p> {
                 arrange.place(content.size(), &mut children);
             }
             &NodeKind::Scroll(way) => self.place_scroll(index, way, frame),
+            &NodeKind::Transformed(transform) => {
+                self.place_transformed(index, transform, content, inner);
+            }
             NodeKind::Collection(_) => self.place_collection(index, frame),
             NodeKind::Field(_) => self.place_field(index, content),
             &NodeKind::Flex { direction, .. } => {
@@ -598,7 +604,7 @@ impl<'p> Pass<'p> {
             let (fixed_main, fixed_cross) = fixed(direction, layout);
             let sized = fixed_cross.is_some()
                 || (layout.aspect_ratio.is_some() && fixed_main.is_none())
-                || node.keeps_size();
+                || self.tree.keeps_size(child);
             let align = layout.align_self.unwrap_or(align);
             let (min, max) = match direction {
                 Direction::Row => (layout.min_height, layout.max_height),

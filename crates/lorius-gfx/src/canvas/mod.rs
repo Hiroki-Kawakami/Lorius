@@ -23,7 +23,7 @@ pub use parts::{Clip, Position};
 use pixels::{intersection, is_empty, radii, snap, thinned, union};
 pub use renderer::Renderer;
 pub use style::{
-    Alpha, Border, Fill, Filter, ImageStyle, LayerStyle, LinearGradient, Shadow, Shape,
+    Alpha, Border, Fill, Filter, ImageStyle, LayerPlace, LayerStyle, LinearGradient, Shadow, Shape,
 };
 pub use yuv::{Chroma, ChromaSiting, Yuv, YuvMatrix, YuvRange, YuvTextures};
 

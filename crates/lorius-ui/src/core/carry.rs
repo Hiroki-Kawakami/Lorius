@@ -57,18 +57,11 @@ pub(crate) struct Carried {
 struct Landing {
     target: usize,
     before: Option<usize>,
+    /// As the frame of the target is.
     line: Rect,
 }
 
 impl Carried {
-    /// Where the copy of the source goes.
-    pub(crate) fn origin(&self) -> Point {
-        Point {
-            x: self.pointer.position.x - self.grab.x,
-            y: self.pointer.position.y - self.grab.y,
-        }
-    }
-
     pub(super) fn is_by(&self, pointer: &Pointer) -> bool {
         self.pointer.is(pointer)
     }
@@ -158,13 +151,15 @@ impl Tree {
         let direction = receives.direction;
         let slots = self.slots(target);
         let scroller = slots.first().and_then(|&s| self.scroller_in(s, target));
-        let shown = scroller.map_or(node.frame, |scroller| self.node(scroller).frame);
-        let (start, end) = span(shown, direction);
+        let of = |inside: usize| {
+            let frame = self.rect_for(target, inside, self.node(inside).frame);
+            span(frame, direction)
+        };
+        let (start, end) = of(scroller.unwrap_or(target));
         // Beside what scrolls, it goes to the end that shows, not to what is hidden there.
-        let at = along(carried.pointer.position, direction)
+        let at = along(self.point_at(target, carried.pointer.position), direction)
             .min(end)
             .max(start);
-        let of = |slot: usize| span(self.node(slot).frame, direction);
         let before = slots.iter().copied().find(|&slot| {
             let (start, end) = of(slot);
             at < (start + end) / 2.0
@@ -197,12 +192,23 @@ impl Tree {
         self.carried = Some(carried);
     }
 
-    /// Where the line goes that shows where what is carried would go, and its color.
-    pub(crate) fn landing_line(&self) -> Option<(Rect, Color)> {
+    /// How far the copy of what is carried is from its source, as the frame of that is.
+    pub(crate) fn carried_by(&self, carried: &Carried) -> Point {
+        let at = self.point_at(carried.source, carried.pointer.position);
+        let frame = self.node(carried.source).frame;
+        Point {
+            x: at.x - carried.grab.x - frame.x,
+            y: at.y - carried.grab.y - frame.y,
+        }
+    }
+
+    /// Where the line goes that shows where what is carried would go, as the frame of the node it
+    /// is with, and its color.
+    pub(crate) fn landing_line(&self) -> Option<(usize, Rect, Color)> {
         let landing = self.carried.as_ref()?.landing?;
         let target = self.nodes.get(landing.target)?.as_ref()?;
         let receives = target.on.receives.as_ref()?;
-        Some((landing.line, receives.line.1))
+        Some((landing.target, landing.line, receives.line.1))
     }
 
     /// Forgets what is carried. Returns whether anything was.
@@ -229,13 +235,14 @@ impl Window {
             return;
         };
         let frame = node.frame;
+        let hold = self.tree.point_at(source, from);
         self.tree.carried = Some(Carried {
             value,
             source,
             // What scrolled since then may have moved the source.
             grab: Point {
-                x: (from.x - frame.x).clamp(0.0, frame.width),
-                y: (from.y - frame.y).clamp(0.0, frame.height),
+                x: (hold.x - frame.x).clamp(0.0, frame.width),
+                y: (hold.y - frame.y).clamp(0.0, frame.height),
             },
             from,
             pointer,
@@ -315,7 +322,7 @@ impl Window {
             return;
         };
         let (start, end) = span(self.tree.node(scroller).frame, direction);
-        let at = along(at, direction);
+        let at = along(self.tree.point_at(scroller, at), direction);
         let near = |inside: f32| ((EDGE - inside) / EDGE).clamp(0.0, 1.0);
         let by = SPEED * time * (near(at - start) - near(end - at));
         if by != 0.0 {

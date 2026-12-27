@@ -20,7 +20,7 @@ use crate::core::geometry::{Insets, RectExt};
 use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
 use crate::core::scrollbar::runs_past;
-use crate::core::style::{Direction, TextStyle};
+use crate::core::style::TextStyle;
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{Platform, TextEvent, TextPlace, TextState};
 use crate::text::Shaper;
@@ -529,6 +529,7 @@ impl Tree {
                     .map_or(0, |field| field.edit.shown().len()),
             )
         };
+        let point = self.point_at(index, point);
         self.node(index)
             .lines()
             .map_or_else(end, |(lines, origin)| {
@@ -612,17 +613,20 @@ impl Tree {
     fn near_shown(&mut self, index: usize, point: Point) -> Point {
         self.selecting = Some((index, point, self.now));
         match self.shown_lines(index) {
-            Some((top, bottom)) => Point {
-                y: point.y.min(bottom - 1.0).max(top),
-                ..point
-            },
+            Some((scroller, top, bottom)) => {
+                let at = self.point_at(scroller, point);
+                self.mapping_of(scroller).point(Point {
+                    y: at.y.min(bottom - 1.0).max(top),
+                    ..at
+                })
+            }
             None => point,
         }
     }
 
-    /// From where to where in the window the innermost scroller shows what is selected in at
-    /// `index`: a field of many lines itself, or what is around a text.
-    fn shown_lines(&self, index: usize) -> Option<(f32, f32)> {
+    /// The innermost scroller that shows what is selected in at `index`, a field of many lines
+    /// itself or what is around a text, and from where to where it does, as its frame is.
+    fn shown_lines(&self, index: usize) -> Option<(usize, f32, f32)> {
         if self.is_field(index) && !self.is_area(index) {
             return None;
         }
@@ -631,7 +635,7 @@ impl Tree {
         let node = self.node(scroller);
         let view = node.frame.inset(node.padding);
         let shown = self.shown_part(scroller).intersection(view);
-        Some((shown.y, shown.y + shown.height))
+        Some((scroller, shown.y, shown.y + shown.height))
     }
 
     /// Scrolls what the pointer selects in while that is above or below what shows. Returns the
@@ -640,8 +644,9 @@ impl Tree {
         let (index, point, then) = self.selecting?;
         let now = self.now;
         self.selecting = Some((index, point, now));
-        let (top, bottom) = self.shown_lines(index)?;
-        let beyond = (top - point.y).max(0.0) - (point.y - bottom).max(0.0);
+        let (scroller, top, bottom) = self.shown_lines(index)?;
+        let at = self.point_at(scroller, point);
+        let beyond = (top - at.y).max(0.0) - (at.y - bottom).max(0.0);
         let time = now.saturating_sub(then).as_secs_f32().min(0.1);
         let by = Point {
             x: 0.0,
@@ -650,8 +655,10 @@ impl Tree {
         if by.y == 0.0 {
             return None;
         }
-        let scroller = self.scroller_along(index, Direction::Column, by)?;
-        self.scroll_node(scroller, by).then_some((index, point))
+        let by = self.mapping_of(scroller).way(by);
+        let scroller = self.scroller_along(index, by)?;
+        self.scroll_along_with(scroller, by)
+            .then_some((index, point))
     }
 
     /// The caret of a field with the height of its line, or for one of one line that of the
@@ -679,16 +686,18 @@ impl Tree {
         let node = self.node(index);
         let shown = self.shown_part(index);
         let shown = shown.intersection(node.frame.inset(node.padding));
+        let mapping = self.mapping_of(index);
         let place = node.lines().map(|(lines, origin)| TextPlace {
             lines: Rc::clone(lines),
             origin,
-            shown,
+            mapping,
+            shown: mapping.rect(shown),
         });
         Some(TextState {
             text: Rc::clone(edit.shown()),
             selection: edit.selection(),
             marked,
-            caret: self.caret_box(index, at),
+            caret: mapping.rect(self.caret_box(index, at)),
             place,
         })
     }

@@ -211,7 +211,7 @@ impl Tree {
             Kind::Outside(show) => {
                 let at = match how {
                     How::Menu(at) => Rect::new(at.x, at.y, 0.0, 0.0),
-                    _ => self.node(index).frame,
+                    _ => self.frame_in_window(index),
                 };
                 cx.from = Some(index);
                 show(at, cx);
@@ -377,7 +377,7 @@ impl Tree {
         };
         let at = match self.text_state() {
             Some(state) if self.focus == Some(index) => state.caret,
-            _ => self.node(self.focus.unwrap_or(index)).frame,
+            _ => self.frame_in_window(self.focus.unwrap_or(index)),
         };
         let at = Point {
             x: at.x,

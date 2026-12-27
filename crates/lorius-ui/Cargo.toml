@@ -125,3 +125,7 @@ required-features = ["automation"]
 [[test]]
 name = "text"
 required-features = ["automation"]
+
+[[test]]
+name = "transformed"
+required-features = ["automation"]

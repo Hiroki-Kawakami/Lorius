@@ -13,7 +13,9 @@ mod tests;
 use std::cell::RefCell;
 use std::ops::Range;
 
-use lorius_gfx::{Border, Canvas, Color, Corners, Device, LayerStyle, Point, Rect, Shape, Size};
+use lorius_gfx::{
+    Border, Canvas, Color, Corners, Device, LayerPlace, LayerStyle, Point, Rect, Shape, Size,
+};
 pub use painter::Painter;
 pub(crate) use picture::{Kept, Picture, Shows};
 use picture::{LayerKey, Log, Over, Who};
@@ -204,11 +206,61 @@ fn carried_from(tree: &Tree, root: usize) -> Option<&Carried> {
 /// The line where what the pointer carries would go.
 fn draw_landing(tree: &Tree, root: usize, painter: &mut Painter) {
     if carried_from(tree, root).is_some()
-        && let Some((line, color)) = tree.landing_line()
+        && let Some((target, line, color)) = tree.landing_line()
     {
         painter.opacity = 1.0;
-        fill(painter, line, color);
+        beside(tree, target, painter, &mut |painter| {
+            fill(painter, line, color);
+        });
     }
+}
+
+/// Has `draw` draw where node `index` is, over all else.
+fn beside(tree: &Tree, index: usize, painter: &mut Painter, draw: &mut dyn FnMut(&mut Painter)) {
+    match tree.transformer_of(index) {
+        Some(around) => beside(tree, around, painter, &mut |painter| {
+            draw_transformed(tree, around, None, painter, &mut *draw);
+        }),
+        None => draw(painter),
+    }
+}
+
+/// Has `draw` draw what is in node `index`, which transforms that, or what lies over it when it is
+/// not `inherited` from the node.
+fn draw_transformed(
+    tree: &Tree,
+    index: usize,
+    inherited: Option<Inherited>,
+    painter: &mut Painter,
+    draw: impl FnOnce(&mut Painter),
+) {
+    let node = tree.node(index);
+    let Some((transform, &content)) = node.transform().zip(node.children.first()) else {
+        return;
+    };
+    let density = transform.density();
+    if density == 0.0 {
+        return;
+    }
+    let frame = tree.node(content).frame;
+    let from = Point {
+        x: frame.x,
+        y: frame.y,
+    };
+    let place = LayerPlace {
+        from: Point::default(),
+        to: node.mapping().point(from),
+        scale: transform.scale,
+        rotation: transform.rotation,
+    };
+    let key = inherited.map(|inherited| LayerKey {
+        visual: Visual::default(),
+        size: Some(frame.size()),
+        inherited,
+        origin: Point::default(),
+        density: Some(density),
+    });
+    painter.transformed(from, &place, density, key, node.redraw, draw);
 }
 
 /// A copy of what the pointer carries, over all else in the window or popover `root`.
@@ -217,24 +269,28 @@ fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
         return;
     };
     let source = carried.source;
-    let (frame, to, origin) = (tree.node(source).frame, carried.origin(), painter.origin);
-    painter.origin = Point {
-        x: origin.x + to.x - frame.x,
-        y: origin.y + to.y - frame.y,
-    };
+    let by = tree.carried_by(carried);
     let from = Inherited {
         opacity: CARRIED,
         foreground: foreground_from(tree, tree.node(source).parent),
         selection: selection_from(tree, tree.node(source).parent),
         source: Condition::NONE,
     };
-    visit(tree, source, painter, from);
-    let beside = tree.node(source).parent.map(|parent| tree.node(parent));
-    let mark = beside.and_then(|parent| parent.children.last());
-    if let Some(&mark) = mark.filter(|&&mark| tree.node(mark).marks == Some(source)) {
-        visit(tree, mark, painter, from);
-    }
-    painter.origin = origin;
+    let around = tree.node(source).parent.map(|parent| tree.node(parent));
+    let mark = around.and_then(|parent| parent.children.last());
+    let mark = mark.filter(|&&mark| tree.node(mark).marks == Some(source));
+    beside(tree, source, painter, &mut |painter| {
+        let origin = painter.origin;
+        painter.origin = Point {
+            x: origin.x + by.x,
+            y: origin.y + by.y,
+        };
+        visit(tree, source, painter, from);
+        if let Some(&mark) = mark {
+            visit(tree, mark, painter, from);
+        }
+        painter.origin = origin;
+    });
 }
 
 /// The handles of selected text, over all else in the window or popover `root`.
@@ -250,14 +306,16 @@ fn draw_handles(tree: &Tree, root: usize, painter: &mut Painter) {
     for handle in handles {
         let height = handle.bottom - handle.top;
         let stem = Rect::new(handle.x - STEM / 2.0, handle.top, STEM, height);
-        for (rect, radius) in [(stem, 0.0), (handle.circle(), HANDLE_RADIUS)] {
-            let shape = Shape {
-                fill: fill.into(),
-                radius: Corners::all(radius),
-                ..Shape::default()
-            };
-            painter.shape(rect, &shape);
-        }
+        beside(tree, handle.node, painter, &mut |painter| {
+            for (rect, radius) in [(stem, 0.0), (handle.circle(), HANDLE_RADIUS)] {
+                let shape = Shape {
+                    fill: fill.into(),
+                    radius: Corners::all(radius),
+                    ..Shape::default()
+                };
+                painter.shape(rect, &shape);
+            }
+        });
     }
 }
 
@@ -315,6 +373,7 @@ fn draw_placed(tree: &Tree, index: usize, painter: &mut Painter, from: Inherited
             size: drawn.size,
             inherited,
             origin: painter.origin,
+            density: None,
         };
         painter.layer(&style, key, node.redraw, |painter| {
             draw_node(tree, index, &drawn, inherited, painter);
@@ -340,8 +399,7 @@ fn draw_node(
     painter.opacity = inherited.opacity;
     draw_box(frame, visual, painter);
 
-    let inside = |painter: &mut Painter| {
-        draw_content(tree, index, frame, visual, inherited, painter);
+    let children = |painter: &mut Painter| {
         for (gone, by) in tree.leaving_in(index) {
             let origin = painter.origin;
             painter.origin = Point {
@@ -355,6 +413,14 @@ fn draw_node(
             if !tree.is_popover(child) && !tree.is_hidden(child) && !tree.is_lowered(child) {
                 visit(tree, child, painter, inherited);
             }
+        }
+    };
+    let inside = |painter: &mut Painter| {
+        draw_content(tree, index, frame, visual, inherited, painter);
+        if node.transform().is_some() {
+            draw_transformed(tree, index, Some(inherited), painter, children);
+        } else {
+            children(painter);
         }
     };
     match node.clip_shape(visual, frame) {

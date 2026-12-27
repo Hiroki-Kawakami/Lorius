@@ -454,7 +454,7 @@ impl Pass<'_> {
                         };
                         let anchor = anchor.filter(|&a| self.tree.is_live(a));
                         let mut anchor = anchor
-                            .map_or_else(Rect::default, |anchor| self.tree.node(anchor).frame);
+                            .map_or_else(Rect::default, |anchor| self.tree.frame_in_window(anchor));
                         if fit_width {
                             size.width = size.width.max(anchor.width).min(area.width);
                         }

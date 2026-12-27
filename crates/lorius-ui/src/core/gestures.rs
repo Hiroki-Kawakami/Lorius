@@ -144,6 +144,7 @@ impl Node {
 impl Tree {
     fn spot(&self, index: usize, at: Point) -> Spot {
         let frame = self.node(index).frame;
+        let at = self.point_at(index, at);
         Spot {
             position: Point {
                 x: at.x - frame.x,
@@ -245,6 +246,7 @@ impl Window {
                 x: frame.x + at.x,
                 y: frame.y + at.y,
             };
+            let at = self.tree.mapping_of(index).point(at);
             self.gestures.secondary = Some((place, at));
         }
         if let Some(due) = recognizer.due(&*seat) {
@@ -272,7 +274,7 @@ impl Window {
                 position,
                 size,
                 picture,
-                delta: what.delta,
+                delta: tree.way_at(index, what.delta),
                 button: what.button,
                 count: what.count,
                 buttons,
@@ -671,7 +673,7 @@ impl Window {
                         position,
                         size,
                         picture,
-                        delta,
+                        delta: tree.way_at(index, delta),
                         precise,
                         momentum,
                         buttons,

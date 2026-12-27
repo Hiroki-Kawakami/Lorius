@@ -44,6 +44,7 @@ use crate::core::scrollbar::Bars;
 use crate::core::scrolling::Scrolling;
 use crate::core::state::{ComponentId, Dirty, State, Subscriber, Uses, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
+use crate::core::transform::{Mapping, Transform};
 use crate::files::work::FileWork;
 use crate::image::store::{Changes, Entry, Images, Progress, Showing};
 use crate::image::{Image, Placing, Surroundings};
@@ -68,6 +69,9 @@ pub(crate) enum NodeKind {
     Popover(PopoverNode),
     /// Holds its content as its only child, moved by the scroll offset.
     Scroll(Way),
+    /// Holds its content as its only child, whose frame is where that would be if it were neither
+    /// scaled nor turned.
+    Transformed(Transform),
     Collection(Box<CollectionNode>),
     Field(Box<Field>),
 }
@@ -159,7 +163,7 @@ pub(crate) struct Node {
     pub(crate) value: Option<Rc<str>>,
     pub(crate) tracked: Vec<NodeHandle>,
     pub(crate) scroll: ScrollState,
-    /// In the window, set by layout.
+    /// In the window, or as if what transforms it did not, set by layout.
     pub(crate) frame: Rect,
     /// With the safe area, set by layout.
     pub(crate) padding: Insets,
@@ -233,12 +237,7 @@ impl Node {
         }
     }
 
-    /// Whether it stays as large as it is where others stretch: a picture has a shape.
-    pub(crate) fn keeps_size(&self) -> bool {
-        matches!(self.kind, NodeKind::Image(_)) && self.layout.align_self.is_none()
-    }
-
-    /// The lines of its text as of the last layout, and where in the window they start.
+    /// The lines of its text as of the last layout, and where they start, as its frame is.
     pub(crate) fn lines(&self) -> Option<(&Rc<Lines>, Point)> {
         let view = self.frame.inset(self.padding);
         match &self.kind {
@@ -351,10 +350,11 @@ impl Node {
 /// The least width and height, in points, a finger can aim at.
 const TOUCH_TARGET: f32 = 40.0;
 
-/// Where a finger reaches what is in `frame`.
-pub(crate) fn touch_area(frame: Rect) -> Rect {
-    let x = (TOUCH_TARGET - frame.width).max(0.0) / 2.0;
-    let y = (TOUCH_TARGET - frame.height).max(0.0) / 2.0;
+/// Where a finger reaches what is in `frame`, which shows `scale` times as large.
+pub(crate) fn touch_area(frame: Rect, scale: f32) -> Rect {
+    let least = TOUCH_TARGET / scale;
+    let x = (least - frame.width).max(0.0) / 2.0;
+    let y = (least - frame.height).max(0.0) / 2.0;
     frame.inset(Insets::xy(-x, -y))
 }
 
@@ -1209,6 +1209,9 @@ impl Tree {
                 (NodeKind::Popover(node), vec![spec.content])
             }
             Kind::Scroll { way, content } => (NodeKind::Scroll(way), vec![content]),
+            Kind::Transformed { transform, content } => {
+                (NodeKind::Transformed(transform), vec![content])
+            }
             Kind::Collection(spec) => {
                 let node = CollectionNode::new(spec, owner);
                 (NodeKind::Collection(Box::new(node)), Vec::new())
@@ -1655,6 +1658,9 @@ impl Tree {
             if node.clips_out(point) {
                 return taken;
             }
+            let Some(point) = node.point_inside(point) else {
+                return taken;
+            };
             let depth = path.len();
             let mut fallback = None;
             for &child in node.children.iter().rev() {
@@ -1713,52 +1719,66 @@ impl Tree {
     /// What a finger at `point` presses. Small elements are reached from a little outside, the
     /// nearest first, but not where another one is that does not hold them.
     pub(crate) fn touch_hit(&self, point: Point) -> Option<usize> {
-        fn visit(tree: &Tree, index: usize, point: Point, nearest: &mut Option<(f32, usize)>) {
+        /// `point` is as the frame of node `index` is, which shows `scale` times as large.
+        fn visit(
+            tree: &Tree,
+            index: usize,
+            point: Point,
+            scale: f32,
+            nearest: &mut Option<(f32, usize)>,
+        ) {
             let node = tree.node(index);
+            let Some(point) = node.point_inside(point) else {
+                return;
+            };
+            let scale = scale * node.mapping().scale();
             for &child in &node.children {
                 if tree.is_popover(child) || tree.is_hidden(child) {
                     continue;
                 }
                 let node = tree.node(child);
                 let frame = node.frame;
-                if node.takes_presses() && touch_area(frame).contains(point) {
+                if node.takes_presses() && touch_area(frame, scale).contains(point) {
                     let x = (frame.x - point.x).max(point.x - frame.x - frame.width);
                     let y = (frame.y - point.y).max(point.y - frame.y - frame.height);
-                    let away = x.max(0.0).hypot(y.max(0.0));
+                    let away = x.max(0.0).hypot(y.max(0.0)) * scale;
                     if nearest.is_none_or(|(least, _)| away <= least) {
                         *nearest = Some((away, child));
                     }
                 }
                 if !node.clips_out(point) {
-                    visit(tree, child, point, nearest);
+                    visit(tree, child, point, scale, nearest);
                 }
             }
         }
         let hit = self.hit(point);
         let mut nearest = None;
         if let Some(from) = hit.or_else(|| self.pointer_root(point)) {
-            visit(self, from, point, &mut nearest);
+            let mapping = self.mapping_of(from);
+            let point = mapping.inverse().point(point);
+            visit(self, from, point, mapping.scale(), &mut nearest);
         }
         nearest.map(|(_, index)| index).or(hit)
     }
 
     /// Whether a finger at `point` is still on node `index`.
     pub(crate) fn touch_reaches(&self, index: usize, point: Point) -> bool {
-        touch_area(self.node(index).frame).contains(point)
+        let mapping = self.mapping_of(index);
+        let point = mapping.inverse().point(point);
+        touch_area(self.node(index).frame, mapping.scale()).contains(point)
     }
 
-    /// The scroller at or around node `index` to move by `delta`, along `direction`: the
-    /// innermost that can, else the innermost with more to show that way.
-    pub(crate) fn scroller_along(
-        &self,
-        index: usize,
-        direction: Direction,
-        delta: Point,
-    ) -> Option<usize> {
+    /// The scroller at or around node `index` to move by `delta` in the window, along the
+    /// direction that goes further: the innermost that can, else the innermost with more to show
+    /// that way.
+    pub(crate) fn scroller_along(&self, index: usize, delta: Point) -> Option<usize> {
+        let in_window = delta;
         let mut first = None;
         let mut around = Some(index);
         while let Some(at) = around {
             let node = self.node(at);
+            let delta = self.way_at(at, in_window);
+            let direction = Direction::of(delta);
             let along = match node.kind {
                 NodeKind::Scroll(way) => way.direction == direction,
                 _ => node.scrolls(),
@@ -1784,17 +1804,22 @@ impl Tree {
         first
     }
 
-    /// The part of node `index` not clipped away by those around it.
+    /// The part of node `index` not clipped away by those around it, as its frame is.
     pub(crate) fn shown_part(&self, index: usize) -> Rect {
         let mut shown = self.node(index).frame;
+        // From the coordinates of what it is in at that point.
+        let mut inside = Mapping::IDENTITY;
         let mut around = self.node(index).parent;
         let mut over_window = self.is_popover(index);
         let mut over_all = self.is_lowered(index);
         while let Some(at) = around.filter(|_| !over_window && !over_all) {
             let node = self.node(at);
             let visual = node.look.at(node.condition);
+            if node.transform().is_some() {
+                inside = node.mapping().inverse().then(&inside);
+            }
             if let Some((clip, _)) = node.clip_shape(&visual, node.frame) {
-                shown = shown.intersection(clip);
+                shown = shown.intersection(inside.rect(clip));
             }
             over_window = self.is_popover(at);
             over_all = self.is_lowered(at);
@@ -1802,9 +1827,21 @@ impl Tree {
         }
         if !over_window {
             let size = self.metrics.size;
-            shown = shown.intersection(Rect::new(0.0, 0.0, size.width, size.height));
+            let window = Rect::new(0.0, 0.0, size.width, size.height);
+            shown = shown.intersection(inside.rect(window));
         }
         shown
+    }
+
+    /// Whether node `index` stays as large as it is where others stretch: a picture has a shape.
+    pub(crate) fn keeps_size(&self, index: usize) -> bool {
+        let node = self.node(index);
+        let has_shape = match node.kind {
+            NodeKind::Image(_) => true,
+            NodeKind::Transformed(_) => node.children.iter().any(|&child| self.keeps_size(child)),
+            _ => false,
+        };
+        has_shape && node.layout.align_self.is_none()
     }
 
     pub(crate) fn secondary_at(&self, point: Point) -> Option<usize> {
@@ -1960,6 +1997,9 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             );
             *old = new;
             !same
+        }
+        (NodeKind::Transformed(old), NodeKind::Transformed(new)) => {
+            std::mem::replace(old, new) != new
         }
         (old @ NodeKind::Arranged(_), new) => {
             *old = new;

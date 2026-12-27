@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::instance::{PREMULTIPLIED, SpriteInstance, UNFILTERED};
 use super::pixels::{around_turned, intersection, is_empty};
-use super::{BatchKind, Canvas, LayerStyle};
+use super::{BatchKind, Canvas, LayerPlace, LayerStyle};
 use crate::Texture;
 
 /// The longest side of a texture any GPU can draw into.
@@ -65,6 +65,88 @@ impl Layer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Turn {
+    radians: f32,
+    sin: f32,
+    cos: f32,
+}
+
+impl Turn {
+    fn new(degrees: f32) -> Self {
+        let radians = degrees.to_radians();
+        // The sine and the cosine of a rounded quarter are not quite whole.
+        let (sin, cos) = match degrees.rem_euclid(360.0) {
+            0.0 => (0.0, 1.0),
+            90.0 => (1.0, 0.0),
+            180.0 => (0.0, -1.0),
+            270.0 => (-1.0, 0.0),
+            _ => radians.sin_cos(),
+        };
+        Self { radians, sin, cos }
+    }
+
+    fn is_whole(&self) -> bool {
+        self.sin == 0.0 || self.cos == 0.0
+    }
+}
+
+/// How the pixels of a layer go onto a canvas: scaled by `ratio`, then turned, with `from` at
+/// `to`.
+struct Put {
+    from: [f32; 2],
+    to: [f32; 2],
+    ratio: [f32; 2],
+    turn: Turn,
+    opacity: f32,
+    /// Each pixel goes onto one.
+    is_copy: bool,
+    /// Only what shows in the clip is to be drawn.
+    is_cut: bool,
+}
+
+impl Put {
+    fn apply(&self, at: [f32; 2]) -> [f32; 2] {
+        let Turn { sin, cos, .. } = self.turn;
+        let x = (at[0] - self.from[0]) * self.ratio[0];
+        let y = (at[1] - self.from[1]) * self.ratio[1];
+        [
+            self.to[0] + x * cos - y * sin,
+            self.to[1] + x * sin + y * cos,
+        ]
+    }
+
+    /// The box around what goes into `rect`.
+    fn before(&self, [x, y, width, height]: [f32; 4]) -> [f32; 4] {
+        let Turn { sin, cos, .. } = self.turn;
+        let corners = [
+            [x, y],
+            [x + width, y],
+            [x, y + height],
+            [x + width, y + height],
+        ];
+        let corners = corners.map(|[x, y]| {
+            let (x, y) = (x - self.to[0], y - self.to[1]);
+            [
+                self.from[0] + (x * cos + y * sin) / self.ratio[0],
+                self.from[1] + (y * cos - x * sin) / self.ratio[1],
+            ]
+        });
+        let least = |side: usize| {
+            corners
+                .iter()
+                .map(|c| c[side])
+                .fold(f32::INFINITY, f32::min)
+        };
+        let most = |side: usize| {
+            let sides = corners.iter().map(|c| c[side]);
+            sides.fold(f32::NEG_INFINITY, f32::max)
+        };
+        let (left, top) = (least(0), least(1));
+        [left, top, most(0) - left, most(1) - top]
+    }
+}
+
 impl Canvas {
     /// Draws what `draw` adds as one picture, changed as a whole by `style`: where it overlaps
     /// itself it does not show through as it fades.
@@ -78,8 +160,57 @@ impl Canvas {
     /// Draws `layer`, moved by whole pixels and then changed by `style`. As long as no more of it
     /// shows than before, it is not drawn into its texture again.
     pub fn put_layer(&mut self, layer: &Layer, style: &LayerStyle, by: [i32; 2]) {
+        let pivot = [style.pivot.x * self.scale, style.pivot.y * self.scale];
+        let turn = Turn::new(style.rotation);
+        self.put(
+            layer,
+            &Put {
+                from: [pivot[0] - by[0] as f32, pivot[1] - by[1] as f32],
+                to: pivot,
+                ratio: [style.scale.max(0.0); 2],
+                turn,
+                opacity: style.opacity,
+                is_copy: turn.radians == 0.0 && style.scale == 1.0,
+                // As it turns, more and more of it would show.
+                is_cut: turn.radians == 0.0,
+            },
+        );
+    }
+
+    /// Draws `layer`, whose scale may be another, at `place`. Where its pixels come out as large
+    /// as those here and it is turned by quarters, they are copied as they are, moved to the
+    /// nearest. As long as no more of it shows than before, it is not drawn into its texture
+    /// again.
+    pub fn place_layer(&mut self, layer: &Layer, place: &LayerPlace) {
+        let own = layer.canvas().scale;
+        let ratio = place.scale.map(|scale| scale * self.scale / own);
+        let turn = Turn::new(place.rotation);
+        let is_copy = turn.is_whole() && ratio.iter().all(|r| (r.abs() - 1.0).abs() < 1e-4);
+        let mut put = Put {
+            from: [place.from.x * own, place.from.y * own],
+            to: [place.to.x * self.scale, place.to.y * self.scale],
+            ratio: if is_copy {
+                ratio.map(f32::signum)
+            } else {
+                ratio
+            },
+            turn,
+            opacity: 1.0,
+            is_copy,
+            is_cut: true,
+        };
+        if is_copy {
+            let start = put.apply([0.0; 2]);
+            for (to, start) in put.to.iter_mut().zip(start) {
+                *to += start.round() - start;
+            }
+        }
+        self.put(layer, &put);
+    }
+
+    fn put(&mut self, layer: &Layer, put: &Put) {
         let mut shown = layer.shown();
-        let Some(rect) = self.seen_of(layer.canvas(), style, by) else {
+        let Some(rect) = self.seen_of(layer.canvas(), put) else {
             *shown = Shown::default();
             return;
         };
@@ -91,31 +222,20 @@ impl Canvas {
         }
         let [left, top, width, height] = shown.rect;
         drop(shown);
-        let turn = style.rotation.to_radians();
-        let pivot = [style.pivot.x * self.scale, style.pivot.y * self.scale];
-        let (sin, cos) = turn.sin_cos();
-        let middle = [
-            (left + by[0] as f32 + width / 2.0 - pivot[0]) * style.scale,
-            (top + by[1] as f32 + height / 2.0 - pivot[1]) * style.scale,
-        ];
-        let middle = [
-            pivot[0] + middle[0] * cos - middle[1] * sin,
-            pivot[1] + middle[0] * sin + middle[1] * cos,
-        ];
-        let (wide, high) = (width * style.scale, height * style.scale);
+        let middle = put.apply([left + width / 2.0, top + height / 2.0]);
+        let (wide, high) = (width * put.ratio[0].abs(), height * put.ratio[1].abs());
         let rect = [middle[0] - wide / 2.0, middle[1] - high / 2.0, wide, high];
+        let along = |ratio: f32| if ratio < 0.0 { (1.0, -1.0) } else { (0.0, 1.0) };
+        let ((u, across), (v, down)) = (along(put.ratio[0]), along(put.ratio[1]));
+        let turn = put.turn.radians;
         let instance = SpriteInstance {
             rect,
-            uv: [0.0, 0.0, 1.0, 1.0],
-            color: [style.opacity; 4],
+            uv: [u, v, across, down],
+            color: [put.opacity; 4],
             radii: [0.0; 4],
             clip: self.clip.index,
             kind: PREMULTIPLIED,
-            level: if turn == 0.0 && style.scale == 1.0 {
-                UNFILTERED
-            } else {
-                0.0
-            },
+            level: if put.is_copy { UNFILTERED } else { 0.0 },
             turn,
         };
         self.push(
@@ -126,20 +246,16 @@ impl Canvas {
     }
 
     /// What can show of `inner`, in whole pixels of that.
-    fn seen_of(&self, inner: &Canvas, style: &LayerStyle, by: [i32; 2]) -> Option<[f32; 4]> {
+    fn seen_of(&self, inner: &Canvas, put: &Put) -> Option<[f32; 4]> {
         let reach = inner.reach?;
-        let by = by.map(|by| by as f32);
-        let pivot = [style.pivot.x * self.scale, style.pivot.y * self.scale];
+        if put.ratio.contains(&0.0) || put.opacity <= 0.0 {
+            return None;
+        }
         let seen = match self.clip.bounds {
-            Some([x, y, width, height]) if style.rotation == 0.0 && style.scale > 0.0 => {
-                let before = |at: f32, pivot: f32| pivot + (at - pivot) / style.scale;
-                let (x, y) = (before(x, pivot[0]) - by[0], before(y, pivot[1]) - by[1]);
-                let seen = [x, y, width / style.scale, height / style.scale];
-                intersection(reach, seen)
-            }
+            Some(bounds) if put.is_cut => intersection(reach, put.before(bounds)),
             _ => reach,
         };
-        if is_empty(seen) || style.scale <= 0.0 || style.opacity <= 0.0 {
+        if is_empty(seen) {
             return None;
         }
         // With a clear pixel around it, for its edges to be smooth wherever they land.

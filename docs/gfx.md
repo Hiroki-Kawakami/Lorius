@@ -68,6 +68,8 @@ A border, or a side of a box, thinner than a pixel is drawn a whole pixel wide, 
 
 A `Layer` made of a canvas is such a picture to keep. `Canvas::put_layer` draws it, moved by whole pixels and changed by a style. The texture stays as long as the `Layer` does and is drawn into only when more of the picture shows than before, so a motion does not draw what moves again. Out of sight, it is let go.
 
+`Canvas::place_layer` draws a `Layer` whose canvas has a scale of its own, where a `LayerPlace` says: scaled in each direction, mirrored where that is negative, and turned. With a canvas as many times finer as it is scaled, what is in it stays sharp. Turned by quarters, its pixels are then copied one to one.
+
 ### Drawing only what changed
 
 `Renderer::draw_in` draws only in an `Area`, a few boxes, of a target that holds what is right for the rest. It gives the same pixels there as drawing all, over the same color. Commands that do not reach the area are not sent to the GPU. If the boxes take more than half of the target, it draws all, which then costs less.

@@ -232,6 +232,9 @@ impl Tree {
         let Some((surface, corners)) = self.surface_of(index) else {
             return [MARGIN; 2];
         };
+        if self.transformer_of(index).is_some() {
+            return [MARGIN; 2];
+        }
         let view = self.node(index).frame;
         let left = view.x - surface.x;
         let top = view.y - surface.y;
@@ -346,6 +349,7 @@ impl Tree {
                 return None;
             }
             let (_, bars) = self.scrollbars(node)?;
+            let point = self.point_at(node, point);
             let bar = bars
                 .into_iter()
                 .flatten()
@@ -396,7 +400,7 @@ impl Tree {
         self.bars.held = Some(Held {
             spot,
             by,
-            grab: bar.along(by.position) - bar.thumb.0,
+            grab: bar.along(self.point_at(spot.node, by.position)) - bar.thumb.0,
             again: self.now + REPEAT_AFTER,
         });
         self.step_bar();
@@ -415,7 +419,8 @@ impl Tree {
             && let Some(bar) = self.bar(spot.node, spot.direction)
         {
             let free = (bar.track.1 - bar.thumb.1).max(f32::EPSILON);
-            let at = (bar.along(pointer.position) - grab - bar.track.0) / free;
+            let at = bar.along(self.point_at(spot.node, pointer.position));
+            let at = (at - grab - bar.track.0) / free;
             self.scroll_along(spot, at.clamp(0.0, 1.0) * bar.range - bar.offset);
         }
         true
@@ -441,7 +446,8 @@ impl Tree {
         let Some(held) = &self.bars.held else {
             return;
         };
-        let (spot, at) = (held.spot, held.by.position);
+        let spot = held.spot;
+        let at = self.point_at(spot.node, held.by.position);
         let Some(bar) = self.bar(spot.node, spot.direction) else {
             return;
         };

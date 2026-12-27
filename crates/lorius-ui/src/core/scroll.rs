@@ -152,12 +152,14 @@ impl Tree {
         }
     }
 
-    /// Moves the content of node `index` as a wheel does, if it scrolls. Returns whether it moved.
+    /// Moves the content of node `index` as a wheel does that turned by `delta` in the window, if
+    /// it scrolls. Returns whether it moved.
     pub(crate) fn scroll_by_wheel(&mut self, index: usize, delta: Point) -> bool {
         let node = self.node(index);
         if !node.scrolls() {
             return false;
         }
+        let delta = self.way_at(index, delta);
         let delta = match node.kind {
             NodeKind::Scroll(way) if way.any_wheel => {
                 let more = if delta.x.abs() >= delta.y.abs() {
@@ -180,6 +182,12 @@ impl Tree {
             y: from.y - delta.y,
         };
         self.within_content(index, to)
+    }
+
+    /// Moves the content of scroller `index` along with something that went by `way` in the
+    /// window. Returns whether it moved.
+    pub(crate) fn scroll_along_with(&mut self, index: usize, way: Point) -> bool {
+        self.scroll_node(index, self.way_at(index, way))
     }
 
     /// Moves the content of scroller `index` by `delta` for the user. Returns whether it moved.
@@ -341,7 +349,8 @@ impl Pass<'_> {
                 self.scroll_to_show(scroller, by, |tree| {
                     let shown = tree.node(index);
                     let margin = -shown.layout.scroll_margin.unwrap_or(0.0);
-                    Some(shown.frame.inset(Insets::all(margin)))
+                    let frame = shown.frame.inset(Insets::all(margin));
+                    Some(tree.rect_for(scroller, index, frame))
                 });
                 if innermost {
                     return;
@@ -357,7 +366,7 @@ impl Pass<'_> {
             if self.tree.node(scroller).scrolls() {
                 self.scroll_to_show(scroller, ScrolledBy::User, |tree| {
                     let caret = tree.field(index)?.edit.caret();
-                    Some(tree.caret_box(index, caret))
+                    Some(tree.rect_for(scroller, index, tree.caret_box(index, caret)))
                 });
             }
             let node = self.tree.node(scroller);
@@ -365,7 +374,7 @@ impl Pass<'_> {
         }
     }
 
-    /// Moves scroller `index` as little as shows what `frame` gives, which is in the window.
+    /// Moves scroller `index` as little as shows what `frame` gives, which is as its own frame.
     fn scroll_to_show(
         &mut self,
         index: usize,

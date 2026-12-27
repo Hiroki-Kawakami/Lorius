@@ -19,6 +19,17 @@ pub enum Direction {
     Column,
 }
 
+impl Direction {
+    /// The one that `way` goes further along.
+    pub(crate) fn of(way: Point) -> Self {
+        if way.x.abs() >= way.y.abs() {
+            Self::Row
+        } else {
+            Self::Column
+        }
+    }
+}
+
 /// Where children go across the main axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Align {

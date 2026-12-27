@@ -130,7 +130,7 @@ impl Tree {
         texts
     }
 
-    /// Where the lines of text node `index` are in the window, however much its box trims.
+    /// Where the lines of text node `index` are, as its frame is, however much its box trims.
     fn text_box(&self, index: usize) -> Rect {
         let node = self.node(index);
         node.lines().map_or(node.frame, |(lines, origin)| {
@@ -142,8 +142,11 @@ impl Tree {
     fn place_near(&self, texts: &[usize], point: Point) -> Option<Place> {
         let away = |index: usize| {
             let frame = self.text_box(index);
-            let beyond =
-                |at: f32, start: f32, length: f32| (start - at).max(at - start - length).max(0.0);
+            let mapping = self.mapping_of(index);
+            let (point, scale) = (mapping.inverse().point(point), mapping.scale());
+            let beyond = |at: f32, start: f32, length: f32| {
+                (start - at).max(at - start - length).max(0.0) * scale
+            };
             let x = beyond(point.x, frame.x, frame.width);
             (beyond(point.y, frame.y, frame.height), x)
         };
@@ -153,6 +156,7 @@ impl Tree {
             down.then(ax.total_cmp(bx))
         })?;
         let frame = self.text_box(node);
+        let point = self.point_at(node, point);
         let at = if point.y < frame.y {
             0
         } else if point.y >= frame.y + frame.height {
@@ -282,6 +286,7 @@ impl Tree {
         };
         let on_it = selection.order.iter().any(|&index| {
             let lines = self.node(index).lines();
+            let point = self.point_at(index, point);
             let boxes = lines.zip(selection.range_in(index));
             boxes.is_some_and(|((lines, origin), range)| {
                 let mut boxes = lines.selection(range).into_iter();
