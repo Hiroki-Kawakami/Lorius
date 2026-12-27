@@ -26,6 +26,7 @@ mod select;
 mod slider;
 mod split;
 mod switch;
+mod table;
 mod tabs;
 mod text_area;
 mod text_field;
@@ -53,13 +54,14 @@ pub use select::{Select, select};
 pub use slider::{Slider, slider};
 pub use split::{Split, split};
 pub use switch::{Switch, switch};
+pub use table::{Table, table};
 pub use tabs::{Tab, Tabs, tab, tabs};
 pub use text_area::{TextArea, text_area};
 pub use text_field::{TextField, copy_menu, text_field};
 pub use theme::{
     ButtonGroupStyles, CheckboxStyles, Colors, DialogStyles, Gloss, Icons, MenuBarStyles,
     MenuStyles, MeterStyles, Motions, RadioStyles, SegmentedStyles, SliderStyles, SwitchStyles,
-    TabStyles, TabsStyles, Theme, TitleBarStyles, theme,
+    TabStyles, TableStyles, TabsStyles, Theme, TitleBarStyles, theme,
 };
 pub use title_bar::{TitleBar, title_bar};
 pub use tooltip::TooltipExt;

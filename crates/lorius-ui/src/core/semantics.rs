@@ -118,7 +118,10 @@ impl Tree {
             return;
         }
         let mut children = Vec::new();
-        for &child in node.children.iter().filter(|&&i| !self.node(i).left_out) {
+        let header = self.header_of(index);
+        let others = node.children.iter().filter(|&&i| Some(i) != header);
+        let inside = header.iter().chain(others);
+        for &child in inside.filter(|&&i| !self.node(i).left_out) {
             if self.node(child).on.shown_while != Some(ShownWhile::Unused) {
                 self.describe_node(child, &mut children);
             } else if !self.is_hidden(child) {

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use lorius_gfx::{Point, Rect, Size};
 
+use crate::core::collection::Goes;
 use crate::core::component::ViewCx;
 use crate::core::element::{Built, Common, Element, Interaction, Kind, Widget, impl_widget};
 use crate::core::geometry::{Insets, RectExt};
@@ -33,6 +34,8 @@ pub(crate) struct ScrollState {
     pub(crate) moved: Option<Duration>,
     /// What of the padding is for the bars.
     pub(crate) bar_room: Insets,
+    /// What of the padding at the top is for a header.
+    pub(crate) header: f32,
     /// What scrolled it since the app was last told where it is.
     pub(crate) by: Option<ScrolledBy>,
     pub(crate) told: Option<Box<ScrollPosition>>,
@@ -346,7 +349,7 @@ impl Pass<'_> {
         {
             inner = scroller;
             if self.tree.node(scroller).scrolls() {
-                self.scroll_to_show(scroller, by, |tree| {
+                self.scroll_to_show(scroller, index, by, |tree| {
                     let shown = tree.node(index);
                     let margin = -shown.layout.scroll_margin.unwrap_or(0.0);
                     let frame = shown.frame.inset(Insets::all(margin));
@@ -364,7 +367,7 @@ impl Pass<'_> {
         let mut around = Some(index);
         while let Some(scroller) = around {
             if self.tree.node(scroller).scrolls() {
-                self.scroll_to_show(scroller, ScrolledBy::User, |tree| {
+                self.scroll_to_show(scroller, index, ScrolledBy::User, |tree| {
                     let caret = tree.field(index)?.edit.caret();
                     Some(tree.rect_for(scroller, index, tree.caret_box(index, caret)))
                 });
@@ -374,10 +377,12 @@ impl Pass<'_> {
         }
     }
 
-    /// Moves scroller `index` as little as shows what `frame` gives, which is as its own frame.
+    /// Moves scroller `index` as little as shows what `frame` gives of node `inside`, which is as
+    /// its own frame.
     fn scroll_to_show(
         &mut self,
         index: usize,
+        inside: usize,
         by: ScrolledBy,
         frame: impl Fn(&Tree) -> Option<Rect>,
     ) {
@@ -388,9 +393,16 @@ impl Pass<'_> {
             };
             let node = self.tree.node(index);
             let view = node.frame.inset(node.padding);
+            let Goes { across, down } = self.tree.goes_with(index, inside);
             let way = Point {
-                x: reveal(frame.x, frame.width, view.x, view.width),
-                y: reveal(frame.y, frame.height, view.y, view.height),
+                x: across.map_or(0.0, |left| {
+                    reveal(frame.x, frame.width, view.x + left, view.width - left)
+                }),
+                y: if down {
+                    reveal(frame.y, frame.height, view.y, view.height)
+                } else {
+                    0.0
+                },
             };
             self.scroll_by(index, way, by);
         }

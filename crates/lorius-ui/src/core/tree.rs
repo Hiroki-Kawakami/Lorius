@@ -170,6 +170,12 @@ pub(crate) struct Node {
     pub(crate) measured: Measured,
     /// Layout found no place for it, so that it does not show for now.
     pub(crate) left_out: bool,
+    /// For what has its content go across with a collection whose items stay: how far in from the
+    /// left of the collection that content shows, set by layout.
+    pub(crate) goes_across: Option<f32>,
+    /// How much of a header, at its right, is above the bar beside the items and stays empty, set
+    /// by layout.
+    pub(crate) over_bar: f32,
     /// Among its siblings.
     pub(crate) place: usize,
     /// The sibling it lies over and has the conditions of.
@@ -226,6 +232,8 @@ impl Node {
             padding: Insets::ZERO,
             measured: Measured::default(),
             left_out: false,
+            goes_across: None,
+            over_bar: 0.0,
         }
     }
 
@@ -1212,9 +1220,11 @@ impl Tree {
             Kind::Transformed { transform, content } => {
                 (NodeKind::Transformed(transform), vec![content])
             }
-            Kind::Collection(spec) => {
+            Kind::Collection(mut spec) => {
+                let header = spec.header.take();
                 let node = CollectionNode::new(spec, owner);
-                (NodeKind::Collection(Box::new(node)), Vec::new())
+                let node = NodeKind::Collection(Box::new(node));
+                (node, header.into_iter().collect())
             }
             Kind::Field(mut spec) => {
                 let sides = spec.take_sides();
@@ -1272,7 +1282,10 @@ impl Tree {
         let (attached, bound) = self.dress(index, common, look, interaction);
         self.reconcile_attached(index, attached, text_style, owner);
         self.reconcile_bound(index, bound, owner);
-        if !is_collection {
+        if is_collection {
+            let header = child_elements.into_iter().next();
+            self.reconcile_header(index, header, text_style, owner);
+        } else {
             self.reconcile_children(index, child_elements, text_style, owner);
             self.set_mark(index, marked);
         }
@@ -1667,6 +1680,9 @@ impl Tree {
                 if tree.is_popover(child) || tree.is_hidden(child) || tree.is_lowered(child) {
                     continue;
                 }
+                if tree.is_under_header(index, child, point) {
+                    continue;
+                }
                 if visit(tree, child, point, path) {
                     taken = true;
                     fallback = None;
@@ -1733,7 +1749,10 @@ impl Tree {
             };
             let scale = scale * node.mapping().scale();
             for &child in &node.children {
-                if tree.is_popover(child) || tree.is_hidden(child) {
+                if tree.is_popover(child)
+                    || tree.is_hidden(child)
+                    || tree.is_under_header(index, child, point)
+                {
                     continue;
                 }
                 let node = tree.node(child);
@@ -1810,6 +1829,7 @@ impl Tree {
         // From the coordinates of what it is in at that point.
         let mut inside = Mapping::IDENTITY;
         let mut around = self.node(index).parent;
+        let mut from = index;
         let mut over_window = self.is_popover(index);
         let mut over_all = self.is_lowered(index);
         while let Some(at) = around.filter(|_| !over_window && !over_all) {
@@ -1821,6 +1841,12 @@ impl Tree {
             if let Some((clip, _)) = node.clip_shape(&visual, node.frame) {
                 shown = shown.intersection(inside.rect(clip));
             }
+            if let Some(below) = self.below_header(at)
+                && self.header_of(at) != Some(from)
+            {
+                shown = shown.intersection(inside.rect(below));
+            }
+            from = at;
             over_window = self.is_popover(at);
             over_all = self.is_lowered(at);
             around = node.parent;

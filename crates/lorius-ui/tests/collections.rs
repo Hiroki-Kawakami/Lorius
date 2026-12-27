@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use lorius_gfx::Rect;
 use lorius_ui::automation::{TestApp, open};
 use lorius_ui::*;
 
@@ -414,6 +415,93 @@ fn a_flick_goes_on_past_what_is_not_measured() {
     let (fitted, fixed) = (far(fitted, |item| item.1), far(fixed, |_| 20.0));
     assert!(fixed > 200.0, "{fixed}");
     assert!((fitted - fixed).abs() < 1.0, "{fitted} is not {fixed}");
+}
+
+fn headed(items: Vec<Item>) -> Rc<Collection<i32>> {
+    let all = row([])
+        .size(20.0, 10.0)
+        .label("all")
+        .focusable(Focusable::Tab);
+    let header = row([all]).height(30.0).label("header");
+    fixed(items).header(header)
+}
+
+#[test]
+fn a_header_stays_above_the_items() {
+    let mut test = show(uneven(0..100), headed);
+    assert_eq!(
+        test.app.find("'header'").frame(),
+        Rect::new(0.0, 0.0, 200.0, 30.0)
+    );
+    assert_eq!(test.span(0), (30.0, 50.0));
+    test.scroll(35.0);
+    assert_eq!(test.app.find("'header'").frame().y, 0.0);
+    assert_eq!(test.span(2), (35.0, 55.0));
+    test.scroll_to(ScrollTarget::index(1));
+    assert_eq!(test.span(1), (30.0, 50.0));
+    test.scroll_to(ScrollTarget::index(50).align(ScrollAlign::Start));
+    assert_eq!(test.span(50).0, 30.0);
+    test.scroll_to(ScrollTarget::end());
+    assert_eq!(test.span(99).1, 100.0);
+    test.set(Vec::new());
+    assert_eq!(test.app.find("'header'").frame().y, 0.0);
+}
+
+#[test]
+fn a_header_goes_across_with_the_items() {
+    let mut test = show(uneven(0..100), |items| {
+        let header = row([]).height(30.0).label("header");
+        collection(keyed(items, |i| i.0), ListLayout::columns(20.0), boxed).header(header)
+    });
+    test.app.find("'list'").scroll(50.0, 0.0);
+    assert_eq!(
+        test.app.find("'header'").frame(),
+        Rect::new(-50.0, 0.0, 2000.0, 30.0)
+    );
+    assert_eq!(
+        test.app.find("'3'").frame(),
+        Rect::new(10.0, 30.0, 20.0, 70.0)
+    );
+}
+
+#[test]
+fn what_is_in_a_header_is_reached_without_scrolling() {
+    let chosen = state(Selection::single());
+    let picked = chosen.clone();
+    let mut test = show(uneven(0..100), move |items| {
+        let picked = picked.clone();
+        headed(items).on_select(&picked.get(), move |next, _| picked.set(next))
+    });
+    test.scroll(35.0);
+    // Item 1, which starts at 15, is below the header there.
+    test.app.find("'header'").click();
+    assert_eq!(chosen.get().len(), 0);
+    test.app.key("tab");
+    assert_eq!(test.app.find("focused").name(), "all");
+    assert_eq!(test.span(2).0, 35.0);
+    test.app.key("tab");
+    assert_eq!(test.app.find("focused").name(), "0");
+    assert_eq!(test.span(0).0, 30.0);
+}
+
+#[test]
+fn a_header_comes_and_goes() {
+    let headed_now = state(false);
+    let is_headed = headed_now.clone();
+    let mut test = show(uneven(0..100), move |items| {
+        if is_headed.get() {
+            headed(items)
+        } else {
+            fixed(items)
+        }
+    });
+    assert_eq!(test.span(0).0, 0.0);
+    for (on, start) in [(true, 30.0), (false, 0.0), (true, 30.0)] {
+        headed_now.set(on);
+        test.set(uneven(0..101 + on as i32));
+        assert_eq!(test.span(0).0, start);
+        assert_eq!(test.app.count("'header'"), on as usize);
+    }
 }
 
 #[test]

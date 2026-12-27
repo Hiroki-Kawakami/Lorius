@@ -524,6 +524,7 @@ impl<'p> Pass<'p> {
         node.frame = frame;
         node.padding = padding;
         node.scroll.bar_room = Insets::ZERO;
+        node.scroll.header = 0.0;
         let content = frame.inset(padding);
         match &node.kind {
             NodeKind::Component(_) => {

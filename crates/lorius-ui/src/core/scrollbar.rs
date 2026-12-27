@@ -227,6 +227,14 @@ impl Tree {
             .then(|| (self.node(root).frame, Corners::all(corners.bottom_right)))
     }
 
+    /// What the bar of scroller `index` along `direction` goes along the edge of.
+    fn bar_view(&self, index: usize, direction: Direction) -> Rect {
+        let below = self
+            .below_header(index)
+            .filter(|_| direction == Direction::Column);
+        below.unwrap_or(self.node(index).frame)
+    }
+
     /// How far a bar of scroller `index` stays from the start and the end of its view.
     fn bar_ends(&self, index: usize, direction: Direction) -> [f32; 2] {
         let Some((surface, corners)) = self.surface_of(index) else {
@@ -235,7 +243,7 @@ impl Tree {
         if self.transformer_of(index).is_some() {
             return [MARGIN; 2];
         }
-        let view = self.node(index).frame;
+        let view = self.bar_view(index, direction);
         let left = view.x - surface.x;
         let top = view.y - surface.y;
         let right = surface.width - left - view.width;
@@ -262,6 +270,12 @@ impl Tree {
         let (view, content, offset) = (node.frame, node.scroll.content, node.scroll.offset);
         let more_down = runs_past(content.height, view.height);
         let more_across = runs_past(content.width, view.width);
+        let above = self.bar_view(index, direction).y - view.y;
+        let view = self.bar_view(index, direction);
+        let content = Size {
+            height: content.height - above,
+            ..content
+        };
         let (start, room, content, offset, more, both) = match direction {
             Direction::Column => (
                 view.y,
@@ -601,6 +615,34 @@ mod tests {
         app.send(WindowEvent::PointerUp(button(-50.0, 900.0)));
         app.send(WindowEvent::PointerMoved(mouse(194.0, 10.0)));
         assert_eq!(offset(&mut app), 800.0);
+    }
+
+    #[test]
+    fn a_bar_starts_below_a_header() {
+        let mut app = show(Scrollbars::Always, |clicks| {
+            let clicks = clicks.clone();
+            let pressed = row([])
+                .label("header")
+                .height(100.0)
+                .on_click(move |_, _| clicks.update(|clicks| *clicks += 1));
+            collection(0..50, ListLayout::rows(20.0), |i, _| {
+                row([]).label(&format!("row {i}"))
+            })
+            .header(pressed)
+        });
+        let start = |app: &mut TestApp| app.find("'row 40'").frame().y;
+        // Above, there is nothing of the bar to press.
+        app.send(WindowEvent::PointerDown(button(194.0, 50.0)));
+        app.send(WindowEvent::PointerUp(button(194.0, 50.0)));
+        assert_eq!(app.count("'row 40'"), 0);
+        // 1000 points of rows in a view of 100, moved by 900 along 70.
+        app.send(WindowEvent::PointerDown(button(194.0, 110.0)));
+        app.send(WindowEvent::PointerMoved(mouse(194.0, 180.0)));
+        assert_eq!(start(&mut app), 0.0);
+        app.send(WindowEvent::PointerUp(button(194.0, 180.0)));
+        // A press on the track goes on by what shows below the header.
+        app.send(WindowEvent::PointerDown(button(194.0, 105.0)));
+        assert_eq!(start(&mut app), 100.0);
     }
 
     #[test]

@@ -234,7 +234,8 @@ impl Tree {
         let (offset, content, view) = (node.scroll.offset, node.scroll.content, node.frame.size());
         let room = node.frame.inset(node.padding);
         let shown = self.collection_at(index).map(|collection| {
-            let shows = Rect::new(offset.x, offset.y, room.width, room.height);
+            let across = collection.across(offset.x);
+            let shows = Rect::new(across, offset.y, room.width, room.height);
             (collection, collection.layout.items_in(shows))
         });
         let (mut items, mut item) = (0..0, None);
@@ -330,7 +331,11 @@ impl Tree {
                     None => from + reveal(at, length, from, room),
                 };
                 Point {
-                    x: to(frame.x, frame.width, from.x, room.width),
+                    x: if collection?.stays_across() {
+                        from.x
+                    } else {
+                        to(frame.x, frame.width, from.x, room.width)
+                    },
                     y: to(frame.y, frame.height, from.y, room.height),
                 }
             }

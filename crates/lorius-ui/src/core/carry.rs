@@ -318,15 +318,23 @@ impl Window {
         };
         let direction = receives.direction;
         let slot = self.tree.slots(target).first().copied();
-        let Some(scroller) = slot.and_then(|slot| self.tree.scroller_in(slot, target)) else {
+        let inside = slot.and_then(|slot| self.tree.scroller_in(slot, target));
+        let inside = inside.map(|scroller| (scroller, scroller));
+        let Some((scroller, shown)) =
+            inside.or_else(|| Some((self.tree.goes_across_in(target)?, target)))
+        else {
             return;
         };
-        let (start, end) = span(self.tree.node(scroller).frame, direction);
-        let at = along(self.tree.point_at(scroller, at), direction);
+        let (start, end) = span(self.tree.node(shown).frame, direction);
+        let at = along(self.tree.point_at(shown, at), direction);
         let near = |inside: f32| ((EDGE - inside) / EDGE).clamp(0.0, 1.0);
         let by = SPEED * time * (near(at - start) - near(end - at));
         if by != 0.0 {
-            self.tree.scroll_node(scroller, Point { x: by, y: by });
+            let by = match direction {
+                Direction::Row => Point { x: by, y: 0.0 },
+                Direction::Column => Point { x: 0.0, y: by },
+            };
+            self.tree.scroll_node(scroller, by);
         }
     }
 }

@@ -44,7 +44,8 @@ pub struct Theme {
     pub mono: TextStyle,
     /// Between parts that belong together.
     pub gap: f32,
-    /// The height of a `list_row`, for the layout of the list it is in too.
+    /// The height of a row of a `table` and of a `list_row`, for the layout of the list that is
+    /// in too.
     pub row: f32,
     pub icons: Icons,
     pub motion: Motions,
@@ -73,6 +74,7 @@ pub struct Theme {
     /// Of the lines of a `split`, over `divider`.
     pub split: Style,
     pub list_row: Style,
+    pub table: TableStyles,
     pub dialog: DialogStyles,
     /// Over `control`.
     pub select: Style,
@@ -190,6 +192,9 @@ pub struct Icons {
     pub close: Icon,
     /// In a title bar, for the menus of the window.
     pub menu: Icon,
+    /// In the heading of the column that a table is sorted by.
+    pub ascending: Icon,
+    pub descending: Icon,
 }
 
 /// How parts go from one look to another. With [`Motion::NONE`], they do at once.
@@ -275,6 +280,21 @@ pub struct TabStyles {
     pub mark: Style,
     /// The dot of a tab for what is not saved.
     pub unsaved: Style,
+}
+
+/// Of what a table is made of. For headings and cells to be in line, neither `header` nor `row`
+/// has padding.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TableStyles {
+    /// Behind all headings.
+    pub header: Style,
+    pub heading: Style,
+    pub row: Style,
+    pub cell: Style,
+    /// Of the lines between headings, which size the columns.
+    pub handle: Style,
+    /// Of the line beside pinned columns while others are scrolled below them.
+    pub pinned_line: Style,
 }
 
 /// Of what a meter is made of.
@@ -441,6 +461,8 @@ impl Theme {
                 submenu: icons::CHEVRON_RIGHT,
                 close: icons::X,
                 menu: icons::MENU_2,
+                ascending: icons::CHEVRON_UP,
+                descending: icons::CHEVRON_DOWN,
             },
             motion: Motions {
                 color: lasting(100),
@@ -468,6 +490,7 @@ impl Theme {
             divider: Style::default(),
             split: Style::default(),
             list_row: Style::default(),
+            table: TableStyles::default(),
             dialog: DialogStyles::default(),
             select: Style::default(),
             float: Style::default(),

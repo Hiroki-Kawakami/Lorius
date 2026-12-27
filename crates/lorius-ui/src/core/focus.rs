@@ -229,6 +229,9 @@ impl Tree {
     pub(crate) fn tab_order(&self, index: usize, out: &mut Vec<usize>) {
         let node = self.node(index);
         if let NodeKind::Collection(collection) = &node.kind {
+            if let Some(header) = self.header_of(index) {
+                self.tab_order(header, out);
+            }
             if collection.count > 0 && self.takes_focus(index) {
                 out.push(index);
                 if collection.takes_items()
@@ -735,6 +738,12 @@ impl Tree {
         if to.is_none() {
             self.keyed = None;
         }
+        // What was pressed in it shows already, and all of it may not fit.
+        let shows = to.is_some_and(|to| self.takes_items(to));
+        let reveal = self.reveal.take();
         self.set_focus(to, false);
+        if shows {
+            self.reveal = reveal;
+        }
     }
 }

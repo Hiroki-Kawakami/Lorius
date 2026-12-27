@@ -273,6 +273,36 @@ fn what_is_transformed_shows_as_when_all_is_drawn() {
 }
 
 #[test]
+fn a_table_shows_as_when_all_is_drawn() {
+    let mut test = show(|value, _| {
+        let columns = ["a", "b", "c"].map(|id| {
+            let shown = move |i: &usize, _: &mut ViewCx| text(format!("{id} {i}"));
+            table_column(id, id, shown).width(70.0)
+        });
+        let [first, second, third] = columns;
+        let state = ColumnState {
+            id: "b",
+            width: 70.0 + value as f32,
+            hidden: false,
+        };
+        table(0..40, &[state], [first.pinned(), second, third])
+            .rows(ListLayout::rows(18.0))
+            .row_style(style().background(Color::rgb(0x204060)))
+            .header_style(style().height(20.0).background(RED.alpha(0.3)))
+            .pinned_line(1.0, row([]).background(BLUE))
+            .label("table")
+            .into_element()
+    });
+    for step in 0..6 {
+        test.app.find("'table'").scroll(9.0, 0.0);
+        test.app.find("'table'").scroll(0.0, 7.0);
+        test.frames(2);
+        test.set(step);
+    }
+    assert!(test.taken() > 6, "{}", test.taken());
+}
+
+#[test]
 fn a_surface_shows_anew_where_it_is() {
     let sender = surface_sender();
     let shown = Rc::clone(&sender);

@@ -85,6 +85,7 @@ impl Tree {
             padding.right = padding.right.max(reach.controls.trailing);
             left = left.without(Sides::TOP);
         }
+        padding.right += node.over_bar;
         (padding, reach.only(left))
     }
 

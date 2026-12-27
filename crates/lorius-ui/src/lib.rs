@@ -32,6 +32,9 @@ pub use behavior::press::PressExt;
 pub use behavior::select::Selection;
 pub use behavior::slide::{Slide, SlideExt};
 pub use behavior::split::{Pane, PaneState, Split, pane, split};
+pub use behavior::table::{
+    ColumnState, Heading, Sort, SortOrder, Table, TableColumn, table, table_column,
+};
 pub use behavior::tabs::{StripTab, TabStrip, strip_tab, tab_strip};
 pub use behavior::text_area::{TextArea, text_area};
 pub use behavior::text_input::{TextInput, text_input};

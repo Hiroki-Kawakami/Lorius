@@ -399,7 +399,8 @@ fn draw_node(
     painter.opacity = inherited.opacity;
     draw_box(frame, visual, painter);
 
-    let children = |painter: &mut Painter| {
+    let header = tree.header_of(index);
+    let items = |painter: &mut Painter| {
         for (gone, by) in tree.leaving_in(index) {
             let origin = painter.origin;
             painter.origin = Point {
@@ -409,10 +410,19 @@ fn draw_node(
             visit(tree, gone, painter, inherited);
             painter.origin = origin;
         }
-        for &child in &node.children {
+        for &child in node.children.iter().filter(|&&i| Some(i) != header) {
             if !tree.is_popover(child) && !tree.is_hidden(child) && !tree.is_lowered(child) {
                 visit(tree, child, painter, inherited);
             }
+        }
+    };
+    let children = |painter: &mut Painter| {
+        match tree.below_header(index) {
+            Some(below) => painter.clip(below, Corners::default(), items),
+            None => items(painter),
+        }
+        if let Some(header) = header {
+            visit(tree, header, painter, inherited);
         }
     };
     let inside = |painter: &mut Painter| {

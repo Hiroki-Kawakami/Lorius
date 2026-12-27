@@ -70,15 +70,20 @@ impl Widget for ListRow {
 }
 
 fn line(theme: &Theme) -> Style {
-    let colors = &theme.colors;
-    let flat = |color| face(color, [0.0; 3]);
-    soft(theme)
+    highlighted(theme)
         .height(theme.row)
         .padding_xy(7.0, 0.0)
         .gap(6.0)
         .align(Align::Center)
         .radius(4.0)
         .text_style(theme.text)
+}
+
+/// The look of an item of a list as the pointer, the selection and the focus are on it.
+pub(crate) fn highlighted(theme: &Theme) -> Style {
+    let colors = &theme.colors;
+    let flat = |color| face(color, [0.0; 3]);
+    soft(theme)
         .background(flat(Color::TRANSPARENT))
         .when(Condition::HOVERED, |v| {
             v.background(flat(theme.gloss.face_hovered))

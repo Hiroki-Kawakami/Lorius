@@ -8,7 +8,7 @@
 use lorius::kit::{
     Theme, TooltipExt, actions, alert, badge, button, button_group, checkbox, choice, copy_menu,
     dialog, divider, float, heading, icons, list_row, menu, meter, radio_group, segmented, select,
-    slider, split, switch, tab, tabs, text_area, text_field, title_bar,
+    slider, split, switch, tab, table, tabs, text_area, text_field, title_bar,
 };
 use lorius::*;
 
@@ -53,6 +53,46 @@ fn devices() -> Vec<Device> {
         ("Spare", "Serial"),
     ];
     (0..).zip(all).map(device).collect()
+}
+
+#[derive(Clone, PartialEq)]
+struct Document {
+    id: u32,
+    name: String,
+    kind: &'static str,
+    kilobytes: u32,
+    /// In days.
+    age: u32,
+}
+
+impl Keyed for Document {
+    type Key = u32;
+
+    fn key(&self) -> u32 {
+        self.id
+    }
+}
+
+fn documents(sort: &Sort<&str>) -> Vec<Document> {
+    let kinds = ["Text", "Image", "Sound", "Archive"];
+    let document = |id: u32| Document {
+        id,
+        name: format!("Document {id}"),
+        kind: kinds[id as usize % kinds.len()],
+        kilobytes: id * 7919 % 5000 + 1,
+        age: id * 31 % 90,
+    };
+    let mut all: Vec<Document> = (1..=200).map(document).collect();
+    match sort.column {
+        "kind" => all.sort_by_key(|document| document.kind),
+        "size" => all.sort_by_key(|document| document.kilobytes),
+        "edited" => all.sort_by_key(|document| document.age),
+        _ => {}
+    }
+    if sort.order == SortOrder::Descending {
+        all.reverse();
+    }
+    all
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +199,9 @@ struct Kit;
 struct KitState {
     devices: State<Vec<Device>>,
     chosen: State<Selection<u32>>,
+    columns: State<Vec<ColumnState<&'static str>>>,
+    sort: State<Sort<&'static str>>,
+    picked: State<Selection<u32>>,
     span: State<Span>,
     checked: State<[bool; 2]>,
     on: State<bool>,
@@ -251,6 +294,12 @@ impl Component for Kit {
         KitState {
             devices: state(devices()),
             chosen: state(Selection::multiple()),
+            columns: state(Vec::new()),
+            sort: state(Sort {
+                column: "name",
+                order: SortOrder::Ascending,
+            }),
+            picked: state(Selection::multiple()),
             span: state(Span::Week),
             checked: state([true, false]),
             on: state(true),
@@ -465,6 +514,7 @@ impl Kit {
             self.tabs(s, theme, cx),
             divider(),
             self.list(s, theme, cx),
+            self.table(s, theme, cx),
             self.split(s, theme, cx),
             self.dialogs(s, theme),
             self.pickers(s, theme),
@@ -609,6 +659,53 @@ impl Kit {
             theme,
             [list, text(count).foreground(theme.colors.ink_secondary)],
         )
+    }
+
+    fn table(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {
+        let (columns, sorting) = (s.columns.clone(), s.sort.clone());
+        let (picked, opened) = (s.picked.clone(), s.pressed.clone());
+        let sort = cx.read(&s.sort);
+        let faint = theme.colors.ink_secondary;
+        let line = move |words: &str| text(words).max_lines(1).foreground(faint);
+        let table = table(
+            documents(&sort),
+            &cx.read(&s.columns),
+            [
+                table_column("name", "Name", |of: &Document, _| {
+                    text(&of.name).max_lines(1)
+                })
+                .width(160.0)
+                .grow(1.0)
+                .pinned()
+                .sortable(),
+                table_column("kind", "Kind", move |of: &Document, _| line(of.kind))
+                    .width(90.0)
+                    .sortable()
+                    .hideable(),
+                table_column("size", "Size", move |of: &Document, _| {
+                    line(&format!("{} KB", of.kilobytes))
+                })
+                .width(80.0)
+                .justify(Justify::End)
+                .sortable_from(SortOrder::Descending)
+                .hideable(),
+                table_column("edited", "Edited", move |of: &Document, _| {
+                    line(&format!("{} days ago", of.age))
+                })
+                .width(110.0)
+                .sortable()
+                .hideable(),
+            ],
+        )
+        .sorted(sort)
+        .on_sort(move |sort, _| sorting.set(sort))
+        .on_columns_change(move |next, _| columns.set(next))
+        .on_select(&cx.read(&s.picked), move |next, _| picked.set(next))
+        .on_open(move |id, _| opened.set(format!("Document {id} was opened")))
+        .label("Documents")
+        .size(480.0, theme.row * 7.5)
+        .border(1.0, theme.colors.line);
+        part("Table", theme, [table])
     }
 
     fn split(&self, s: &KitState, theme: &Theme, cx: &mut ViewCx) -> Element {

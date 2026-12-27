@@ -56,6 +56,7 @@ What can be set on any element works on all of them too, with the same methods: 
 | `tabs` | what is open, of which one shows, as [tabs](#tabs) |
 | `select` | one of several, which show when it is pressed. `placeholder` shows while none is chosen |
 | `list_row` | a line of a [list](#lists), with anything in it. Alone, `on_press` makes it a button |
+| `table` | many items in rows and columns, as a [table](#tables) |
 | `dialog` | a [dialog](#dialogs) to work in, with a title and the system's close button, around anything |
 | `alert` | a [question or a notice](#dialogs) over the dimmed window, around anything |
 | `heading` | what an alert asks or tells, above the rest of it |
@@ -105,6 +106,26 @@ collection(cx.read(&s.devices), ListLayout::rows(theme.row), |device, _| {
 ```
 
 What is selected is gray while the focus is elsewhere.
+
+## Tables
+
+`table` is that of [ui.md](ui.md#tables) with a look, and takes the same columns, made with `table_column`:
+
+```rust
+table(cx.read(&s.files), &cx.read(&s.columns), [
+    table_column("name", "Name", |file: &File, _| text(&file.name).max_lines(1))
+        .width(200.0)
+        .grow(1.0)
+        .sortable(),
+    table_column("kind", "Kind", |file: &File, _| text(file.kind())).hideable(),
+])
+.sorted(cx.read(&s.sort))
+.on_sort(move |by, _| sort.set(by))
+.on_columns_change(move |to, _| columns.set(to))
+.on_select(&cx.read(&s.chosen), move |next, _| chosen.set(next))
+```
+
+The rows are `theme.row` high, unless `rows` sets another layout, and look as a `list_row` does when hovered, selected or focused, from one side of the table to the other. An arrow in the heading shows how the rows are sorted. The menu of the headings hides and shows the columns that are `hideable`.
 
 ## Tabs
 
@@ -260,8 +281,8 @@ if cx.read(&reduced) {
 | `colors` | by role. `set_accent` sets both accents from a hue of OKLCH in degrees, so that white text on them can be read at any |
 | `gloss` | the faces, lines and light that parts share |
 | `text`, `mono`, `gap` | for the app's own elements as much as for the parts. `set_text_size` sets sizes and line heights |
-| `row` | the height of a `list_row`, for the layout of its list too |
-| `icons` | what parts show by themselves: `check` in checkboxes and menus, `mixed` in checkboxes, `open` in selects, `submenu` in menus, `close` in tabs |
+| `row` | the height of the rows of a `table` and of a `list_row`, for the layout of its list too |
+| `icons` | what parts show by themselves: `check` in checkboxes and menus, `mixed` in checkboxes, `open` in selects, `submenu` in menus, `close` in tabs, `ascending` and `descending` in the headings of tables |
 | `motion` | how long changes take, each a `Motion`: `color`, `slide` for the thumb of a switch and the line under what is chosen, `float` for menus and tooltips, `dialog`, and `meter` from one end to the other. `Motion::NONE` shows them at once |
 | `control` | a `Style` for buttons, fields, selects and the box of `segmented`, which leaves its padding out. Sliders take its height |
 | `button`, `field`, `select` | over `control` |
@@ -269,6 +290,7 @@ if cx.read(&reduced) {
 | `selected` | over `button` and `quiet`, while selected |
 | `button_group` | for `whole`, the box around the buttons, over `control`, whose padding it leaves out, and for each `item`, over `button`. With a larger radius for controls, the items want one too |
 | `list_row` | a `Style` |
+| `table` | for the `header` behind all headings, each `heading`, `row` and `cell`, the `handle` between headings, and the `pinned_line` beside pinned columns while others are scrolled below them. For headings and cells to be in line, `header` and `row` have no padding |
 | `dialog` | also of an alert: for `whole`, for the `title` or `heading`, and for the `actions`, whose padding keeps them off what is above |
 | `slider` | a `Style` each for `whole`, `track`, `filled` and `thumb` |
 | `checkbox` | for `whole`, `square` and `mark` |

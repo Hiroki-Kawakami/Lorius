@@ -159,7 +159,8 @@ fn moves<K: PartialEq>(ids: &[K], from: usize, before: Option<&K>) -> bool {
     before != ids.get(from) && before != ids.get(from + 1)
 }
 
-fn receive<K: Clone + Eq + 'static>(
+/// Takes one of `ids`, which are side by side, to put it elsewhere among them.
+pub(crate) fn receive<K: Clone + Eq + 'static>(
     ids: Rc<[K]>,
     line: (f32, Color),
     handler: ReorderHandler<K>,

@@ -46,8 +46,12 @@ impl Node {
             return self.frame.inset(self.padding).center();
         }
         let scroll = &self.scroll;
+        let across = match &self.kind {
+            NodeKind::Collection(collection) => collection.across(scroll.offset.x),
+            _ => scroll.offset.x,
+        };
         Point {
-            x: self.frame.x - scroll.offset.x + scroll.shift.x,
+            x: self.frame.x - across + scroll.shift.x,
             y: self.frame.y - scroll.offset.y + scroll.shift.y,
         }
     }
@@ -138,6 +142,10 @@ impl Tree {
         let mut at = 0;
         while let Some(&child) = self.node(index).children.get(at) {
             if !self.is_popover(child) && !self.node(child).left_out {
+                let mut inside = inside;
+                if self.header_of(index) == Some(child) {
+                    inside.origin.y = self.node(index).frame.y;
+                }
                 self.animate_in(child, inside);
             }
             at += 1;

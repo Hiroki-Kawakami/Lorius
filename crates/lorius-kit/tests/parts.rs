@@ -12,7 +12,7 @@ use lorius_gfx::Rect;
 use lorius_kit::{
     Theme, TooltipExt, actions, alert, badge, button, button_group, checkbox, choice, copy_menu,
     dialog, divider, float, heading, icons, list_row, load_fonts, menu, menu_bar, meter,
-    radio_group, segmented, select, slider, split, switch, tab, tabs, text_area, text_field,
+    radio_group, segmented, select, slider, split, switch, tab, table, tabs, text_area, text_field,
     title_bar,
 };
 use lorius_ui::automation::{TestApp, open};
@@ -1015,6 +1015,84 @@ fn a_line_is_moved(mut theme: Theme, name: &str) {
         .map(|state| state.size)
         .collect::<Vec<_>>();
     assert_eq!(sizes, [70.0, 30.0]);
+}
+
+struct Tabled {
+    theme: Theme,
+    states: State<Vec<ColumnState<char>>>,
+    sort: State<Option<Sort<char>>>,
+    chosen: State<Selection<usize>>,
+}
+
+impl Component for Tabled {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(self.theme.clone());
+        let Self {
+            states,
+            sort,
+            chosen,
+            ..
+        } = self;
+        let (sized, sorted, picked) = (states.clone(), sort.clone(), chosen.clone());
+        let column = |id: char, title: &str| {
+            let cell = move |i: &usize, _: &mut ViewCx| text(format!("{id}{i}")).role("words");
+            table_column(id, title, cell).width(80.0)
+        };
+        let columns = [
+            column('a', "First").pinned().sortable(),
+            column('b', "Second").hideable(),
+            column('c', "Third").justify(Justify::End).hideable(),
+        ];
+        table(keyed(0..30, |i| *i), &cx.read(states), columns)
+            .sorted(cx.read(sort))
+            .on_sort(move |by, _| sorted.set(Some(by)))
+            .on_columns_change(move |next, _| sized.set(next))
+            .on_select(&cx.read(chosen), move |next, _| picked.set(next))
+            .label("table")
+    }
+}
+
+#[test]
+fn a_table_is_sorted_sized_and_hides_columns() {
+    let mut theme = Theme::light();
+    theme.row = 30.0;
+    theme.table.cell = style().padding_xy(5.0, 0.0);
+    let tabled = Tabled {
+        theme,
+        states: state(Vec::new()),
+        sort: state(None),
+        chosen: state(Selection::multiple()),
+    };
+    let (states, sort) = (tabled.states.clone(), tabled.sort.clone());
+    let mut app = open(tabled, 300.0, 152.0);
+    let frame = |app: &mut TestApp, name: &str| app.find(name).frame();
+    let end = |frame: Rect| frame.x + frame.width;
+    assert_eq!(frame(&mut app, "words 'a1'").x, 5.0);
+    assert_eq!(end(frame(&mut app, "words 'c1'")), 235.0);
+    app.find("words 'b1'").click();
+    // Below headings that are a little higher than the rows.
+    assert_eq!(
+        frame(&mut app, "row selected"),
+        Rect::new(0.0, 62.0, 300.0, 30.0)
+    );
+
+    app.find("column-header 'First'").click();
+    let ascending = Sort {
+        column: 'a',
+        order: SortOrder::Ascending,
+    };
+    assert_eq!(sort.get(), Some(ascending));
+    app.find("splitter 'Second'").drag(20.0, 0.0);
+    assert_eq!(states.get()[1].width, 100.0);
+    app.find("column-header 'First'").secondary_click();
+    assert_eq!(app.count("menu-item"), 2);
+    app.find("menu-item 'Second'").click();
+    assert!(states.get()[1].hidden);
+    assert_eq!(end(frame(&mut app, "words 'c1'")), 155.0);
 }
 
 struct Asked {

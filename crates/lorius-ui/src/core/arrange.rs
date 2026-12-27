@@ -77,6 +77,25 @@ impl Children<'_, '_> {
         self.pass.tree.node_mut(self.nodes[index].0).left_out = true;
     }
 
+    /// How far the collection around, whose items stay, is scrolled across, and how far below the
+    /// top of the box it ends.
+    pub(crate) fn around(&self) -> (f32, f32) {
+        let tree = &self.pass.tree;
+        let around = self.nodes.first();
+        let around = around.and_then(|&(node, _)| tree.steady_around(node));
+        around.map_or((0.0, 0.0), |around| {
+            let node = tree.node(around);
+            let end = node.frame.y + node.frame.height;
+            (node.scroll.offset.x, end - self.content.y)
+        })
+    }
+
+    /// Says that child `index` has what is in it go across with the collection around, whose
+    /// items stay, and shows it only from `from` on, or that it does not.
+    pub(crate) fn go_across(&mut self, index: usize, from: Option<f32>) {
+        self.pass.tree.node_mut(self.nodes[index].0).goes_across = from;
+    }
+
     /// Has child `index` reach `sides` of the box, in place of what
     /// [`reaches`](Arrange::reaches) said.
     pub(crate) fn set_reach(&mut self, index: usize, sides: Sides) {

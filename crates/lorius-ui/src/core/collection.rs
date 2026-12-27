@@ -21,13 +21,13 @@ use crate::core::element::{
     Built, Common, Element, Interact, Interaction, IntoElement, Kind, Paint, Widget, hash_of,
 };
 use crate::core::extents::Extents;
-use crate::core::geometry::RectExt;
+use crate::core::geometry::{Insets, RectExt};
 use crate::core::items::KeyedItems;
 use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
 use crate::core::scrollbar::runs_past;
 use crate::core::state::ComponentId;
-use crate::core::style::{Condition, Direction, Look};
+use crate::core::style::{Condition, Direction, Look, TextStyle};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::Modifiers;
 
@@ -405,7 +405,13 @@ pub(crate) struct CollectionSpec {
     pub(crate) selecting: Option<Selecting>,
     pub(crate) on_open: Option<ItemHandler>,
     follows_end: bool,
+    pub(crate) header: Option<Element>,
+    across: Option<Across>,
 }
+
+/// How wide what the items show is together, in a given room. The items are as wide as the room
+/// and stay there as that goes across.
+pub(crate) type Across = Rc<dyn Fn(f32) -> f32>;
 
 /// `K` is what tells its items apart.
 pub struct Collection<K> {
@@ -442,8 +448,16 @@ pub fn collection<S: KeyedItems, E: IntoElement>(
     layout: impl CollectionLayout + Clone,
     item: impl Fn(&S::Item, &mut ViewCx) -> E + 'static,
 ) -> Rc<Collection<S::Key>> {
-    let items = Rc::new(items);
-    let (built, hashed, keyed) = (Rc::clone(&items), Rc::clone(&items), Rc::clone(&items));
+    collection_of(&Rc::new(items), layout, item)
+}
+
+/// As [`collection`], of `items` that something else holds too.
+pub(crate) fn collection_of<S: KeyedItems, E: IntoElement>(
+    items: &Rc<S>,
+    layout: impl CollectionLayout + Clone,
+    item: impl Fn(&S::Item, &mut ViewCx) -> E + 'static,
+) -> Rc<Collection<S::Key>> {
+    let (built, hashed, keyed) = (Rc::clone(items), Rc::clone(items), Rc::clone(items));
     Rc::new(Collection {
         common: Common::default(),
         look: Look::default(),
@@ -464,6 +478,8 @@ pub fn collection<S: KeyedItems, E: IntoElement>(
             selecting: None,
             on_open: None,
             follows_end: false,
+            header: None,
+            across: None,
         },
     })
 }
@@ -473,6 +489,19 @@ impl<K: 'static> Collection<K> {
     /// away from it; back at the end, it does so again.
     pub fn follow_end(mut self: Rc<Self>) -> Rc<Self> {
         Rc::make_mut(&mut self).spec.follows_end = true;
+        self
+    }
+
+    /// Shows `element` above the items, which scroll away below it. It is as high as it wants to
+    /// be, and as wide as the content, with which it goes across. Tab reaches what is in it before
+    /// the items.
+    pub fn header(mut self: Rc<Self>, element: impl IntoElement) -> Rc<Self> {
+        Rc::make_mut(&mut self).spec.header = Some(element.into_element());
+        self
+    }
+
+    pub(crate) fn across(mut self: Rc<Self>, across: Across) -> Rc<Self> {
+        Rc::make_mut(&mut self).spec.across = Some(across);
         self
     }
 
@@ -536,7 +565,7 @@ impl<K: 'static> Widget for Collection<K> {
     }
 }
 
-/// Holds the items built so far as its children.
+/// Holds the items built so far as its children, and after them the header.
 pub(crate) struct CollectionNode {
     pub(crate) count: usize,
     pub(crate) layout: Box<dyn CollectionLayout>,
@@ -561,6 +590,8 @@ pub(crate) struct CollectionNode {
     pub(crate) told: bool,
     fitting: Option<Fitting>,
     pub(crate) follows_end: bool,
+    header: Option<usize>,
+    across: Option<Across>,
     placed: Option<Placed>,
     aim: Option<Aim>,
 }
@@ -612,9 +643,20 @@ impl CollectionNode {
             told: false,
             fitting,
             follows_end: spec.follows_end,
+            header: None,
+            across: spec.across,
             placed: None,
             aim: None,
         }
+    }
+
+    /// How far the items go across where the content is scrolled by `offset`.
+    pub(crate) fn across(&self, offset: f32) -> f32 {
+        if self.stays_across() { 0.0 } else { offset }
+    }
+
+    pub(crate) fn stays_across(&self) -> bool {
+        self.across.is_some()
     }
 
     /// Takes the place of `old`, as a new view has it.
@@ -625,6 +667,7 @@ impl CollectionNode {
         let shown = (old.count, Rc::clone(&old.key));
         self.before = old.before.take().or((!old.stale).then_some(shown));
         self.origin = old.origin;
+        self.header = old.header;
         self.placed = old.placed.take();
         if let (Some(new), Some(old)) = (&self.fitting, &old.fitting)
             && new.direction == old.direction
@@ -725,6 +768,13 @@ impl CollectionNode {
     }
 }
 
+/// How something in a scroller goes with the content of that.
+pub(crate) struct Goes {
+    /// `None` where it stays. What goes across is covered up to this far in from the left.
+    pub(crate) across: Option<f32>,
+    pub(crate) down: bool,
+}
+
 /// How far from items, in points, a press is still for them and not for what is behind.
 const NEAR: f32 = 4.0;
 
@@ -733,6 +783,99 @@ impl Tree {
         match &self.node(index).kind {
             NodeKind::Collection(collection) => Some(collection),
             _ => None,
+        }
+    }
+
+    /// Makes the header of collection `index` what `element` says.
+    pub(crate) fn reconcile_header(
+        &mut self,
+        index: usize,
+        element: Option<Element>,
+        text_style: TextStyle,
+        owner: ComponentId,
+    ) {
+        let old = self.header_of(index);
+        let header = match element {
+            Some(element) => {
+                let node = self.reconcile(element, old, text_style, owner, OnceCell::new());
+                self.node_mut(node).parent = Some(index);
+                Some(node)
+            }
+            None => {
+                if let Some(old) = old {
+                    self.take_away(old);
+                }
+                None
+            }
+        };
+        let children = &mut self.node_mut(index).children;
+        children.retain(|&child| Some(child) != old);
+        children.extend(header);
+        if let Some(collection) = self.collection_mut(index) {
+            collection.header = header;
+        }
+    }
+
+    pub(crate) fn header_of(&self, index: usize) -> Option<usize> {
+        self.collection_of(index)?.header
+    }
+
+    /// Where node `index` shows its items, if a header takes some of its box.
+    pub(crate) fn below_header(&self, index: usize) -> Option<Rect> {
+        self.header_of(index)?;
+        let node = self.node(index);
+        let above = node.padding.top.min(node.frame.height);
+        Some(node.frame.inset(Insets {
+            top: above,
+            ..Insets::ZERO
+        }))
+    }
+
+    /// Whether `child`, in node `index`, does not show at `point` for a header.
+    pub(crate) fn is_under_header(&self, index: usize, child: usize, point: Point) -> bool {
+        self.below_header(index)
+            .is_some_and(|below| !below.contains(point) && self.header_of(index) != Some(child))
+    }
+
+    /// The collection with whose content node `index` has what is in it go across.
+    pub(crate) fn goes_across_in(&self, index: usize) -> Option<usize> {
+        self.node(index).goes_across?;
+        self.steady_around(index)
+    }
+
+    /// The innermost collection around node `index` whose items stay as its content goes across.
+    pub(crate) fn steady_around(&self, index: usize) -> Option<usize> {
+        let mut at = index;
+        loop {
+            at = self.node(at).parent?;
+            let collection = self.collection_of(at);
+            if collection.is_some_and(CollectionNode::stays_across) {
+                return Some(at);
+            }
+        }
+    }
+
+    /// How node `inside` goes with the content of scroller `index` around it.
+    pub(crate) fn goes_with(&self, index: usize, inside: usize) -> Goes {
+        let Some(collection) = self.collection_of(index) else {
+            return Goes {
+                across: Some(0.0),
+                down: true,
+            };
+        };
+        let mut across = collection.across.is_none().then_some(0.0);
+        let mut at = inside;
+        loop {
+            let node = self.node(at);
+            across = across.or(node.goes_across);
+            match node.parent.filter(|&parent| parent != index) {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        Goes {
+            across,
+            down: collection.header != Some(at),
         }
     }
 
@@ -789,8 +932,15 @@ impl Tree {
         let collection = self.collection_of(last).filter(|c| c.takes_items())?;
         let node = self.node(last);
         let at = self.point_at(last, at);
+        if self
+            .below_header(last)
+            .is_some_and(|below| !below.contains(at))
+        {
+            return None;
+        }
+        let across = collection.across(node.scroll.offset.x);
         let near = Rect::new(
-            at.x - node.frame.x - node.padding.left + node.scroll.offset.x - NEAR,
+            at.x - node.frame.x - node.padding.left + across - NEAR,
             at.y - node.frame.y - node.padding.top + node.scroll.offset.y - NEAR,
             2.0 * NEAR,
             2.0 * NEAR,
@@ -859,7 +1009,8 @@ impl Tree {
     pub(crate) fn focused_item(&self, index: usize) -> Option<usize> {
         let path = self.focus.map(|focus| self.path_to(focus))?;
         let at = path.iter().position(|&i| i == index)?;
-        path.get(at + 1).copied()
+        let item = path.get(at + 1).copied()?;
+        (self.header_of(index) != Some(item)).then_some(item)
     }
 
     /// Of collection `index`, the item the focus goes to when it comes from outside: the one
@@ -945,6 +1096,7 @@ impl Pass<'_> {
 
         let mut tried_without_bars = false;
         let (padding, content, past, offset, measured) = loop {
+            self.make_header_room(index, view);
             let padding = self.tree.node(index).padding;
             let inner = view.inset(padding).size();
             let Some(mut items) = self.prepare_items(index, inner) else {
@@ -957,6 +1109,10 @@ impl Pass<'_> {
             } else {
                 (self.tree.held_offset(index, &hold), 0..0)
             };
+            let collection = self.tree.collection_of(index);
+            if let Some(across) = collection.and_then(|c| c.across.as_ref()) {
+                items.width = across(inner.width).max(inner.width);
+            }
             let content = Size {
                 width: items.width + padding.horizontal(),
                 height: items.height + padding.vertical(),
@@ -992,14 +1148,20 @@ impl Pass<'_> {
         }
         self.settle_scroll(index, content, view);
 
+        self.place_header(index, view, content);
+
         let node = self.tree.node(index);
         let offset = node.scroll.offset;
+        let across = match &node.kind {
+            NodeKind::Collection(collection) => collection.across(offset.x),
+            _ => return,
+        };
         let start = Point {
-            x: view.x + padding.left - offset.x,
+            x: view.x + padding.left - across,
             y: view.y + padding.top - offset.y,
         };
         let around = Rect::new(
-            offset.x - padding.left - view.width / 2.0,
+            across - padding.left - view.width / 2.0,
             offset.y - padding.top - view.height / 2.0,
             view.width * 2.0,
             view.height * 2.0,
@@ -1034,6 +1196,7 @@ impl Pass<'_> {
                 self.tree.remove(node);
             }
         }
+        children.extend(self.tree.header_of(index));
         let node = self.tree.node_mut(index);
         node.children = children;
         let origin = node.content_origin();
@@ -1049,6 +1212,48 @@ impl Pass<'_> {
                 measured,
             });
         }
+    }
+
+    /// Makes the room for the header of collection `index`, in `view`, part of its padding.
+    fn make_header_room(&mut self, index: usize, view: Rect) {
+        let Some(header) = self.tree.header_of(index) else {
+            return;
+        };
+        let node = self.tree.node(index);
+        let (inner, bar) = (view.inset(node.padding), node.scroll.bar_room.right);
+        let shown = self.tree.element_of(header);
+        let shown = self.tree.node_mut(shown);
+        if std::mem::replace(&mut shown.over_bar, bar) != bar {
+            shown.measured = Default::default();
+        }
+        let offer = Offer {
+            width: Some(inner.width + bar),
+            height: None,
+        };
+        let height = self.measure(header, offer, Reach::default()).height;
+        let node = self.tree.node_mut(index);
+        let had = std::mem::replace(&mut node.scroll.header, height);
+        node.padding.top += height - had;
+    }
+
+    fn place_header(&mut self, index: usize, view: Rect, content: Size) {
+        let Some(header) = self.tree.header_of(index) else {
+            return;
+        };
+        let node = self.tree.node(index);
+        let (padding, height) = (node.padding, node.scroll.header);
+        let bar = node.scroll.bar_room.right;
+        let inner = view.inset(padding);
+        let collection = self.tree.collection_of(index);
+        let (across, width) = match collection {
+            Some(collection) if collection.across.is_none() => {
+                let wide = content.width - padding.horizontal();
+                (node.scroll.offset.x, wide.max(inner.width))
+            }
+            _ => (0.0, inner.width),
+        };
+        let frame = Rect::new(inner.x - across, inner.y - height, width + bar, height);
+        self.place(header, frame, Reach::default());
     }
 
     fn prepare_items(&mut self, index: usize, room: Size) -> Option<Size> {
@@ -1380,7 +1585,11 @@ impl Tree {
             let mut extents = fitting.extents.borrow_mut();
             extents.follow(ends, collection.count);
         }
-        let (offset, room) = (placed.offset, placed.room);
+        let room = placed.room;
+        let offset = Point {
+            x: collection.across(placed.offset.x),
+            ..placed.offset
+        };
         let shows = if hold.end {
             stayed.iter().rfind(|(_, _, frame)| {
                 frame.x < offset.x + room.width && frame.y < offset.y + room.height

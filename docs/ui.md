@@ -72,6 +72,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `surface` | [what others draw on the GPU](#surfaces), frame by frame |
 | `scroll` | scrolls one element |
 | `collection` | scrolls [many items](#collections), building only those near the view |
+| `table` | many items as rows, with [columns](#tables) below headings |
 | `popover`, `popover_at` | over the window |
 | `split` | [regions](#splits) with lines between them that can be moved |
 | `transformed` | one element, [scaled and turned](#scaled-and-turned) |
@@ -189,6 +190,8 @@ The layout is one of these, or a `CollectionLayout` of your own:
 
 The fitted ones measure only the items near the view. The others count as long as the measured ones on average, so the scroll bar is about right at first and gets exact as items show. `rows` and `cells` are a little cheaper.
 
+`header` places an element before the items that stays at the top as they scroll up and down, and goes along sideways. The vertical bar starts below it. Where that takes room beside the items, the header reaches over it, with what is in the header still in line with the items. No item that is scrolled to ends up behind it.
+
 ### What stays in view
 
 As items come and go, what shows stays where it is. At the start, the collection stays at the start instead, so what comes there shows. This goes by the keys: in a range, nothing tells where items came. After a change of the order, the collection stays as far scrolled as it was.
@@ -218,6 +221,43 @@ Items look selected by `Condition::SELECTED`, which the collection sets.
 With `single`, a click selects only that item whatever is held, and `mod-a` does nothing.
 
 A selection changed by the app neither scrolls nor moves the focus. The next time the focus comes to the collection, it starts at the item that was added last. To show an item, [scroll there](#scrolling-from-the-app) with `ScrollTarget::key(&id)`.
+
+## Tables
+
+`table` shows the items of a [collection](#collections) as rows with a cell in each column, below headings, without a look of its own:
+
+```rust
+table(cx.read(&s.files), &cx.read(&s.columns), [
+    table_column("name", "Name", |file: &File, _| text(&file.name))
+        .width(200.0)
+        .grow(1.0)
+        .pinned()
+        .sortable(),
+    table_column("size", "Size", |file: &File, _| text(file.size()))
+        .justify(Justify::End)
+        .sortable_from(SortOrder::Descending)
+        .hideable(),
+])
+.rows(ListLayout::rows(22.0))
+.sorted(cx.read(&s.sort))
+.on_sort(move |by, _| sort.set(by))
+.on_columns_change(move |to, _| columns.set(to))
+.on_select(&cx.read(&s.chosen), move |next, _| chosen.set(next))
+```
+
+The data, the keys and [selecting](#selecting) are those of a collection. Whole rows are selected, not cells. `rows` takes a `ListLayout`; unless set, each row is as high as its highest cell.
+
+The app keeps a `ColumnState` for each column: its ID, its width and whether it is hidden. Their order is that of the columns. `on_columns_change` tells those of all, and without it the user cannot change any. Columns that have no state come last, at their own `width`, so the app can start with none. States of columns that are no more are ignored.
+
+- Dragging the end of a heading sizes that column, down to its `min`, and moves the ones after it. A double click brings back its `width`.
+- `grow` shares out the room that is left, among the columns that are at their own `width`. Once the user sizes one, all that show keep the widths they have. Where there is too little room, the table scrolls sideways.
+- Dragging a heading moves the column.
+- A press on a heading that is `sortable` asks to sort by it, and another for the opposite order. `sortable_from` says which comes first. The app sorts the data, and tells with `sorted` what the heading shows.
+- `column_menu` makes the menu that a click of the secondary button on the headings opens, out of an item for each column that is `hideable`. Others always show, whatever their state says. The last column that shows cannot be hidden.
+- Columns that are `pinned` come first and stay as the others scroll sideways. They are moved only among themselves. Where they would leave hardly any room for the others, all scroll until there is more.
+- A row is as wide as the table shows, however far it is scrolled. Padding goes on `heading_style` and `cell_style`: on `header_style` or `row_style`, it would put cells out of line with their headings.
+
+The roles are `table`, `header`, `column-header`, `row` and `cell`, and `splitter` for the ends of headings, named by the column. The value of a heading is `ascending` or `descending` while the rows are sorted by it.
 
 ## Tabs
 
@@ -797,7 +837,7 @@ Windows draw only when something changed or moves, and only where it did:
 ```
 crates/lorius-ui/src/
   core/        elements, the tree, state, layout, focus and keys
-  behavior/    pressing, sliding, gestures, menus and text fields, without a look
+  behavior/    pressing, sliding, gestures, tables, menus and text fields, without a look
   text/        shaping and rasterizing with the system's fonts
   files/       file handles, reading and writing, and what picks files
   image/       reading, decoding and keeping pictures

@@ -54,6 +54,7 @@ pub(crate) enum Part {
     SwitchThumb {
         on: bool,
     },
+    Table,
     TabsDress(tabs::Kind),
     TextArea {
         invalid: bool,
