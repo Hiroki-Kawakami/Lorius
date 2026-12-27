@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::files;
+use crate::lock::Lock;
 use crate::ring::{NO_CURSOR, READER_ACTIVE, READER_DETACHED, READER_FREE, Ring};
 use crate::sys::{Gpu, HostView, Listener};
 use crate::{Error, FlowDefinition, FlowId, FlowKind, Result, Storage, Surface};
@@ -52,7 +53,7 @@ struct Shared {
     /// Indexes of the grains handed out and not yet dropped.
     held: Mutex<Vec<u64>>,
     writer_lock: File,
-    _lock: File,
+    _lock: Lock,
 }
 
 impl FlowReader {
@@ -116,23 +117,23 @@ impl FlowReader {
         let readers_dir = files::readers_dir(flow_dir, shm_name);
         for i in 0..ring.reader_count() {
             let path = files::reader_lock(&readers_dir, i);
-            let lock = match OpenOptions::new()
+            let file = match OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .write(true)
                 .open(&path)
             {
-                Ok(lock) => lock,
+                Ok(file) => file,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(inactive()),
                 Err(e) => return Err(Error::io(format!("open {}", path.display()))(e)),
             };
-            match lock.try_lock() {
-                Ok(()) => {}
+            let lock = match Lock::try_exclusive(file) {
+                Ok(lock) => lock,
                 Err(TryLockError::WouldBlock) => continue,
                 Err(TryLockError::Error(e)) => {
                     return Err(Error::io(format!("lock {}", path.display()))(e));
                 }
-            }
+            };
             let listener = match Listener::open(shm_name, i) {
                 Ok(listener) => listener,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(inactive()),

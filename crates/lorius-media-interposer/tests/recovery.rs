@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -98,6 +100,52 @@ fn garbage_is_collected_under_a_reader_still_open() {
         1
     ));
     assert!(intact(grain.payload().unwrap(), 0));
+}
+
+#[test]
+fn what_is_dropped_is_free_at_once_while_processes_start() {
+    let done = AtomicBool::new(false);
+    let start_processes = || {
+        while !done.load(Ordering::Relaxed) {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            let status = command.arg("--list").stdout(Stdio::null()).status();
+            assert!(status.unwrap().success());
+        }
+    };
+    let drop_and_look = || {
+        let d = data_flow(64, 2);
+        let (domain, instance, writer, reader) = open(&d);
+        let others: Vec<_> = (1..64)
+            .map(|_| instance.create_flow_reader(&d.id).unwrap())
+            .collect();
+        let mut first = Some(reader);
+        let mut busy = [0; 3];
+        for _ in 0..1000 {
+            first = None;
+            match instance.create_flow_reader(&d.id) {
+                Ok(reader) => first = Some(reader),
+                Err(Error::ReadersFull(_)) => busy[0] += 1,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        drop((first, others, writer));
+        for _ in 0..300 {
+            drop(instance.create_flow_writer(&d).unwrap());
+            busy[1] += usize::from(instance.is_flow_active(&d.id).unwrap());
+            drop(instance.create_flow_writer(&d).unwrap());
+            instance.garbage_collect_flows().unwrap();
+            busy[2] += usize::from(std::fs::read_dir(&domain.0).unwrap().count() > 0);
+        }
+        busy
+    };
+    let busy = thread::scope(|scope| {
+        scope.spawn(start_processes);
+        let looking = scope.spawn(drop_and_look);
+        let busy = looking.join();
+        done.store(true, Ordering::Relaxed);
+        busy
+    });
+    assert_eq!(busy.unwrap(), [0; 3]);
 }
 
 /// Run by `entries_of_killed_readers_are_reclaimed` in a child process: holds grain 0 until

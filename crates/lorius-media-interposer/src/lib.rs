@@ -14,6 +14,7 @@ mod error;
 mod files;
 mod format;
 mod instance;
+mod lock;
 pub mod os;
 mod reader;
 mod ring;

@@ -3,12 +3,13 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-use std::fs::{self, File};
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::files;
+use crate::lock::Lock;
 use crate::ring::{
     NO_CURSOR, READER_ACTIVE, READER_DETACHED, Ring, SLOT_COMMITTED, SLOT_EMPTY, SLOT_WRITING,
 };
@@ -42,7 +43,7 @@ struct Shared {
     /// The smallest index the next grain may have.
     next_index: AtomicU64,
     open: AtomicBool,
-    _lock: File,
+    _lock: Lock,
 }
 
 impl FlowWriter {
@@ -52,7 +53,7 @@ impl FlowWriter {
     pub(crate) fn start(
         definition: FlowDefinition,
         flow_dir: PathBuf,
-        lock: File,
+        lock: Lock,
         gpu: &Gpu,
     ) -> Result<Self> {
         if let Some(old) = files::read_shm_name(&flow_dir)? {

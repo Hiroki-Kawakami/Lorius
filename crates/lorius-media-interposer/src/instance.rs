@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::files::{self, DEFINITION_FILE};
+use crate::lock::Lock;
 use crate::sys::{self, Gpu, SharedMemory};
 use crate::{Error, FlowDefinition, FlowId, FlowKind, FlowReader, FlowWriter, Result, Storage};
 
@@ -103,8 +104,8 @@ impl Instance {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(Error::io(format!("open {}", path.display()))(e)),
         };
-        match file.try_lock_shared() {
-            Ok(()) => Ok(false),
+        match Lock::try_shared(file) {
+            Ok(_) => Ok(false),
             Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(e)) => Err(Error::io(format!("lock {}", path.display()))(e)),
         }
@@ -129,15 +130,14 @@ impl Instance {
         }
         for id in ids {
             let path = self.writer_lock_path(&id);
-            let lock = open_lock(&path)?;
-            match lock.try_lock() {
-                Ok(()) => {}
+            let lock = match Lock::try_exclusive(open_lock(&path)?) {
+                Ok(lock) => lock,
                 Err(TryLockError::WouldBlock) => continue,
                 Err(TryLockError::Error(e)) => {
                     return Err(Error::io(format!("lock {}", path.display()))(e));
                 }
-            }
-            if !sys::is_file_at(&lock, &path)
+            };
+            if !sys::is_file_at(lock.file(), &path)
                 .map_err(Error::io(format!("stat {}", path.display())))?
             {
                 continue;
@@ -172,16 +172,15 @@ impl Instance {
 
 /// Garbage collection unlinks the lock file while holding it, so a lock taken on a file that is
 /// no longer at `path` is retried.
-fn lock_writer(path: &Path, id: &FlowId) -> Result<File> {
+fn lock_writer(path: &Path, id: &FlowId) -> Result<Lock> {
     let deadline = Instant::now() + WRITER_LOCK_PATIENCE;
     loop {
-        let file = open_lock(path)?;
-        match file.try_lock() {
-            Ok(()) => {
-                if sys::is_file_at(&file, path)
+        match Lock::try_exclusive(open_lock(path)?) {
+            Ok(lock) => {
+                if sys::is_file_at(lock.file(), path)
                     .map_err(Error::io(format!("stat {}", path.display())))?
                 {
-                    return Ok(file);
+                    return Ok(lock);
                 }
             }
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
