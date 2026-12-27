@@ -145,23 +145,46 @@ fn map(file: &File, len: usize) -> io::Result<SharedMemory> {
     })
 }
 
-/// Blocks while `word` holds `expected`, for at most `timeout`. Returns early on a wake, a
-/// change of the word, an interrupt or spuriously, so callers check their condition again.
-pub(crate) fn wait(word: &AtomicU32, expected: u32, timeout: Duration) {
-    let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX).max(1);
-    unsafe {
-        os_sync_wait_on_address_with_timeout(
-            word.as_ptr().cast(),
-            u64::from(expected),
-            4,
-            OS_SYNC_WAIT_ON_ADDRESS_SHARED,
-            OS_CLOCK_MACH_ABSOLUTE_TIME,
-            timeout_ns,
-        )
-    };
+/// Wakes readers. The word they wait on is all it takes.
+pub(crate) struct Bell;
+
+impl Bell {
+    pub(crate) fn create(_: &str, _: usize) -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    pub(crate) fn open(_: &str, _: usize) -> Self {
+        Self
+    }
+
+    /// Wakes every process waiting on `word`.
+    pub(crate) fn ring(&self, word: &AtomicU32, _: impl Fn(usize) -> bool) {
+        let word = word.as_ptr().cast();
+        unsafe { os_sync_wake_by_address_all(word, 4, OS_SYNC_WAKE_BY_ADDRESS_SHARED) };
+    }
 }
 
-/// Wakes every process waiting on `word`.
-pub(crate) fn wake_all(word: &AtomicU32) {
-    unsafe { os_sync_wake_by_address_all(word.as_ptr().cast(), 4, OS_SYNC_WAKE_BY_ADDRESS_SHARED) };
+/// How one reader waits, on any of its threads.
+pub(crate) struct Listener;
+
+impl Listener {
+    pub(crate) fn open(_: &str, _: usize) -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    /// Blocks while `word` holds `expected`, for at most `timeout`. Returns early on a wake, a
+    /// change of the word, an interrupt or spuriously, so callers check their condition again.
+    pub(crate) fn wait(&self, word: &AtomicU32, expected: u32, timeout: Duration) {
+        let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX).max(1);
+        unsafe {
+            os_sync_wait_on_address_with_timeout(
+                word.as_ptr().cast(),
+                u64::from(expected),
+                4,
+                OS_SYNC_WAIT_ON_ADDRESS_SHARED,
+                OS_CLOCK_MACH_ABSOLUTE_TIME,
+                timeout_ns,
+            )
+        };
+    }
 }

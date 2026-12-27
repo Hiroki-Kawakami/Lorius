@@ -7,7 +7,7 @@
 //! a flow, and readers in other processes use them in place. The crate is empty on systems it is
 //! not implemented for.
 
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", windows))]
 
 mod definition;
 mod error;

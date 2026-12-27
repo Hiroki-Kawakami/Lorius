@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::files::{self, DEFINITION_FILE};
-use crate::sys::{self, SharedMemory};
-use crate::{Error, FlowDefinition, FlowId, FlowReader, FlowWriter, Result};
+use crate::sys::{self, Gpu, SharedMemory};
+use crate::{Error, FlowDefinition, FlowId, FlowKind, FlowReader, FlowWriter, Result, Storage};
 
 /// The writer lock is `<domain>/<id>.lock`, outside the flow directory: garbage collection
 /// removes the directory, and opening a file inside a directory being removed fails with errors
@@ -28,6 +28,7 @@ const WRITER_LOCK_RETRY: Duration = Duration::from_millis(1);
 /// A domain: the directory under which processes share flows.
 pub struct Instance {
     domain: PathBuf,
+    pub(crate) gpu: Gpu,
 }
 
 impl Instance {
@@ -36,7 +37,8 @@ impl Instance {
         let domain = domain.into();
         fs::create_dir_all(&domain)
             .map_err(Error::io(format!("create domain {}", domain.display())))?;
-        Ok(Self { domain })
+        let gpu = Gpu::default();
+        Ok(Self { domain, gpu })
     }
 
     pub fn domain(&self) -> &Path {
@@ -50,6 +52,13 @@ impl Instance {
     /// for up to 100 ms.
     pub fn create_flow_writer(&self, definition: &FlowDefinition) -> Result<(FlowWriter, bool)> {
         definition.validate()?;
+        if let (Storage::Gpu, FlowKind::Video(format)) = (definition.storage, &definition.kind)
+            && !sys::Surface::can_share(format)
+        {
+            return Err(Error::Unsupported(
+                "a gpu flow of this pixel format with an odd width or height",
+            ));
+        }
         let lock = lock_writer(&self.writer_lock_path(&definition.id), &definition.id)?;
         let dir = self.flow_dir(&definition.id);
         fs::create_dir_all(&dir).map_err(Error::io(format!("create {}", dir.display())))?;
@@ -61,7 +70,7 @@ impl Instance {
         if created {
             files::write_atomically(&path, &definition.to_json())?;
         }
-        let writer = FlowWriter::start(definition.clone(), dir, lock)?;
+        let writer = FlowWriter::start(definition.clone(), dir, lock, &self.gpu)?;
         Ok((writer, created))
     }
 
@@ -71,7 +80,8 @@ impl Instance {
         let dir = self.flow_dir(id);
         let shm_name =
             files::read_shm_name(&dir)?.ok_or_else(|| Error::FlowInactive(id.clone()))?;
-        FlowReader::open(definition, &dir, &shm_name, &self.writer_lock_path(id))
+        let writer_lock = self.writer_lock_path(id);
+        FlowReader::open(definition, &dir, &shm_name, &writer_lock, &self.gpu)
     }
 
     pub fn flow_definition(&self, id: &FlowId) -> Result<FlowDefinition> {
@@ -197,7 +207,7 @@ fn open_lock(path: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FlowKind, IndexMode, Storage};
+    use crate::IndexMode;
 
     struct TempDomain(PathBuf);
 

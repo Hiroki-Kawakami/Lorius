@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", windows))]
 
 mod common;
 
@@ -223,6 +223,36 @@ fn concurrent_readers_never_see_torn_grains() {
     for reader in readers {
         reader.join().unwrap();
     }
+}
+
+#[test]
+fn a_commit_wakes_every_thread_of_a_reader() {
+    const GRAINS: u64 = 40;
+    let d = data_flow(64, 4);
+    let (_domain, _instance, writer, reader) = open(&d);
+    let mut waits = Vec::new();
+    for index in 0..GRAINS {
+        let woken = thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        reader.get_grain(index, SECOND).unwrap();
+                        Instant::now()
+                    })
+                })
+                .collect();
+            thread::sleep(Duration::from_millis(5));
+            let committed = Instant::now();
+            write(&writer, index);
+            let woken = threads.into_iter().map(|thread| thread.join().unwrap());
+            woken.max().unwrap().saturating_duration_since(committed)
+        });
+        waits.push(woken);
+    }
+    // Threads that nothing wakes notice a grain only when they check for the writer.
+    waits.sort();
+    let median = waits[waits.len() / 2];
+    assert!(median < Duration::from_millis(30), "{median:?}");
 }
 
 const CROSS_PROCESS_GRAINS: u64 = 300;

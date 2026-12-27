@@ -6,15 +6,21 @@
 //! Writes a video flow at a fixed rate, or reads one and reports once a second the time from
 //! commit to read and the grains missed. Usage is in docs/media-interposer.md.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod check;
-
 #[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+
+#[cfg(any(target_os = "macos", windows))]
 fn main() {
     check::main();
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() {
     eprintln!("flow-check: there are no flows on this system");
     std::process::exit(1);

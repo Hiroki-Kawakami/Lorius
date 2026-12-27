@@ -5,13 +5,13 @@
 
 //! Pictures that others draw on the GPU, frame by frame.
 
-#[cfg(all(feature = "media-interposer", target_os = "macos"))]
+#[cfg(all(feature = "media-interposer", any(target_os = "macos", windows)))]
 pub(crate) mod flow;
 #[cfg(all(
     test,
     feature = "automation",
     feature = "media-interposer",
-    target_os = "macos"
+    any(target_os = "macos", windows)
 ))]
 mod flow_tests;
 #[cfg(all(test, feature = "automation"))]

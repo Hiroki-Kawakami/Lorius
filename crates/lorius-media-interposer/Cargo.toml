@@ -6,15 +6,33 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 description = "Passes uncompressed media between processes with low latency"
-keywords = ["video", "ipc", "shared-memory", "iosurface", "macos"]
+keywords = ["video", "ipc", "shared-memory", "iosurface", "direct3d"]
 categories = ["multimedia::video"]
 
 [package.metadata.docs.rs]
-targets = ["aarch64-apple-darwin"]
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 getrandom.workspace = true
-objc2-core-foundation.workspace = true
-objc2-io-surface.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation.workspace = true
+objc2-io-surface.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Performance"] }

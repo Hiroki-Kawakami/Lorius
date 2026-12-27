@@ -5,20 +5,25 @@
 
 //! Shows a flow of `lorius-media-interposer` from the surfaces of its writer, without copying.
 
+#[cfg(target_os = "macos")]
+#[path = "flow/macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "flow/windows.rs"]
+mod platform;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use lorius_gfx::os::macos::DeviceExt;
 use lorius_gfx::{
     Alpha, Chroma, ChromaSiting, Device, Result as GpuResult, TextureFormat, Yuv, YuvMatrix,
     YuvRange, YuvTextures,
 };
 use lorius_media_interposer as media;
-use lorius_media_interposer::os::macos::SurfaceExt;
 use lorius_media_interposer::{
-    Error, FlowId, FlowReader, Grain, Instance, PixelFormat, Primaries, Transfer, VideoFormat,
+    Error, FlowId, FlowReader, Grain, PixelFormat, Primaries, Transfer, VideoFormat,
 };
 
 use super::{SurfaceCx, SurfaceFrame, SurfaceSource};
@@ -63,10 +68,9 @@ impl SurfaceSource for FlowSource {
         let mut state = self.state.borrow_mut();
         let device = cx.device();
         if !state.device.as_ref().is_some_and(|d| d.is_same(device)) {
+            state.close();
             state.device = Some(device.clone());
-            state.textures.clear();
             state.latest = None;
-            state.index = None;
         }
         if let Err(e) = self.poll(&mut state, device, cx.time()) {
             state.warn(&self.flow, e.to_string());
@@ -86,7 +90,8 @@ impl FlowSource {
                 return Ok(());
             }
             state.checked = Some(now);
-            let opened = Instance::new(&self.domain).and_then(|i| i.create_flow_reader(&self.flow));
+            let opened = platform::instance(&self.domain, device)
+                .and_then(|instance| instance.create_flow_reader(&self.flow));
             match opened {
                 Ok(reader) => state.reader = Some(reader),
                 Err(Error::FlowNotFound(_) | Error::FlowInactive(_)) => return Ok(()),
@@ -185,11 +190,8 @@ fn textures(
     format: &VideoFormat,
     device: &Device,
 ) -> GpuResult<Textures> {
-    let surface = surface.io_surface();
-    let color = |format| {
-        let texture = device.texture_from_io_surface(surface, format)?;
-        Ok(Textures::Color(texture))
-    };
+    let color = |format| platform::whole(device, surface, format).map(Textures::Color);
+    let plane = |i, format| platform::plane(device, surface, i, format);
     let (luma, chroma) = match format.pixel_format {
         PixelFormat::Rgba8 => return color(TextureFormat::Rgba8),
         PixelFormat::Bgra8 => return color(TextureFormat::Target),
@@ -198,8 +200,8 @@ fn textures(
     };
     let yuv = format.yuv.expect("given for formats with chroma");
     Ok(Textures::Yuv(YuvTextures {
-        luma: device.texture_from_io_surface_plane(surface, 0, luma)?,
-        chroma: Chroma::CbCr(device.texture_from_io_surface_plane(surface, 1, chroma)?),
+        luma: plane(0, luma)?,
+        chroma: Chroma::CbCr(plane(1, chroma)?),
         yuv: Yuv {
             matrix: match yuv.matrix {
                 media::YuvMatrix::Bt601 => YuvMatrix::Bt601,

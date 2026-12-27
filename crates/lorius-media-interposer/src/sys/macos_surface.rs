@@ -63,10 +63,58 @@ fn plane_info(planes: &[Plane]) -> (CFRetained<CFArray<Properties>>, usize) {
     (CFArray::from_retained_objects(&planes), size)
 }
 
+/// Surfaces are of no device and usable on every GPU.
+#[derive(Clone, Default)]
+pub(crate) struct Gpu(());
+
+impl Gpu {
+    pub(crate) fn adapter(&self) -> io::Result<u64> {
+        Ok(0)
+    }
+
+    pub(crate) fn on(&self, _: u64) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    pub(crate) fn is_same(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl Surface {
+    pub(crate) fn can_share(_: &VideoFormat) -> bool {
+        true
+    }
+
+    pub(crate) fn create(_: &Gpu, format: &VideoFormat) -> io::Result<Self> {
+        Self::make(format, false)
+    }
+
+    pub(crate) fn share(
+        _: &Gpu,
+        format: &VideoFormat,
+        _: &str,
+        _: usize,
+    ) -> io::Result<(Self, u32)> {
+        let surface = Self::make(format, true)?;
+        let id = surface.0.id();
+        Ok((surface, id))
+    }
+
+    pub(crate) fn open(
+        _: &Gpu,
+        format: &VideoFormat,
+        _: &str,
+        _: usize,
+        id: u32,
+    ) -> io::Result<Option<Self>> {
+        let surface = IOSurfaceRef::lookup(id).map(Self);
+        Ok(surface.filter(|surface| surface.matches(format)))
+    }
+
     /// A `global` surface can be looked up by its ID from other processes. Global surfaces
     /// are deprecated, but passing a mach port instead needs a launchd service or XPC.
-    pub(crate) fn create(format: &VideoFormat, global: bool) -> io::Result<Self> {
+    fn make(format: &VideoFormat, global: bool) -> io::Result<Self> {
         let planes = format.planes();
         let mut entries = unsafe {
             vec![
@@ -109,15 +157,57 @@ impl Surface {
             .ok_or_else(|| io::Error::other("IOSurfaceCreate failed"))
     }
 
-    pub(crate) fn lookup(id: u32) -> Option<Self> {
-        IOSurfaceRef::lookup(id).map(Self)
+    pub(crate) fn same_image(&self, other: &Self) -> bool {
+        self.0.id() == other.0.id()
     }
 
-    pub(crate) fn id(&self) -> u32 {
-        self.0.id()
+    pub(crate) fn write(&self, format: &VideoFormat, src: &[u8]) -> io::Result<()> {
+        self.lock(false)?;
+        for (i, plane) in format.planes().iter().enumerate() {
+            let (base, stride) = self.plane(i);
+            let row = plane.bytes_per_row();
+            let bytes = &src[plane.offset..plane.offset + plane.size()];
+            for (y, line) in bytes.chunks_exact(row).enumerate() {
+                unsafe { std::ptr::copy_nonoverlapping(line.as_ptr(), base.add(y * stride), row) };
+            }
+        }
+        self.unlock(false);
+        Ok(())
     }
 
-    pub(crate) fn matches(&self, format: &VideoFormat) -> bool {
+    /// The surface's own memory where it is laid out as host memory is, a copy otherwise.
+    pub(crate) fn read(&self, format: &VideoFormat) -> io::Result<HostView> {
+        self.lock(true)?;
+        let planes = format.planes();
+        let len = format.size();
+        let (start, _) = self.plane(0);
+        let packed = planes.iter().enumerate().all(|(i, plane)| {
+            let (base, stride) = self.plane(i);
+            stride == plane.bytes_per_row() && base.addr() == start.addr() + plane.offset
+        });
+        if packed {
+            return Ok(HostView::Mapped {
+                surface: self.clone(),
+                ptr: start,
+                len,
+            });
+        }
+        let mut copy = vec![0u8; len];
+        for (i, plane) in planes.iter().enumerate() {
+            let (base, stride) = self.plane(i);
+            let row = plane.bytes_per_row();
+            let bytes = &mut copy[plane.offset..plane.offset + plane.size()];
+            for (y, line) in bytes.chunks_exact_mut(row).enumerate() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(base.add(y * stride), line.as_mut_ptr(), row)
+                };
+            }
+        }
+        self.unlock(true);
+        Ok(HostView::Copied(copy))
+    }
+
+    fn matches(&self, format: &VideoFormat) -> bool {
         let surface = &self.0;
         let planes = format.planes();
         let planes_match = if let [plane] = planes[..] {
@@ -137,7 +227,7 @@ impl Surface {
     }
 
     /// Makes the memory coherent for the CPU until [`Self::unlock`] with the same `read_only`.
-    pub(crate) fn lock(&self, read_only: bool) -> io::Result<()> {
+    fn lock(&self, read_only: bool) -> io::Result<()> {
         let result = unsafe { self.0.lock(lock_options(read_only), std::ptr::null_mut()) };
         if result != 0 {
             return Err(io::Error::other(format!("IOSurfaceLock returned {result}")));
@@ -145,12 +235,12 @@ impl Surface {
         Ok(())
     }
 
-    pub(crate) fn unlock(&self, read_only: bool) {
+    fn unlock(&self, read_only: bool) {
         unsafe { self.0.unlock(lock_options(read_only), std::ptr::null_mut()) };
     }
 
     /// Where plane `i` starts, valid while locked, and its bytes per row.
-    pub(crate) fn plane(&self, i: usize) -> (*mut u8, usize) {
+    fn plane(&self, i: usize) -> (*mut u8, usize) {
         let surface = &self.0;
         let (base, bytes_per_row) = if surface.plane_count() == 0 {
             (surface.base_address(), surface.bytes_per_row())
@@ -165,6 +255,37 @@ impl Surface {
 
     pub(crate) fn io_surface(&self) -> &IOSurfaceRef {
         &self.0
+    }
+}
+
+/// Contents of a surface as bytes; a mapping stays locked until dropped.
+pub(crate) enum HostView {
+    Mapped {
+        surface: Surface,
+        ptr: *mut u8,
+        len: usize,
+    },
+    Copied(Vec<u8>),
+}
+
+// The mapping points into the surface, which the view keeps alive and locked.
+unsafe impl Send for HostView {}
+unsafe impl Sync for HostView {}
+
+impl HostView {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            HostView::Mapped { ptr, len, .. } => unsafe { std::slice::from_raw_parts(*ptr, *len) },
+            HostView::Copied(copy) => copy,
+        }
+    }
+}
+
+impl Drop for HostView {
+    fn drop(&mut self) {
+        if let HostView::Mapped { surface, .. } = self {
+            surface.unlock(true);
+        }
     }
 }
 

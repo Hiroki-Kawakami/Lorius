@@ -3,6 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
@@ -12,9 +13,8 @@ use std::time::{Duration, Instant};
 
 use crate::files;
 use crate::ring::{NO_CURSOR, READER_ACTIVE, READER_DETACHED, READER_FREE, Ring};
-use crate::surface::HostView;
-use crate::sys;
-use crate::{Error, FlowDefinition, FlowKind, Result, Storage, Surface};
+use crate::sys::{Gpu, HostView, Listener};
+use crate::{Error, FlowDefinition, FlowId, FlowKind, Result, Storage, Surface};
 
 /// A writer that ends without closing its ring wakes nobody, so waits are cut into pieces this
 /// long to notice it.
@@ -40,9 +40,13 @@ pub struct Grain {
 struct Shared {
     definition: FlowDefinition,
     ring: Ring,
+    listener: Listener,
     /// The surface of each slot in a gpu flow.
     surfaces: Vec<Surface>,
-    /// Surfaces the grains of a host flow are copied into, per slot, made on first use.
+    gpu: Gpu,
+    /// Whether `surfaces` are on `gpu`, and not only readable through host memory.
+    in_place: bool,
+    /// Surfaces that grains not usable in place are copied into, per slot, made on first use.
     local_surfaces: Mutex<Vec<Option<Surface>>>,
     entry: usize,
     /// Indexes of the grains handed out and not yet dropped.
@@ -57,6 +61,7 @@ impl FlowReader {
         flow_dir: &Path,
         shm_name: &str,
         writer_lock: &Path,
+        gpu: &Gpu,
     ) -> Result<Self> {
         let inactive = || Error::FlowInactive(definition.id.clone());
         let writer_lock = match File::open(writer_lock) {
@@ -78,19 +83,29 @@ impl FlowReader {
             return Err(inactive());
         }
         let mut surfaces = Vec::new();
+        let mut in_place = false;
         if let (Storage::Gpu, FlowKind::Video(format)) = (definition.storage, definition.kind) {
+            let adapter = ring.header().adapter.load(Ordering::SeqCst);
+            let theirs = gpu
+                .on(adapter)
+                .map_err(Error::io("use the GPU of the writer"))?;
+            in_place = theirs.is_same(gpu);
+            if !in_place {
+                tell_of_copies(&definition.id);
+            }
             for i in 0..ring.slot_count() {
                 let id = ring.slot(i).surface.load(Ordering::SeqCst);
-                match Surface::lookup(id, format) {
-                    Some(surface) => surfaces.push(surface),
-                    None if ring.is_closed() || !writer_alive(&writer_lock) => {
+                match Surface::open(&theirs, format, shm_name, i, id) {
+                    Ok(Some(surface)) => surfaces.push(surface),
+                    _ if ring.is_closed() || !writer_alive(&writer_lock) => {
                         return Err(inactive());
                     }
-                    None => {
+                    Ok(None) => {
                         return Err(Error::InvalidLayout(format!(
                             "shared memory {shm_name}: surface {id} of slot {i} not found"
                         )));
                     }
+                    Err(e) => return Err(e),
                 }
             }
             if ring.is_closed() || !writer_alive(&writer_lock) {
@@ -118,6 +133,11 @@ impl FlowReader {
                     return Err(Error::io(format!("lock {}", path.display()))(e));
                 }
             }
+            let listener = match Listener::open(shm_name, i) {
+                Ok(listener) => listener,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(inactive()),
+                Err(e) => return Err(Error::io(format!("wait for grains of {shm_name}"))(e)),
+            };
             let entry = ring.reader(i);
             entry.cursor.store(NO_CURSOR, Ordering::SeqCst);
             entry.state.store(READER_ACTIVE, Ordering::SeqCst);
@@ -125,7 +145,10 @@ impl FlowReader {
                 shared: Arc::new(Shared {
                     definition,
                     ring,
+                    listener,
                     surfaces,
+                    gpu: gpu.clone(),
+                    in_place,
                     local_surfaces,
                     entry: i,
                     held: Mutex::new(Vec::new()),
@@ -210,7 +233,7 @@ impl FlowReader {
             if remaining.is_zero() {
                 return Err(Error::Timeout);
             }
-            sys::wait(
+            self.shared.listener.wait(
                 &ring.header().notify,
                 seen,
                 remaining.min(WRITER_CHECK_INTERVAL),
@@ -241,15 +264,15 @@ impl Grain {
         Ok(self.host.get().unwrap().bytes())
     }
 
-    /// The grain as a surface the GPU can use in place. A grain of a host flow is copied into
-    /// a surface of this reader on the first call. Its contents are valid while the grain is
-    /// held. Fails with [`Error::Unsupported`] on a data flow.
+    /// The grain as a surface the GPU can use in place. A grain of a host flow, or on another GPU
+    /// than the reader's, is copied into a surface of this reader on the first call. Its contents
+    /// are valid while the grain is held. Fails with [`Error::Unsupported`] on a data flow.
     pub fn surface(&self) -> Result<&Surface> {
         let shared = &self.shared;
         let FlowKind::Video(format) = shared.definition.kind else {
             return Err(Error::Unsupported("surfaces of data flows"));
         };
-        if shared.definition.storage == Storage::Gpu {
+        if shared.in_place {
             return Ok(&shared.surfaces[self.slot]);
         }
         if self.surface.get().is_none() {
@@ -258,7 +281,7 @@ impl Grain {
                 match &local[self.slot] {
                     Some(surface) => surface.clone(),
                     None => {
-                        let surface = Surface::new(format, false)?;
+                        let surface = Surface::new(&shared.gpu, format)?;
                         local[self.slot] = Some(surface.clone());
                         surface
                     }
@@ -338,6 +361,14 @@ impl Drop for Shared {
         let entry = self.ring.reader(self.entry);
         entry.cursor.store(NO_CURSOR, Ordering::SeqCst);
         entry.state.store(READER_FREE, Ordering::SeqCst);
+    }
+}
+
+/// Once for each flow, which may be opened again and again.
+fn tell_of_copies(flow: &FlowId) {
+    static TOLD: Mutex<BTreeSet<FlowId>> = Mutex::new(BTreeSet::new());
+    if TOLD.lock().unwrap().insert(flow.clone()) {
+        eprintln!("[media-interposer] flow {flow} is on another GPU; its grains are copied");
     }
 }
 

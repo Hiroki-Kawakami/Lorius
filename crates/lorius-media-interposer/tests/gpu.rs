@@ -3,18 +3,23 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", windows))]
 
 mod common;
+#[cfg(target_os = "macos")]
+#[path = "gpu/macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "gpu/windows.rs"]
+mod platform;
 
-use lorius_media_interposer::os::macos::SurfaceExt;
 use lorius_media_interposer::{
     Alpha, ChromaSiting, ColorSpace, Error, FlowDefinition, FlowId, FlowKind, FlowWriter,
-    IndexMode, PixelFormat, Storage, Surface, VideoFormat, Yuv, YuvMatrix, YuvRange,
+    IndexMode, PixelFormat, Storage, VideoFormat, Yuv, YuvMatrix, YuvRange,
 };
-use objc2_io_surface::IOSurfaceLockOptions;
 
 use common::*;
+use platform::{fill, surface_bytes};
 
 const PIXEL_FORMATS: [PixelFormat; 5] = [
     PixelFormat::Rgba8,
@@ -57,46 +62,10 @@ fn packed(index: u64, format: &VideoFormat) -> Vec<u8> {
         .collect()
 }
 
-/// Reads or writes the surface through the platform object, honoring its row padding. `row` is
-/// given where the row is in host memory.
-fn with_rows(surface: &Surface, read_only: bool, mut row: impl FnMut(usize, &mut [u8])) {
-    let io = surface.io_surface();
-    let options = if read_only {
-        IOSurfaceLockOptions::ReadOnly
-    } else {
-        IOSurfaceLockOptions::empty()
-    };
-    assert_eq!(unsafe { io.lock(options, std::ptr::null_mut()) }, 0);
-    let planar = io.plane_count() > 0;
-    for (i, plane) in surface.format().planes().iter().enumerate() {
-        let (base, stride) = if planar {
-            (io.base_address_of_plane(i), io.bytes_per_row_of_plane(i))
-        } else {
-            (io.base_address(), io.bytes_per_row())
-        };
-        let base = base.as_ptr().cast::<u8>();
-        for y in 0..plane.height as usize {
-            row(plane.offset + y * plane.bytes_per_row(), unsafe {
-                std::slice::from_raw_parts_mut(base.add(y * stride), plane.bytes_per_row())
-            });
-        }
-    }
-    unsafe { io.unlock(options, std::ptr::null_mut()) };
-}
-
-fn surface_bytes(surface: &Surface) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    with_rows(surface, true, |_, row| bytes.extend_from_slice(row));
-    bytes
-}
-
 fn write_surface(writer: &FlowWriter, index: u64) {
     let grain = writer.open_grain(index).unwrap();
     let surface = grain.surface();
-    let image = packed(index, surface.format());
-    with_rows(surface, false, |at, row| {
-        row.copy_from_slice(&image[at..at + row.len()])
-    });
+    fill(surface, &packed(index, surface.format()));
     grain.commit();
 }
 
@@ -106,6 +75,12 @@ fn gpu_grains_are_read_as_surfaces_and_bytes() {
         for (width, height) in [(64, 16), (17, 5)] {
             let format = format(width, height, pixel_format);
             let d = video_flow(format, Storage::Gpu);
+            let is_halved = matches!(pixel_format, PixelFormat::Nv12 | PixelFormat::P010);
+            if cfg!(windows) && is_halved && width % 2 == 1 {
+                let made = TempDomain::new().instance().create_flow_writer(&d);
+                assert!(matches!(made, Err(Error::Unsupported(_))), "{format:?}");
+                continue;
+            }
             let (_domain, _instance, writer, reader) = open(&d);
             for index in 0..5 {
                 write_surface(&writer, index);
@@ -135,13 +110,16 @@ fn held_gpu_grains_outlive_their_writer() {
 
 #[test]
 fn readers_share_the_writers_surfaces() {
-    let d = video_flow(format(32, 8, PixelFormat::Nv12), Storage::Gpu);
+    let format = format(32, 8, PixelFormat::Nv12);
+    let d = video_flow(format, Storage::Gpu);
     let (_domain, _instance, writer, reader) = open(&d);
     let grain = writer.open_grain(0).unwrap();
-    let id = grain.surface().io_surface().id();
+    let written = grain.surface().clone();
     grain.commit();
     let read = reader.get_grain(0, SECOND).unwrap();
-    assert_eq!(read.surface().unwrap().io_surface().id(), id);
+    let image = packed(1, &format);
+    fill(&written, &image);
+    assert_eq!(surface_bytes(read.surface().unwrap()), image);
 }
 
 #[test]

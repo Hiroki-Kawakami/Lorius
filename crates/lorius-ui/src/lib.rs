@@ -79,6 +79,6 @@ pub use image::pixels::{PixelFormat, Pixels, Plane};
 pub use image::{Fit, Image, ImageStatus, Variant};
 pub use platform::{Appearance, Button, Controls, Key, Modifiers, PointerKind};
 pub use render::Painter;
-#[cfg(all(feature = "media-interposer", target_os = "macos"))]
+#[cfg(all(feature = "media-interposer", any(target_os = "macos", windows)))]
 pub use surface::flow::{FlowSource, flow_source};
 pub use surface::{SurfaceCx, SurfaceFrame, SurfaceSender, SurfaceSource, surface_sender};

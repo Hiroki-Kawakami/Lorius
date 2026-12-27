@@ -14,12 +14,14 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
-    D3D_FEATURE_LEVEL_11_1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob,
+    D3D_FEATURE_LEVEL_11_1, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, D3D11_SRV_DIMENSION_TEXTURE2D,
+    ID3DBlob,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM,
-    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_FORMAT_P010,
+    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
@@ -382,6 +384,53 @@ impl Device {
             height: descriptor.Height,
             levels: descriptor.MipLevels,
             format,
+            plane: None,
+        })))
+    }
+
+    pub(crate) fn texture_from_d3d11_plane(
+        &self,
+        texture: &ID3D11Texture2D,
+        plane: usize,
+        format: TextureFormat,
+    ) -> Result<Texture> {
+        let mut descriptor = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut descriptor) };
+        let expected = match (descriptor.Format, plane) {
+            (DXGI_FORMAT_NV12, 0) => TextureFormat::R8,
+            (DXGI_FORMAT_NV12, 1) => TextureFormat::Rg8,
+            (DXGI_FORMAT_P010, 0) => TextureFormat::R16,
+            (DXGI_FORMAT_P010, 1) => TextureFormat::Rg16,
+            (DXGI_FORMAT(number), _) => {
+                let what = format!("plane {plane} of a texture of format {number}");
+                return Err(Error::Failed(what));
+            }
+        };
+        assert_eq!(format, expected);
+        let mut view = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: dxgi_format(format),
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            ..D3D11_SHADER_RESOURCE_VIEW_DESC::default()
+        };
+        view.Anonymous.Texture2D = D3D11_TEX2D_SRV {
+            MostDetailedMip: 0,
+            MipLevels: 1,
+        };
+        let read = made("CreateShaderResourceView", |to| unsafe {
+            self.d3d11()
+                .CreateShaderResourceView(texture, Some(&view), to)
+        })?;
+        let smaller = if plane == 0 { 1 } else { 2 };
+        Ok(Texture(Arc::new(TextureInner {
+            device: self.clone(),
+            texture: Shared(texture.clone()),
+            read: Shared(Some(read)),
+            drawn: Shared(None),
+            width: descriptor.Width / smaller,
+            height: descriptor.Height / smaller,
+            levels: 1,
+            format,
+            plane: Some(plane),
         })))
     }
 
@@ -471,6 +520,8 @@ struct TextureInner {
     height: u32,
     levels: u32,
     format: TextureFormat,
+    /// Which one this is, of a texture with luma and chroma.
+    plane: Option<usize>,
 }
 
 /// Clones refer to the same texture.
@@ -536,6 +587,7 @@ impl Texture {
     }
 
     fn replace(&self, level: u32, region: D3D11_BOX, bytes: &[u8], bytes_per_row: usize) {
+        assert!(self.0.plane.is_none(), "a plane cannot be written alone");
         let (width, height) = (region.right - region.left, region.bottom - region.top);
         assert!(bytes_per_row >= width as usize * self.format().bytes_per_pixel());
         assert!(bytes.len() >= bytes_per_row * height as usize);
@@ -582,7 +634,12 @@ impl Texture {
         }
         let length = self.width() as usize * self.format().bytes_per_pixel();
         let mut pixels = Vec::with_capacity(length * self.height() as usize);
-        for row in 0..self.height() as usize {
+        // Chroma follows the rows of luma.
+        let first = match self.0.plane {
+            Some(1) => descriptor.Height as usize,
+            _ => 0,
+        };
+        for row in first..first + self.height() as usize {
             let start = unsafe {
                 let base = mapped.pData.cast::<u8>().cast_const();
                 base.add(row * mapped.RowPitch as usize)

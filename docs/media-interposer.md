@@ -1,6 +1,6 @@
 # lorius-media-interposer
 
-Passes uncompressed media between processes on one machine with low latency. A writer publishes grains into a flow, and readers in other processes use them in place, in host memory or on the GPU. The model and API resemble MXL (domain, flow, grain, index) without being compatible with it. Only macOS is implemented; elsewhere the crate is empty.
+Passes uncompressed media between processes on one machine with low latency. A writer publishes grains into a flow, and readers in other processes use them in place, in host memory or on the GPU. The model and API resemble MXL (domain, flow, grain, index) without being compatible with it. macOS and Windows are implemented; elsewhere the crate is empty.
 
 It stands on its own, without a window. `lorius-ui` shows its flows with [`flow_source`](ui.md#flows).
 
@@ -101,8 +101,9 @@ The library covers low-latency handoff only. A reader that wants to keep a grain
 
 ```
 header     signature "MIGRAIN1", slot and reader counts, sizes and offsets,
-           closed, notify, latest committed index + 1
-slots      state (empty / writing / committed), index, timestamp, clock, surface ID
+           closed, notify, latest committed index + 1, GPU (0 where surfaces are of none)
+slots      state (empty / writing / committed), index, timestamp, clock,
+           surface ID (0 where surfaces are found by name)
 readers    state (free / active / detached), cursor
 payloads   one per slot, host flows only
 ```
@@ -131,7 +132,7 @@ payloads   one per slot, host flows only
 
 ## Surfaces and GPU flows
 
-- `Surface` is an image the GPU can use in place, with its `VideoFormat`. The platform object is reached through extension traits: `os::macos::SurfaceExt::io_surface()` gives the IOSurface. The library depends on no GPU API.
+- `Surface` is an image the GPU can use in place, with its `VideoFormat`. The platform object is reached through the extension traits in `os`, as told for each system below.
 - A writer writes a host flow through `payload_mut()` and a GPU flow through `surface()`. Calling the other one panics.
 - A reader can read any video grain both ways; the library transfers when the form differs from the storage:
   - `payload()` of a GPU grain maps the surface, or copies it when its rows are padded or its planes lie apart.
@@ -141,9 +142,29 @@ payloads   one per slot, host flows only
 ### macOS
 
 - Host flows use POSIX shared memory (`shm_open`), which stays in RAM.
+- `os::macos::SurfaceExt::io_surface()` gives the IOSurface. No GPU API is used, and surfaces work on every GPU.
 - A GPU flow's writer creates one IOSurface per slot when it starts, with `kIOSurfaceIsGlobal`, and stores the IDs in the slots. Readers find them with `IOSurfaceLookup` when they open the flow. Global surfaces are deprecated and any process can look them up, but passing mach ports instead needs a launchd service or XPC.
 - Readers wait with `os_sync_wait_on_address` shared between processes. Only Apple Silicon is supported.
 - Locks are `flock` locks through the standard library.
+
+### Windows
+
+- Shared memory is a file mapping backed by the page file, named `Local\mi-<16 hex digits>`, so flows are shared within one login session. It lasts as long as a process has it open.
+- Surfaces are Direct3D 11 textures. `os::windows::InstanceExt::with_device` has an instance use the application's device; without it, the instance makes one when it first needs it. That can take longer than a reader may hold a grain, so readers that call `surface()` on grains of host flows should pass a device.
+- `os::windows::SurfaceExt::textures()` gives the textures, and `shared_handles()` NT handles to open them with other devices on the same GPU, those of Direct3D 12 among them.
+
+| Format | Textures |
+|---|---|
+| `rgba8`, `bgra8` | one |
+| `nv12`, `p010` | one, `DXGI_FORMAT_NV12` or `DXGI_FORMAT_P010` |
+| `p210` | luma in `R16_UNORM` and chroma in `R16G16_UNORM`, as DXGI has no such format |
+
+- Direct3D has no `nv12` or `p010` textures with an odd side. A GPU flow of that kind is refused with `Unsupported`. A host flow works, and its surfaces have luma and chroma in two textures, as with `p210`.
+- A GPU flow's writer creates the textures of every slot when it starts, shared by NT handles with names made from that of the shared memory. There is no keyed mutex: a writer waits until its GPU work is done before `commit`.
+- Textures cannot be shared between GPUs. A reader on another GPU than the writer reads grains with a device on the writer's GPU, and `surface()` copies them through host memory. This is logged once for each flow.
+- Where the library copies into a surface with a device it was given, the copy is queued on the immediate context. Work of the same device after it sees the grain; other devices must wait for it.
+- Each reader entry has a named event, which the writer sets for the readers in use.
+- Locks are `LockFileEx` locks through the standard library.
 
 ## Check tool
 

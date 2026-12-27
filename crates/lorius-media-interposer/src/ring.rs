@@ -8,7 +8,7 @@
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use crate::sys::{self, SharedMemory};
+use crate::sys::{Bell, SharedMemory};
 use crate::{Error, FlowDefinition, FlowKind, Result, Storage};
 
 /// Identifies the structure of the whole shared memory. Any incompatible change to it gets a
@@ -47,6 +47,9 @@ pub(crate) struct Header {
     pub(crate) notify: AtomicU32,
     /// Latest committed index plus one; 0 before the first commit.
     pub(crate) latest: AtomicU64,
+    /// The GPU the surfaces of a gpu flow are on, set before the ring is published; 0 where
+    /// they are on none.
+    pub(crate) adapter: AtomicU64,
 }
 
 #[repr(C, align(64))]
@@ -55,7 +58,8 @@ pub(crate) struct Slot {
     pub(crate) clock: AtomicU32,
     pub(crate) index: AtomicU64,
     pub(crate) timestamp: AtomicU64,
-    /// Global ID of the slot's surface in a gpu flow, set before the ring is published.
+    /// Global ID of the slot's surface in a gpu flow, set before the ring is published; 0 where
+    /// surfaces are found by name.
     pub(crate) surface: AtomicU32,
 }
 
@@ -115,12 +119,6 @@ pub(crate) fn grain_size(definition: &FlowDefinition) -> u64 {
         FlowKind::Video(format) => format.size() as u64,
         FlowKind::Data { grain_size } => u64::from(grain_size),
     }
-}
-
-fn close(header: &Header) {
-    header.closed.store(1, Ordering::SeqCst);
-    header.notify.fetch_add(1, Ordering::SeqCst);
-    sys::wake_all(&header.notify);
 }
 
 fn align_up(value: u64) -> Option<u64> {
@@ -204,12 +202,24 @@ impl Ring {
         }
         let header = unsafe { &*memory.as_ptr().cast::<Header>() };
         if header.signature == SIGNATURE {
-            close(header);
+            header.closed.store(1, Ordering::SeqCst);
+            header.notify.fetch_add(1, Ordering::SeqCst);
+            Bell::open(name, header.reader_count as usize).ring(&header.notify, |_| true);
         }
     }
 
-    pub(crate) fn close(&self) {
-        close(self.header());
+    pub(crate) fn close(&self, bell: &Bell) {
+        self.header().closed.store(1, Ordering::SeqCst);
+        self.notify(bell);
+    }
+
+    /// Has waiting readers look at the ring again.
+    pub(crate) fn notify(&self, bell: &Bell) {
+        let word = &self.header().notify;
+        word.fetch_add(1, Ordering::SeqCst);
+        bell.ring(word, |i| {
+            self.reader(i).state.load(Ordering::SeqCst) != READER_FREE
+        });
     }
 
     fn from_layout(memory: SharedMemory, layout: &Layout) -> Self {

@@ -27,5 +27,5 @@ lorius-gfx.workspace = true
 lorius-kit = { workspace = true, optional = true }
 lorius-ui.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 lorius-media-interposer = { workspace = true, optional = true }

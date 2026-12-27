@@ -7,12 +7,18 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lorius_gfx::Color;
+#[cfg(target_os = "macos")]
 use lorius_media_interposer::os::macos::SurfaceExt;
+#[cfg(windows)]
+use lorius_media_interposer::os::windows::SurfaceExt;
 use lorius_media_interposer::{
     Alpha, ChromaSiting, ColorSpace, FlowDefinition, FlowId, FlowKind, FlowWriter, IndexMode,
-    Instance, PixelFormat, Storage, VideoFormat, Yuv, YuvMatrix, YuvRange,
+    Instance, PixelFormat, Storage, Surface, VideoFormat, Yuv, YuvMatrix, YuvRange,
 };
+#[cfg(target_os = "macos")]
 use objc2_io_surface::IOSurfaceLockOptions;
+#[cfg(windows)]
+use windows::Win32::Graphics::Direct3D11::{D3D11_QUERY_DESC, D3D11_QUERY_EVENT};
 
 use super::tests::show;
 use crate::automation::TestApp;
@@ -86,24 +92,62 @@ fn write(writer: &FlowWriter, index: u64, planes: &[&[u8]]) {
             part.copy_from_slice(&pixel.repeat(part.len() / pixel.len()));
         }
     } else {
-        let io = grain.surface().io_surface();
-        let options = IOSurfaceLockOptions::empty();
-        unsafe { io.lock(options, std::ptr::null_mut()) };
-        for (i, (plane, pixel)) in format.planes().iter().zip(planes).enumerate() {
-            let (base, stride) = if io.plane_count() > 0 {
-                (io.base_address_of_plane(i), io.bytes_per_row_of_plane(i))
-            } else {
-                (io.base_address(), io.bytes_per_row())
-            };
-            let row = pixel.repeat(plane.width as usize);
-            for y in 0..plane.height as usize {
-                let to = unsafe { base.as_ptr().cast::<u8>().add(y * stride) };
-                unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), to, row.len()) };
-            }
-        }
-        unsafe { io.unlock(options, std::ptr::null_mut()) };
+        fill(grain.surface(), planes);
     }
     grain.commit();
+}
+
+#[cfg(target_os = "macos")]
+fn fill(surface: &Surface, planes: &[&[u8]]) {
+    let io = surface.io_surface();
+    let options = IOSurfaceLockOptions::empty();
+    unsafe { io.lock(options, std::ptr::null_mut()) };
+    for (i, (plane, pixel)) in surface.format().planes().iter().zip(planes).enumerate() {
+        let (base, stride) = if io.plane_count() > 0 {
+            (io.base_address_of_plane(i), io.bytes_per_row_of_plane(i))
+        } else {
+            (io.base_address(), io.bytes_per_row())
+        };
+        let row = pixel.repeat(plane.width as usize);
+        for y in 0..plane.height as usize {
+            let to = unsafe { base.as_ptr().cast::<u8>().add(y * stride) };
+            unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), to, row.len()) };
+        }
+    }
+    unsafe { io.unlock(options, std::ptr::null_mut()) };
+}
+
+#[cfg(windows)]
+fn fill(surface: &Surface, planes: &[&[u8]]) {
+    let format = surface.format();
+    let layout = format.planes();
+    let parts = layout.iter().zip(planes);
+    let parts: Vec<_> = parts
+        .map(|(plane, pixel)| pixel.repeat(plane.size() / pixel.len()))
+        .collect();
+    let textures = surface.textures();
+    let images = match textures {
+        [_] => vec![parts.concat()],
+        _ => parts,
+    };
+    let device = unsafe { textures[0].GetDevice() }.unwrap();
+    let context = unsafe { device.GetImmediateContext() }.unwrap();
+    for ((texture, image), plane) in textures.iter().zip(&images).zip(&layout) {
+        let row = plane.bytes_per_row() as u32;
+        unsafe { context.UpdateSubresource(texture, 0, None, image.as_ptr().cast(), row, 0) };
+    }
+    let descriptor = D3D11_QUERY_DESC {
+        Query: D3D11_QUERY_EVENT,
+        MiscFlags: 0,
+    };
+    let mut query = None;
+    unsafe { device.CreateQuery(&descriptor, Some(&mut query)) }.unwrap();
+    let query = query.unwrap();
+    unsafe { context.End(&query) };
+    let mut done = 0i32;
+    while done == 0 {
+        unsafe { context.GetData(&query, Some((&raw mut done).cast()), 4, 0) }.unwrap();
+    }
 }
 
 #[track_caller]

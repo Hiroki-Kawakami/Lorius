@@ -9,28 +9,18 @@ use std::process::exit;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lorius_media_interposer::os::macos::SurfaceExt;
 use lorius_media_interposer::{
     Alpha, ColorSpace, Error, FlowDefinition, FlowId, FlowKind, Grain, IndexMode, Instance,
-    PixelFormat, Rational, Storage, Surface, VideoFormat,
+    PixelFormat, Rational, Storage, VideoFormat,
 };
-use objc2_io_surface::IOSurfaceLockOptions;
 
-type Result<T> = std::result::Result<T, Box<dyn StdError>>;
+// `Instant` cannot be compared between processes; the clock of `now_ns` can.
+use super::platform::{self, now_ns};
 
-/// `Instant` cannot be compared between processes; this clock can.
-const CLOCK_UPTIME_RAW: u32 = 8;
-
-unsafe extern "C" {
-    fn clock_gettime_nsec_np(clock_id: u32) -> u64;
-}
-
-fn now_ns() -> u64 {
-    unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
-}
+pub type Result<T> = std::result::Result<T, Box<dyn StdError>>;
 
 /// Each grain starts with its index and the time just before its commit.
-const STAMP_LEN: usize = 16;
+pub const STAMP_LEN: usize = 16;
 
 const USAGE: &str = "\
 usage: flow-check write [--domain <dir>] [--flow <id>] [--size <w>x<h>] [--rate <fps>]
@@ -179,9 +169,7 @@ fn write(options: &Options) -> Result<()> {
         stamp[8..].copy_from_slice(&now_ns().to_le_bytes());
         match options.storage {
             Storage::Host => grain.payload_mut()[..STAMP_LEN].copy_from_slice(&stamp),
-            Storage::Gpu => with_surface(grain.surface(), false, |bytes| {
-                bytes.copy_from_slice(&stamp)
-            })?,
+            Storage::Gpu => platform::write_stamp(grain.surface(), &stamp)?,
         }
         grain.commit();
     }
@@ -238,30 +226,10 @@ fn read(options: &Options) -> Result<()> {
 }
 
 fn read_stamp(grain: &Grain, as_surface: bool) -> Result<[u8; STAMP_LEN]> {
-    let mut stamp = [0u8; STAMP_LEN];
     if as_surface {
-        with_surface(grain.surface()?, true, |bytes| stamp.copy_from_slice(bytes))?;
-    } else {
-        stamp.copy_from_slice(&grain.payload()?[..STAMP_LEN]);
+        return platform::read_stamp(grain.surface()?);
     }
-    Ok(stamp)
-}
-
-/// Runs `f` on the stamp bytes at the start of the surface, through the CPU.
-fn with_surface(surface: &Surface, read_only: bool, f: impl FnOnce(&mut [u8])) -> Result<()> {
-    let io = surface.io_surface();
-    let options = if read_only {
-        IOSurfaceLockOptions::ReadOnly
-    } else {
-        IOSurfaceLockOptions::empty()
-    };
-    let locked = unsafe { io.lock(options, std::ptr::null_mut()) };
-    if locked != 0 {
-        return Err(format!("IOSurfaceLock returned {locked}").into());
-    }
-    f(unsafe { std::slice::from_raw_parts_mut(io.base_address().as_ptr().cast(), STAMP_LEN) });
-    unsafe { io.unlock(options, std::ptr::null_mut()) };
-    Ok(())
+    Ok(grain.payload()?[..STAMP_LEN].try_into()?)
 }
 
 struct Window {

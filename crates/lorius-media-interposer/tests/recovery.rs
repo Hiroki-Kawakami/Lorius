@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", windows))]
 
 mod common;
 
@@ -76,6 +76,28 @@ fn entries_of_killed_readers_are_reclaimed() {
         readers[63].get_grain(9, SECOND).unwrap().payload().unwrap(),
         9
     ));
+}
+
+#[test]
+fn garbage_is_collected_under_a_reader_still_open() {
+    let d = data_flow(4096, 2);
+    let (domain, instance, writer, reader) = open(&d);
+    write(&writer, 0);
+    let grain = reader.get_grain(0, SECOND).unwrap();
+    drop(writer);
+    instance.garbage_collect_flows().unwrap();
+    assert_eq!(std::fs::read_dir(&domain.0).unwrap().count(), 0);
+    assert!(intact(grain.payload().unwrap(), 0));
+
+    let (writer, created) = instance.create_flow_writer(&d).unwrap();
+    assert!(created);
+    write(&writer, 1);
+    let new_reader = instance.create_flow_reader(&d.id).unwrap();
+    assert!(intact(
+        new_reader.get_grain(1, SECOND).unwrap().payload().unwrap(),
+        1
+    ));
+    assert!(intact(grain.payload().unwrap(), 0));
 }
 
 /// Run by `entries_of_killed_readers_are_reclaimed` in a child process: holds grain 0 until

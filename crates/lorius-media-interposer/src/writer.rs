@@ -12,7 +12,7 @@ use crate::files;
 use crate::ring::{
     NO_CURSOR, READER_ACTIVE, READER_DETACHED, Ring, SLOT_COMMITTED, SLOT_EMPTY, SLOT_WRITING,
 };
-use crate::sys::{self, SharedMemory};
+use crate::sys::{Bell, Gpu, SharedMemory};
 use crate::{Error, FlowDefinition, FlowKind, Result, Storage, Surface};
 
 /// Owns a flow for writing. Dropping it, and every [`GrainWriteAccess`] it opened, closes the
@@ -33,6 +33,7 @@ pub struct GrainWriteAccess {
 struct Shared {
     definition: FlowDefinition,
     ring: Ring,
+    bell: Bell,
     /// The surface of each slot in a gpu flow.
     surfaces: Vec<Surface>,
     shm_name: String,
@@ -48,7 +49,12 @@ impl FlowWriter {
     /// Starts a new ring for the flow in `flow_dir`, whose writer lock is `lock`. Readers of an
     /// earlier writer keep their mappings of its ring, which is closed if that writer ended
     /// without closing it.
-    pub(crate) fn start(definition: FlowDefinition, flow_dir: PathBuf, lock: File) -> Result<Self> {
+    pub(crate) fn start(
+        definition: FlowDefinition,
+        flow_dir: PathBuf,
+        lock: File,
+        gpu: &Gpu,
+    ) -> Result<Self> {
         if let Some(old) = files::read_shm_name(&flow_dir)? {
             Ring::close_abandoned(&old);
             SharedMemory::unlink(&old).map_err(Error::io(format!("remove shared memory {old}")))?;
@@ -56,8 +62,12 @@ impl FlowWriter {
         }
         let shm_name = files::new_shm_name();
         let ring = Ring::create(&shm_name, &definition)?;
-        let surfaces = match create_surfaces(&definition, &ring) {
-            Ok(surfaces) => surfaces,
+        let bell = Bell::create(&shm_name, ring.reader_count()).map_err(Error::io(format!(
+            "create what wakes readers of {shm_name}"
+        )));
+        let surfaces = create_surfaces(&definition, &ring, &shm_name, gpu);
+        let (bell, surfaces) = match bell.and_then(|bell| Ok((bell, surfaces?))) {
+            Ok(made) => made,
             Err(e) => {
                 let _ = SharedMemory::unlink(&shm_name);
                 return Err(e);
@@ -67,6 +77,7 @@ impl FlowWriter {
         let shared = Arc::new(Shared {
             definition,
             ring,
+            bell,
             surfaces,
             shm_name,
             flow_dir,
@@ -146,10 +157,9 @@ impl GrainWriteAccess {
         slot.timestamp.store(0, Ordering::SeqCst);
         slot.clock.store(0, Ordering::SeqCst);
         slot.state.store(SLOT_COMMITTED, Ordering::SeqCst);
-        let header = ring.header();
-        header.latest.store(self.index + 1, Ordering::SeqCst);
-        header.notify.fetch_add(1, Ordering::SeqCst);
-        sys::wake_all(&header.notify);
+        let latest = &ring.header().latest;
+        latest.store(self.index + 1, Ordering::SeqCst);
+        ring.notify(&self.shared.bell);
         self.committed = true;
     }
 }
@@ -225,14 +235,21 @@ impl Shared {
     }
 }
 
-fn create_surfaces(definition: &FlowDefinition, ring: &Ring) -> Result<Vec<Surface>> {
+fn create_surfaces(
+    definition: &FlowDefinition,
+    ring: &Ring,
+    shm_name: &str,
+    gpu: &Gpu,
+) -> Result<Vec<Surface>> {
     let (Storage::Gpu, FlowKind::Video(format)) = (definition.storage, definition.kind) else {
         return Ok(Vec::new());
     };
+    let adapter = gpu.adapter().map_err(Error::io("use the GPU"))?;
+    ring.header().adapter.store(adapter, Ordering::SeqCst);
     (0..ring.slot_count())
         .map(|i| {
-            let surface = Surface::new(format, true)?;
-            ring.slot(i).surface.store(surface.id(), Ordering::SeqCst);
+            let (surface, id) = Surface::share(gpu, format, shm_name, i)?;
+            ring.slot(i).surface.store(id, Ordering::SeqCst);
             Ok(surface)
         })
         .collect()
@@ -240,7 +257,7 @@ fn create_surfaces(definition: &FlowDefinition, ring: &Ring) -> Result<Vec<Surfa
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        self.ring.close();
+        self.ring.close(&self.bell);
         let _ = SharedMemory::unlink(&self.shm_name);
         if files::read_shm_name(&self.flow_dir)
             .ok()

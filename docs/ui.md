@@ -589,7 +589,7 @@ Textures come from the [device](gfx.md) or, by `gfx::os`, from an IOSurface or f
 
 ### Flows
 
-With the feature `media-interposer`, on macOS, `flow_source(domain, id)` is a source that shows a flow of [lorius-media-interposer](media-interposer.md), without copying where that is on the GPU. The flow may come and go: nothing shows without a writer, and the last grain stays while no new one comes. Its `max_hold` must be at least 3. Colors are shown as if they were in sRGB, so those of HDR or with wider primaries are not right, which is logged.
+With the feature `media-interposer`, on macOS and Windows, `flow_source(domain, id)` is a source that shows a flow of [lorius-media-interposer](media-interposer.md), without copying where that is on the GPU that draws the window. The flow may come and go: nothing shows without a writer, and the last grain stays while no new one comes. Its `max_hold` must be at least 3. Colors are shown as if they were in sRGB, so those of HDR or with wider primaries are not right, which is logged.
 
 ## Languages
 
