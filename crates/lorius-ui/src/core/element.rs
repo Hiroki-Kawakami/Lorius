@@ -29,6 +29,7 @@ use crate::core::geometry::{Insets, SafeArea, Sides};
 use crate::core::keymap::Action;
 use crate::core::menus::ShownWhile;
 use crate::core::popover::PopoverSpec;
+use crate::core::recognizer::{AnyRecognizer, GestureRecognizer};
 use crate::core::scroll::Way;
 use crate::core::scrollbar::Scrollbars;
 use crate::core::state::{ComponentId, State, Uses};
@@ -254,6 +255,7 @@ pub struct Interaction {
     pub(crate) hint: Option<Make>,
     pub(crate) on_drag: Option<DragHandler>,
     pub(crate) drag_along: Option<Direction>,
+    pub(crate) gestures: Option<Rc<dyn AnyRecognizer>>,
     /// What the pointer carries once it moves away with the element pressed.
     pub(crate) gives: Option<Rc<dyn Any>>,
     /// Tells the element from the others before which something can be put.
@@ -465,6 +467,10 @@ interact_methods! {
     /// Leaves a finger that starts out across `direction` to what scrolls that way around the
     /// element. [`on_drag`](Self::on_drag) hears of a finger only once it is the element's.
     fn drag_along(direction: Direction) => |on| on.drag_along = Some(direction);
+    /// Hands the input that `recognizer` wants to it, before clicks and drags of the element, what
+    /// scrolls around it and what keys are bound to. For several, give a tuple. See
+    /// [`gesture`](crate::gesture) for those there are.
+    fn gestures(recognizer: impl GestureRecognizer) => |on| on.gestures = Some(Rc::new(recognizer));
     fn on_focus(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_focus = Some(Rc::new(handler));
     fn on_blur(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_blur = Some(Rc::new(handler));
     /// Runs when the user asks to close the window or the dialog the element is in, or to quit

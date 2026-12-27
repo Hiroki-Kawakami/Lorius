@@ -85,7 +85,9 @@ It must mean exactly one element; otherwise the operation fails and lists what t
 
 A click can be made with keys held down: `click_holding("shift")` in a test, `lorius click "list-item 'B'" mod-shift` from outside.
 
-`drag` holds the button from the middle of an element on. In a test, `drag_off` starts at a distance from it, and from outside two more numbers do: `lorius drag "text 'Name'" -40 0 120 18`. `selected_text`, or `lorius selected`, tells what text is selected then, in the field with the focus or else [outside of fields](ui.md#selecting-text).
+`drag` holds the button from the middle of an element on. In a test, `drag_off` starts at a distance from it, and from outside two more numbers do: `lorius drag "text 'Name'" -40 0 120 18`. `selected_text`, or `lorius selected`, tells what text is selected then, in the field with the focus or else [outside of fields](ui.md#selecting-text). `drag_with` holds another button, or modifiers: `lorius middle-drag "'map'" 40 0` from outside.
+
+`scroll` turns the wheel, `scroll_holding("mod", 0.0, 40.0)` with modifiers held, and `pinch` pinches on a touchpad. `hold_key("w")` leaves a key down until `release_key("w")`, or modifiers such as `shift`, for what goes on meanwhile.
 
 `cursor` tells the [shape of the mouse pointer](ui.md#the-shape-of-the-pointer) where it was moved last, which pictures do not show.
 
@@ -106,6 +108,7 @@ These work on a computer without a touch screen too:
 - `swipe` moves a finger and has it rest before it is lifted, so what scrolls stays where it is. It starts at the middle, or with `swipe_off` at a distance from it, such as on a handle of selected text.
 - `flick` lifts the finger while it moves, so scrolling goes on.
 - `cancelled_swipe` ends with the system taking the finger away.
+- `two_fingers` moves two at once, and closer together or further apart.
 
 What is different for fingers is in [ui.md](ui.md#fingers). What simulated fingers do is always found out by the library, never by the system. So `long_press` clicks the secondary button before the finger lifts, on Windows too.
 

@@ -48,6 +48,32 @@ fn frame(device: &Device, color: [u8; 4]) -> SurfaceFrame {
 }
 
 #[test]
+fn gestures_tell_the_place_on_the_picture() {
+    let sender = surface_sender();
+    let places = Rc::new(RefCell::new(Vec::new()));
+    let mut app = show({
+        let (sender, places) = (Rc::clone(&sender), Rc::clone(&places));
+        move |_| {
+            let places = Rc::clone(&places);
+            let tap = gesture::tap().on_tap(move |tap, _| places.borrow_mut().push(tap.picture));
+            // The picture is a square in the middle.
+            let shown = surface(&sender).size(200.0, 100.0).fit(Fit::Contain);
+            row([shown.gestures(tap).label("picture").into_element()]).into_element()
+        }
+    });
+    app.advance(TICK);
+    app.find("'picture'").tap();
+    assert_eq!(places.take(), [None]);
+    sender.send(frame(&sender.device().unwrap(), [255, 0, 0, 255]));
+    app.advance(TICK);
+    app.find("'picture'").tap();
+    app.find("'picture'").tap_off(-50.0, 40.0);
+    app.find("'picture'").tap_off(-60.0, 0.0);
+    let at = |x, y| Some(lorius_gfx::Point { x, y });
+    assert_eq!(places.take(), [at(5.0, 5.0), at(0.0, 9.0), at(-1.0, 5.0)]);
+}
+
+#[test]
 fn what_is_sent_shows_without_running_views() {
     let sender = surface_sender();
     let views = Rc::new(Cell::new(0));

@@ -8,6 +8,7 @@
 pub(crate) mod choose;
 pub(crate) mod edit;
 pub(crate) mod field;
+pub mod gesture;
 pub(crate) mod menu;
 pub(crate) mod menu_bar;
 pub(crate) mod open;

@@ -115,7 +115,7 @@ impl Keystroke {
                 }
             }
         };
-        Ok(Self(KeyEvent { key, modifiers }))
+        Ok(Self(KeyEvent::new(key, modifiers)))
     }
 
     /// Shift does not count for keys that type a character, which tells it by itself.
@@ -509,13 +509,11 @@ mod tests {
 
     #[test]
     fn shift_counts_only_for_keys_that_type_nothing() {
-        let typed = KeyEvent {
-            key: Key::Character("!".into()),
-            modifiers: Modifiers {
-                shift: true,
-                ..Modifiers::default()
-            },
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
         };
+        let typed = KeyEvent::new(Key::Character("!".into()), shift);
         assert!(Keystroke(key("!")).matches(&typed));
         assert!(!Keystroke(key("tab")).matches(&key("shift-tab")));
     }

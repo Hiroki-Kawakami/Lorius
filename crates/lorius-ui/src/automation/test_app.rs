@@ -15,7 +15,7 @@ use crate::core::cursor::Cursor;
 use crate::core::geometry::SafeArea;
 use crate::core::scrollbar::Scrollbars;
 use crate::platform::headless::Headless;
-use crate::platform::{Appearance, Controls, Event, Metrics, Platform};
+use crate::platform::{Appearance, Button, Controls, Event, Metrics, Platform};
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -186,6 +186,18 @@ impl TestApp {
     #[track_caller]
     pub fn key(&mut self, key: &str) {
         self.run(Operation::Key { key: key.into() });
+    }
+
+    /// Has a key, or modifiers such as `shift`, go down and stay so.
+    #[track_caller]
+    pub fn hold_key(&mut self, key: &str) {
+        self.run(Operation::HoldKey { key: key.into() });
+    }
+
+    /// Lets go of what [`hold_key`](Self::hold_key) held.
+    #[track_caller]
+    pub fn release_key(&mut self, key: &str) {
+        self.run(Operation::ReleaseKey { key: key.into() });
     }
 
     /// Types into the field with the focus, in place of what is composed there.
@@ -398,6 +410,17 @@ impl Target<'_> {
     /// Drags by `by` from a place `from` away from its middle.
     #[track_caller]
     pub fn drag_off(self, from: (f32, f32), by: (f32, f32)) {
+        self.drag_from(from, by, Button::Primary, "");
+    }
+
+    /// Drags with `button` while the modifiers `held` are down, such as `mod`.
+    #[track_caller]
+    pub fn drag_with(self, button: Button, held: &str, x: f32, y: f32) {
+        self.drag_from((0.0, 0.0), (x, y), button, held);
+    }
+
+    #[track_caller]
+    fn drag_from(self, from: (f32, f32), by: (f32, f32), button: Button, held: &str) {
         let target = self.query;
         self.app.run(Operation::Drag {
             target,
@@ -405,14 +428,42 @@ impl Target<'_> {
             from_y: from.1,
             x: by.0,
             y: by.1,
+            button,
+            held: held.into(),
         });
     }
 
     /// Turns the wheel over it, to show what is `x` further right and `y` further down.
     #[track_caller]
     pub fn scroll(self, x: f32, y: f32) {
+        self.scroll_holding("", x, y);
+    }
+
+    /// Turns the wheel while the modifiers `held` are down.
+    #[track_caller]
+    pub fn scroll_holding(self, held: &str, x: f32, y: f32) {
+        let (target, held) = (self.query, held.into());
+        self.app.run(Operation::Scroll { target, x, y, held });
+    }
+
+    /// Pinches on a touchpad over it, for things to be `scale` times as large.
+    #[track_caller]
+    pub fn pinch(self, scale: f32) {
         let target = self.query;
-        self.app.run(Operation::Scroll { target, x, y });
+        self.app.run(Operation::Pinch { target, scale });
+    }
+
+    /// Touches it with two fingers, which move by `x` and `y` and end `scale` times as far
+    /// apart.
+    #[track_caller]
+    pub fn two_fingers(self, x: f32, y: f32, scale: f32) {
+        let target = self.query;
+        self.app.run(Operation::TwoFingers {
+            target,
+            x,
+            y,
+            scale,
+        });
     }
 
     #[track_caller]

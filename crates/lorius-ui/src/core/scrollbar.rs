@@ -640,6 +640,8 @@ mod tests {
         app.send(WindowEvent::Scroll {
             position: Point { x: 50.0, y: 50.0 },
             delta: Point { x: 0.0, y: -30.0 },
+            precise: false,
+            momentum: false,
         });
         assert_eq!(app.find("'content'").frame().width, 188.0);
         app.set_scrollbars(Scrollbars::Hover);
@@ -776,6 +778,8 @@ mod tests {
             app.send(WindowEvent::Scroll {
                 position: Point { x: 50.0, y: 50.0 },
                 delta: Point { x: 0.0, y: -800.0 },
+                precise: false,
+                momentum: false,
             });
             let x = 194.0 - right;
             app.colors([(x, 194.0), (x, 188.0)])

@@ -21,6 +21,7 @@ mod surface;
 mod text;
 
 pub use behavior::choose::{Choose, ChooseExt};
+pub use behavior::gesture;
 pub use behavior::menu::{MenuItem, Menus, Shortcut, item, separator};
 pub use behavior::menu_bar::{
     BarMenus, StandardMenus, SystemMenuBar, WindowMenuBar, standard_menus, system_menu_bar,

@@ -39,8 +39,8 @@ use window::{OpenWindow, native, rect_of, window_changed};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, PickerId, Platform,
-    SystemAction, TextState, WindowId, WindowOptions,
+    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Modifiers, Panel, PanelPose, PickerId,
+    Platform, SystemAction, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::core::cursor::Cursor;
 use crate::files::picker::PickerOptions;
@@ -54,6 +54,10 @@ thread_local! {
     static MOUSE_DOWN: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
     /// The event of the key going down now, for text input to interpret if the app leaves it.
     static KEY_DOWN: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
+    /// The modifiers a window was told of last.
+    static MODIFIERS: Cell<Option<(WindowId, Modifiers)>> = const { Cell::new(None) };
+    /// The keys that went down with Command. AppKit does not tell when they go up before that.
+    static WITH_COMMAND: RefCell<Vec<KeyEvent>> = const { RefCell::new(Vec::new()) };
     /// What the field with the focus in each window holds, for the questions of input methods,
     /// which want answers at once.
     static TEXT_STATES: RefCell<BTreeMap<WindowId, TextState>> = const { RefCell::new(BTreeMap::new()) };
@@ -85,6 +89,19 @@ fn dispatch(mtm: MainThreadMarker, event: Event) {
         CLOSED.with_borrow_mut(Vec::clear);
     }
     queue::dispatch(&System { mtm }, event);
+}
+
+/// Tells `window` which modifiers are held, unless it knows.
+fn tell_modifiers(mtm: MainThreadMarker, window: WindowId, held: Modifiers) {
+    let tell = |event| dispatch(mtm, Event::Window { window, event });
+    if MODIFIERS.replace(Some((window, held))) != Some((window, held)) {
+        tell(WindowEvent::ModifiersChanged(held));
+    }
+    if !held.meta {
+        for key in WITH_COMMAND.take() {
+            tell(WindowEvent::KeyUp(key));
+        }
+    }
 }
 
 struct System {

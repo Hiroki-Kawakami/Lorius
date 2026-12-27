@@ -21,9 +21,11 @@ use crate::core::cursor::Cursor;
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
 use crate::core::flyout::{Opens, Resting};
 use crate::core::geometry::RectExt;
+use crate::core::gestures::Gestures;
 use crate::core::keymap::Keymap;
 use crate::core::language::language;
 use crate::core::popover::{Form, PopoverNode};
+use crate::core::recognizer::KeyPriority;
 use crate::core::style::Condition;
 use crate::core::touch::{Finger, Glide};
 use crate::core::tree::{NodeKind, Tree};
@@ -131,7 +133,7 @@ pub(crate) struct Window {
     stale: bool,
     /// How many times the GPU had been lost when it was last looked at.
     losses: u64,
-    pointer: Option<Point>,
+    pub(super) pointer: Option<Point>,
     hovered: Option<usize>,
     /// The nodes in [`Condition::HOVER_WITHIN`].
     hovered_within: Vec<usize>,
@@ -139,6 +141,7 @@ pub(crate) struct Window {
     pub(super) pressed: Option<Press>,
     pub(super) finger: Option<Finger>,
     pub(super) glide: Option<Glide>,
+    pub(super) gestures: Gestures,
     /// What the system was last told of the field with the focus, and for which of the window
     /// and its overlays.
     text_state: (WindowId, Option<TextState>),
@@ -218,6 +221,7 @@ impl Window {
             pressed: None,
             finger: None,
             glide: None,
+            gestures: Gestures::default(),
             text_state: (id, None),
             keyed: id,
             blocked: Vec::new(),
@@ -330,7 +334,7 @@ impl Window {
             self.tree.keymap = Rc::clone(shared.keymap);
             self.tree.menus_dirty = true;
         }
-        let open = self.take(surface, event, shared);
+        let open = self.take(surface, event, shared) && self.follow_gestures(shared.platform);
         if points {
             self.sync_cursor(shared.platform);
         }
@@ -393,6 +397,14 @@ impl Window {
                 self.tree.paint_dirty = true;
                 return true;
             }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers_changed(modifiers);
+                return true;
+            }
+            WindowEvent::KeyUp(key) => {
+                self.key_up(&key);
+                return true;
+            }
             _ => {}
         }
         if !self.takes_input(surface) {
@@ -406,6 +418,9 @@ impl Window {
                 self.finger = None;
                 self.tree.drop_nowhere();
                 self.tree.release_bar(&pointer);
+                if self.gesture_has(&pointer) {
+                    self.cancel_gesture();
+                }
             }
             if let WindowEvent::PointerDown(down) = event
                 && down.button == Button::Primary
@@ -453,12 +468,18 @@ impl Window {
                 let (handled, open) = self.key_down(&key, shared);
                 if !handled && self.tree.focused_field().is_some() {
                     shared.platform.interpret_key(self.key_surface(), &key);
+                } else if !handled {
+                    self.gesture_key(&key, KeyPriority::AfterShortcuts);
                 }
                 open
             }
             WindowEvent::KeyOffered(key, taken) => {
+                self.key_was_offered(None);
                 let (handled, open) = self.key_down(&key, shared);
                 taken.set(handled);
+                if !handled {
+                    self.key_was_offered(Some(key));
+                }
                 open
             }
             WindowEvent::AltTapped => {
@@ -482,13 +503,31 @@ impl Window {
                 self.sync_text(shared.platform);
                 !cx.close_window
             }
-            WindowEvent::Scroll { position, delta } => {
+            WindowEvent::Scroll {
+                position,
+                delta,
+                precise,
+                momentum,
+            } => {
                 let position = at(position);
                 self.pointer = Some(position);
                 self.hide_hint();
                 self.glide = None;
                 if self.tree.popover_away_from(position).is_none() {
-                    self.tree.scroll_at(position, delta);
+                    self.turn_wheel(position, delta, precise, momentum);
+                }
+                true
+            }
+            WindowEvent::Pinch {
+                position,
+                phase,
+                scale,
+            } => {
+                let position = at(position);
+                self.pointer = Some(position);
+                self.hide_hint();
+                if phase != DragPhase::Start || self.tree.popover_away_from(position).is_none() {
+                    self.pinch(position, phase, scale);
                 }
                 true
             }
@@ -500,7 +539,9 @@ impl Window {
             | WindowEvent::MenuOpening
             | WindowEvent::MenusHeld(_)
             | WindowEvent::MenuChosen(_)
-            | WindowEvent::AltHeld(_) => true,
+            | WindowEvent::AltHeld(_)
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::KeyUp(_) => true,
             #[cfg(feature = "automation")]
             WindowEvent::MenuPicked { .. } => true,
         }
@@ -541,7 +582,7 @@ impl Window {
     fn path_under_pointer(&mut self) -> Vec<usize> {
         let path = self.pointer.map(|p| self.tree.path_at(p));
         let mut path = path.unwrap_or_default();
-        let free = self.pressed.is_none() && self.tree.carried.is_none();
+        let free = !self.is_pressing() && self.tree.carried.is_none();
         let reached = self.tree.point_at_bars(self.pointer, &path, free);
         path.truncate(reached);
         path
@@ -553,7 +594,7 @@ impl Window {
         } else {
             path
         };
-        if self.pressed.is_none() {
+        if !self.is_pressing() {
             self.over = path.last().copied();
         }
         self.rest_on(path);
@@ -577,6 +618,12 @@ impl Window {
             }
             self.hovered = hit;
         }
+        self.hover_gestures(path);
+    }
+
+    /// Whether anything is pressed, for a recognizer or not.
+    pub(super) fn is_pressing(&self) -> bool {
+        self.pressed.is_some() || self.in_gesture()
     }
 
     /// Hands the pointer to the drag handler of the node pressed; `None` when it has none.
@@ -625,7 +672,7 @@ impl Window {
         let path = self.path_under_pointer();
         self.hover_on(&path);
         let mut cx = self.tree.event_cx(None);
-        if self.pressed.is_none() && !self.tree.is_on_bar() {
+        if !self.is_pressing() && !self.tree.is_on_bar() {
             self.tree.focus_follows(&path);
             self.tree.bar_follows(&path, &mut cx);
             self.tree.follow(&mut cx);
@@ -641,6 +688,17 @@ impl Window {
     pub(super) fn pointer_moved(&mut self, pointer: Pointer, platform: &dyn Platform) -> bool {
         if !self.point(pointer) {
             return false;
+        }
+        if self.gesture_has(&pointer) {
+            self.gesture_moved(pointer);
+            if pointer.is_touch() {
+                // It may still turn out to scroll, or to be held.
+                self.finger_moved(pointer, platform);
+            }
+            return true;
+        }
+        if !pointer.is_touch() {
+            self.gesture_hovered(pointer);
         }
         if self.tree.drag_bar(pointer)
             || pointer.is_touch() && self.finger_moved(pointer, platform)
@@ -691,6 +749,9 @@ impl Window {
         }
         let at = down.pointer.position;
         let touch = down.pointer.is_touch();
+        if self.gesture_joined(&down) {
+            return true;
+        }
         if self.pressed.is_some()
             || self.finger.is_some()
             || self.tree.carried.is_some()
@@ -723,6 +784,12 @@ impl Window {
         if self.tree.is_on_bar() {
             if down.button == Button::Primary {
                 self.tree.press_bar(down.pointer);
+            }
+            return true;
+        }
+        if self.gesture_begins(&down) {
+            if self.finger_taps() {
+                self.follow_finger(platform);
             }
             return true;
         }
@@ -840,6 +907,13 @@ impl Window {
         if tap {
             self.tree.text_leave(at);
         }
+        if self.gesture_has(&up.pointer) {
+            self.gesture_lifted(&up);
+            if touch {
+                self.finger_up(up.pointer, platform);
+            }
+            return !tap || self.select(&self.tree.path_at(at), &up, false);
+        }
         if touch && self.finger_up(up.pointer, platform) {
             return true;
         }
@@ -921,6 +995,10 @@ impl Window {
         if pointer.is_touch() {
             self.finger = None;
         }
+        if self.gesture_has(&pointer) {
+            self.cancel_gesture();
+            return true;
+        }
         if self.tree.release_bar(&pointer) {
             return true;
         }
@@ -989,6 +1067,9 @@ impl Window {
             self.hover();
             return (true, true);
         }
+        if !self.is_offered_again(key) && self.gesture_key(key, KeyPriority::BeforeShortcuts) {
+            return (true, true);
+        }
         let mut cx = self.tree.event_cx(None);
         let handled = self.tree.key_down(key, &mut cx);
         self.tree.exchange_clipboard(shared.platform, &mut cx);
@@ -1037,6 +1118,7 @@ impl Window {
         }
         self.tree.follow_asked();
         self.pressed.take_if(|press| !self.tree.is_live(press.node));
+        self.gesture_time();
         if !self.finger_time(platform) {
             return false;
         }
@@ -1389,7 +1471,7 @@ impl Window {
         }
     }
 
-    fn has_key(&self, platform: &dyn Platform) -> bool {
+    pub(super) fn has_key(&self, platform: &dyn Platform) -> bool {
         platform.is_key(self.id) || self.overlays.values().any(|o| platform.is_key(o.id))
     }
 
@@ -1464,13 +1546,14 @@ impl Window {
     fn sync_cursor(&mut self, platform: &dyn Platform) {
         let press = self.pressed.as_ref();
         let press = press.filter(|p| !p.down.pointer.is_touch() && self.tree.is_live(p.node));
+        let press = press.map(|press| press.node).or(self.gesture_pressed());
         let cursor = match (press, self.pointer) {
             _ if self.tree.carried.is_some() => Cursor::Arrow,
             (Some(press), _) => {
                 let over = self.over.filter(|&over| self.tree.is_live(over));
                 let inside = over.map(|over| self.tree.path_to(over));
-                let path = inside.filter(|path| path.contains(&press.node));
-                let path = path.unwrap_or_else(|| self.tree.path_to(press.node));
+                let path = inside.filter(|path| path.contains(&press));
+                let path = path.unwrap_or_else(|| self.tree.path_to(press));
                 self.tree.cursor_on(&path)
             }
             (None, Some(at)) => self.tree.cursor_at(at),

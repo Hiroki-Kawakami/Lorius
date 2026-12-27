@@ -25,13 +25,14 @@ use objc2_quartz_core::{CAAutoresizingMask, CADisplayLink};
 use super::cover::Cover;
 use super::stage::Stage;
 use super::view::View;
-use super::{WINDOWS, dispatch, menu};
+use super::{WINDOWS, dispatch, menu, tell_modifiers};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::core::scrollbar::Scrollbars;
 use crate::platform::queue::automated;
 use crate::platform::{
-    Appearance, Controls, Event, Metrics, Panel, PanelPose, WindowEvent, WindowId, WindowOptions,
+    Appearance, Controls, Event, Metrics, Modifiers, Panel, PanelPose, WindowEvent, WindowId,
+    WindowOptions,
 };
 
 pub(super) struct OpenWindow {
@@ -549,6 +550,11 @@ define_class!(
             if !automated() {
                 self.send(WindowEvent::BecameKey);
             }
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _notification: &NSNotification) {
+            tell_modifiers(self.mtm(), *self.ivars(), Modifiers::default());
         }
 
         #[unsafe(method(windowDidChangeBackingProperties:))]

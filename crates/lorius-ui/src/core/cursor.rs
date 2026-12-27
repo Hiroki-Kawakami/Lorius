@@ -252,6 +252,8 @@ mod tests {
         app.send(WindowEvent::Scroll {
             position: Point { x: 50.0, y: 50.0 },
             delta: Point { x: 0.0, y: -80.0 },
+            precise: false,
+            momentum: false,
         });
         assert_eq!(app.cursor(), Cursor::Crosshair);
     }
@@ -265,6 +267,8 @@ mod tests {
         app.send(WindowEvent::Scroll {
             position: bar,
             delta: Point { x: 0.0, y: -5.0 },
+            precise: false,
+            momentum: false,
         });
         assert_eq!(app.cursor(), Cursor::Arrow);
         app.advance(Duration::from_secs(2));

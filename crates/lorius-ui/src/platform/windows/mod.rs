@@ -594,7 +594,7 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
     let mut message = MSG::default();
     // Negative when it fails, which it does only for windows that are not there.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        proc::watch_alt(&message);
+        proc::watch_modifiers(&message);
         if !text_store::takes_key(&message) {
             unsafe { DispatchMessageW(&message) };
         }

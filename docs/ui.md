@@ -286,6 +286,8 @@ In full screen, macOS brings its menu bar and title bar over the top of the wind
 - `on_choose` is for what holds several choices, of which one is chosen. It takes the focus once for all of them, and the arrow keys, Home and End choose among those that can be. Each choice takes the pointer with an `on_click` of its own.
 - Handlers get an `EventCx`, to close the window, open another or quit.
 
+What an element shows by itself, such as a `canvas` or a `surface`, often needs more than these: see [gestures](#gestures).
+
 ### The shape of the pointer
 
 Text fields and [selectable text](#selecting-text) show the I-beam by themselves, and everything else the arrow, buttons too. `cursor` sets another shape for an element and what is in it:
@@ -312,9 +314,66 @@ The same handlers serve a mouse, a pen and fingers, with these differences for f
 - A long press is a click of the secondary button, for `on_secondary_click` and `context_menu`. It comes while the finger is still down, or on Windows when it lifts. On a tab that can be dragged, it comes when the finger lifts without having moved. In a text field and on selectable text a long press selects a word at once and opens the `context_menu`, if there is one. The selection gets a handle at each end to change it with.
 - A tap on a text field shows the on-screen keyboard, where the system has one. The field scrolls out from under it, if something around it scrolls.
 
-One finger is followed at a time. [Automation](automation.md#fingers) can simulate them.
+One finger is followed at a time, except by [gestures](#gestures). [Automation](automation.md#fingers) can simulate them.
 
 Whether a finger taps, slides or is held, and how scrolling slows down after it, can be left to the system. Where it is not, the library finds out by itself. What then happens is the same code for both: what scrolls and how far, what is selected and what a long press does.
+
+### Gestures
+
+`gestures` hands the input on any element to a `GestureRecognizer`, which finds out what the user means by it. Those in the module `gesture` are for what is common, and a tuple combines up to six:
+
+```rust
+canvas(draw).gestures((
+    gesture::tap().on_tap(|tap, _| …),
+    gesture::drag().threshold(4.0).on_drag(|drag, _| …),
+    gesture::pan_zoom().on_pan(|pan, _| …).on_zoom(|zoom, _| …),
+))
+```
+
+- `tap` is for a button or a finger, once or several times in a row.
+- `long_press` is for the primary button or a finger held in one place.
+- `drag` moves something inside the element. It tells where it began, how far it went and the modifiers held now, also as they change.
+- `hover` follows the pointer while nothing is pressed.
+- `pan_zoom` moves around and zooms: with the wheel or two fingers on a touchpad, with Control or Command and the wheel, by pinching, with two fingers on a touch screen and with the middle button. `wheel`, `button` and `one_finger` change that. In something that scrolls, `WheelUse::Scroll` leaves the wheel to that.
+
+Positions are in points from the top left of the element. On a `surface`, `picture` is the same place in pixels of what it shows.
+
+For anything else, implement the trait:
+
+```rust
+impl GestureRecognizer for Fly {
+    type State = Held;
+
+    fn wants(&self) -> Wants {
+        Wants::none()
+            .keys(KeyPriority::BeforeShortcuts)
+            .button(Button::Secondary)
+    }
+
+    fn input(&self, held: &mut Held, input: &Input, cx: &mut GestureCx) -> Response {
+        match input {
+            Input::Key(key) if key.place == Some(Key::Character("w".into())) => …,
+            _ => Response::Ignore,
+        }
+    }
+}
+```
+
+`wants` declares the kinds of input it gets; the rest does what it does without it. The state is kept for each element, so a view can make the recognizer anew each time. `input` answers what is to become of the input:
+
+- `Ignore` leaves it to others: a press to `on_click` and `on_drag`, a wheel to what scrolls around the element, and a key to what it is bound to.
+- `Watch` says that it cannot tell yet. It hears on of what is pressed. `Input::Cancel` comes when something else takes that, such as scrolling.
+- `Claim` takes it: what is pressed until all of it is up, and the others get `Input::Cancel`. A wheel or a key is taken once.
+
+What a recognizer wants comes to it before `on_click`, `on_drag` and `context_menu` of the same element, and before those around it. A press goes on outside the element. In a tuple, the first is asked first.
+
+- `keys` come while the focus is on the element or in it. While a text field has the focus, they are for that alone. When the focus or the keyboard goes elsewhere, keys that are down are told to go up. The priority tells when they come:
+  - `KeyPriority::BeforeShortcuts` is before they do what they are bound to. The element needs `focusable`, or something in it does.
+  - `KeyPriority::AfterShortcuts` is for keys that nothing else had a use for. Without a focus, they go to the outermost element of the window, or of the dialog that has the keyboard. So there it gets all keys that the window does not use.
+  - With both, a key that is not claimed comes twice, and `KeyInput::priority` tells which it is.
+- `modifiers` tells when others are held than before. All input has those held anyway.
+- With `GestureCx::wake_at`, `Input::Time` comes at a time.
+- `GestureCx::secondary_click` opens the `context_menu`, for a press of the secondary button that turned out not to be a drag.
 
 ### Keys
 
@@ -608,7 +667,7 @@ Windows draw only when something changed or moves.
 ```
 crates/lorius-ui/src/
   core/        elements, the tree, state, layout, focus and keys
-  behavior/    pressing, sliding, menus and text fields, without a look
+  behavior/    pressing, sliding, gestures, menus and text fields, without a look
   text/        shaping and rasterizing with the system's fonts
   files/       file handles, reading and writing, and what picks files
   image/       reading, decoding and keeping pictures

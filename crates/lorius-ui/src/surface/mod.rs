@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lorius_gfx::{Alpha, Device, Rect, Texture, YuvTextures};
+use lorius_gfx::{Alpha, Device, Point, Rect, Size, Texture, YuvTextures};
 
 use crate::core::geometry::RectExt;
 use crate::core::tree::{NodeKind, Tree};
@@ -233,6 +233,30 @@ impl Tree {
                 self.paint_dirty = true;
             }
         }
+    }
+
+    /// The place `at` of the window on what surface `index` shows, in pixels of that.
+    pub(crate) fn picture_point(&self, index: usize, at: Point) -> Option<Point> {
+        let node = self.node(index);
+        let NodeKind::Surface(surface) = &node.kind else {
+            return None;
+        };
+        let (textures, _) = surface.shown.as_ref()?.picture()?;
+        let texture = textures.first();
+        let (width, height) = (texture.width() as f32, texture.height() as f32);
+        let scale = self.metrics.scale;
+        let size = Size {
+            width: width / scale,
+            height: height / scale,
+        };
+        let whole = surface.placing.place(size, node.frame.inset(node.padding));
+        if whole.is_empty() {
+            return None;
+        }
+        Some(Point {
+            x: (at.x - whole.x) / whole.width * width,
+            y: (at.y - whole.y) / whole.height * height,
+        })
     }
 
     /// What surfaces show, for the GPU to hold on to.

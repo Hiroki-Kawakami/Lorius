@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 use super::png;
 use crate::core::app::Runtime;
 use crate::core::cursor::Cursor;
+use crate::core::events::DragPhase;
 use crate::core::geometry::RectExt;
 use crate::core::keymap::Keystroke;
 use crate::core::semantics::{Item, Query};
 use crate::core::window::Window;
 use crate::platform::{
-    Button, Event, Modifiers, Platform, Pointer, PointerButton, PointerKind, TextEvent,
+    Button, Event, KeyEvent, Modifiers, Platform, Pointer, PointerButton, PointerKind, TextEvent,
     WindowEvent, WindowId,
 };
 use crate::text::cluster;
@@ -47,7 +48,7 @@ pub enum Operation {
         #[serde(default)]
         held: String,
     },
-    /// Holds the primary button while the pointer moves by `x` and `y`.
+    /// Holds a button while the pointer moves by `x` and `y`.
     Drag {
         target: String,
         /// Where it starts, from the middle of the element.
@@ -57,6 +58,11 @@ pub enum Operation {
         from_y: f32,
         x: f32,
         y: f32,
+        #[serde(default = "primary")]
+        button: Button,
+        /// Modifiers held meanwhile.
+        #[serde(default)]
+        held: String,
     },
     /// Touches the element with a finger and lifts it, `x` and `y` from its middle.
     Tap {
@@ -89,9 +95,31 @@ pub enum Operation {
     Hover { target: String },
     /// Turns the wheel over the element, to show what is `x` further right and `y` further
     /// down.
-    Scroll { target: String, x: f32, y: f32 },
+    Scroll {
+        target: String,
+        x: f32,
+        y: f32,
+        /// Modifiers held meanwhile.
+        #[serde(default)]
+        held: String,
+    },
+    /// Pinches on a touchpad with the pointer over the element, for things to be `scale` times
+    /// as large.
+    Pinch { target: String, scale: f32 },
+    /// Touches the element with two fingers beside its middle, which move by `x` and `y` and end
+    /// `scale` times as far apart.
+    TwoFingers {
+        target: String,
+        x: f32,
+        y: f32,
+        scale: f32,
+    },
     /// Presses a key, such as `mod-shift-s` or `enter`, or `alt` alone.
     Key { key: String },
+    /// Has a key, or modifiers such as `shift`, go down and stay so.
+    HoldKey { key: String },
+    /// Lets go of what [`HoldKey`](Self::HoldKey) held.
+    ReleaseKey { key: String },
     /// Types into the field with the focus, in place of what is composed there.
     Type { text: String },
     /// Has an input method compose `text` in the field with the focus.
@@ -113,6 +141,26 @@ pub enum Operation {
 
 fn one() -> u32 {
     1
+}
+
+fn primary() -> Button {
+    Button::Primary
+}
+
+/// What `held` names, such as `mod-shift`.
+fn modifiers_in(held: &str) -> Result<Modifiers, String> {
+    let with = Keystroke::parse(&format!("{held}-enter"));
+    let with = with.map_err(|e| format!("held keys {e}"))?;
+    Ok(with.0.modifiers)
+}
+
+/// The modifiers of `key`, and the key itself unless it is modifiers alone.
+fn held_key(key: &str) -> Result<(Modifiers, Option<KeyEvent>), String> {
+    if let Ok(modifiers) = modifiers_in(key) {
+        return Ok((modifiers, None));
+    }
+    let key = Keystroke::parse(key).map_err(|e| format!("key {e}"))?.0;
+    Ok((key.modifiers, Some(key)))
 }
 
 /// What an [`Operation`] came to.
@@ -216,10 +264,7 @@ impl Operator<'_> {
                 count,
                 held,
             } => {
-                let modifiers = Keystroke::parse(&format!("{held}-enter"))
-                    .map_err(|e| format!("held keys {e}"))?
-                    .0
-                    .modifiers;
+                let modifiers = modifiers_in(held)?;
                 if self.choose_in_menu_bar(target)? {
                     return Ok(Reply::Done);
                 }
@@ -229,10 +274,12 @@ impl Operator<'_> {
                 } else {
                     Button::Primary
                 };
+                self.hold_modifiers(window, modifiers);
                 for count in 1..=(*count).max(1) {
                     self.press_holding(window, mouse(at), button, count, modifiers);
                     self.release_holding(window, mouse(at), button, count, modifiers);
                 }
+                self.release_modifiers(window, modifiers);
             }
             Operation::Tap { target, x, y } => {
                 let (window, middle) = self.point_at(target, true)?;
@@ -253,14 +300,20 @@ impl Operator<'_> {
                 from_y,
                 x,
                 y,
+                button,
+                held,
             } => {
+                let modifiers = modifiers_in(held)?;
                 let (window, middle) = self.point_at(target, true)?;
                 let from = mouse(Point {
                     x: middle.x + from_x,
                     y: middle.y + from_y,
                 });
-                let end = self.hold(window, from, *x, *y);
-                self.release(window, end, Button::Primary, 1);
+                self.hold_modifiers(window, modifiers);
+                self.press_holding(window, from, *button, 1, modifiers);
+                let end = self.slide(window, from, *x, *y);
+                self.release_holding(window, end, *button, 1, modifiers);
+                self.release_modifiers(window, modifiers);
             }
             Operation::LongPress { target } => {
                 let (window, at) = self.point_at(target, true)?;
@@ -304,13 +357,60 @@ impl Operator<'_> {
                 }
                 self.release(window, end, Button::Primary, 1);
             }
-            Operation::Scroll { target, x, y } => {
+            Operation::Scroll { target, x, y, held } => {
+                let modifiers = modifiers_in(held)?;
                 let (window, at) = self.point_at(target, false)?;
                 let delta = Point { x: -x, y: -y };
+                self.hold_modifiers(window, modifiers);
                 self.point(window, mouse(at), |pointer| WindowEvent::Scroll {
                     position: pointer.position,
                     delta,
+                    precise: false,
+                    momentum: false,
                 });
+                self.release_modifiers(window, modifiers);
+            }
+            Operation::Pinch { target, scale } => {
+                let (window, at) = self.point_at(target, false)?;
+                let steps = [
+                    (DragPhase::Start, 1.0),
+                    (DragPhase::Move, *scale),
+                    (DragPhase::End, 1.0),
+                ];
+                for (phase, scale) in steps {
+                    self.point(window, mouse(at), |pointer| WindowEvent::Pinch {
+                        position: pointer.position,
+                        phase,
+                        scale,
+                    });
+                }
+            }
+            Operation::TwoFingers {
+                target,
+                x,
+                y,
+                scale,
+            } => {
+                /// How far each is from their middle.
+                const APART: f32 = 20.0;
+                let (window, middle) = self.point_at(target, true)?;
+                let at = |id: u64, side: f32| Pointer {
+                    id,
+                    ..finger(Point {
+                        x: middle.x + side,
+                        y: middle.y,
+                    })
+                };
+                let fingers = [at(1, -APART), at(2, APART)];
+                for finger in fingers {
+                    self.press(window, finger, Button::Primary, 1);
+                }
+                let wider = APART * (scale - 1.0);
+                let ends = [(x - wider, *y), (x + wider, *y)];
+                let ends = self.slide_all(window, fingers, ends);
+                for end in ends {
+                    self.release(window, end, Button::Primary, 1);
+                }
             }
             Operation::Key { key } => {
                 if key == "alt" {
@@ -319,8 +419,33 @@ impl Operator<'_> {
                     self.type_event(WindowEvent::AltTapped)?;
                 } else {
                     let key = Keystroke::parse(key).map_err(|e| format!("key {e}"))?.0;
+                    let modifiers = key.modifiers;
+                    let held = modifiers != Modifiers::default();
+                    if held {
+                        self.type_event(WindowEvent::ModifiersChanged(modifiers))?;
+                    }
+                    self.type_event(WindowEvent::KeyDown(key.clone()))?;
+                    // It may have closed the window, or opened a picker.
+                    let _ = self.type_event(WindowEvent::KeyUp(key));
+                    if held {
+                        let none = Modifiers::default();
+                        let _ = self.type_event(WindowEvent::ModifiersChanged(none));
+                    }
+                }
+            }
+            Operation::HoldKey { key } => {
+                let (modifiers, key) = held_key(key)?;
+                self.type_event(WindowEvent::ModifiersChanged(modifiers))?;
+                if let Some(key) = key {
                     self.type_event(WindowEvent::KeyDown(key))?;
                 }
+            }
+            Operation::ReleaseKey { key } => {
+                let (_, key) = held_key(key)?;
+                if let Some(key) = key {
+                    self.type_event(WindowEvent::KeyUp(key))?;
+                }
+                self.type_event(WindowEvent::ModifiersChanged(Modifiers::default()))?;
             }
             Operation::Type { text } => {
                 self.check_field()?;
@@ -548,19 +673,50 @@ impl Operator<'_> {
 
     /// Presses at `from` and moves by `x` and `y`. Returns where that is.
     fn hold(&mut self, window: WindowId, from: Pointer, x: f32, y: f32) -> Pointer {
-        const STEPS: u8 = 8;
         self.press(window, from, Button::Primary, 1);
+        self.slide(window, from, x, y)
+    }
+
+    /// Moves what is pressed at `from` by `x` and `y`. Returns where that is.
+    fn slide(&mut self, window: WindowId, from: Pointer, x: f32, y: f32) -> Pointer {
+        let [end] = self.slide_all(window, [from], [(x, y)]);
+        end
+    }
+
+    /// Moves what is pressed at each of `from` by what `by` has for it. Returns where that is.
+    fn slide_all<const N: usize>(
+        &mut self,
+        window: WindowId,
+        from: [Pointer; N],
+        by: [(f32, f32); N],
+    ) -> [Pointer; N] {
+        const STEPS: u8 = 8;
         let mut at = from;
         for step in 1..=STEPS {
             let part = f32::from(step) / f32::from(STEPS);
-            at.position = Point {
-                x: from.position.x + x * part,
-                y: from.position.y + y * part,
-            };
-            self.point(window, at, WindowEvent::PointerMoved);
+            for ((at, from), (x, y)) in at.iter_mut().zip(from).zip(by) {
+                at.position = Point {
+                    x: from.position.x + x * part,
+                    y: from.position.y + y * part,
+                };
+                self.point(window, *at, WindowEvent::PointerMoved);
+            }
             self.settle();
         }
         at
+    }
+
+    fn hold_modifiers(&mut self, window: WindowId, modifiers: Modifiers) {
+        // Without any, those of an earlier operation stay.
+        if modifiers != Modifiers::default() {
+            self.send(window, WindowEvent::ModifiersChanged(modifiers));
+        }
+    }
+
+    fn release_modifiers(&mut self, window: WindowId, modifiers: Modifiers) {
+        if modifiers != Modifiers::default() {
+            self.send(window, WindowEvent::ModifiersChanged(Modifiers::default()));
+        }
     }
 
     fn press(&mut self, window: WindowId, at: Pointer, button: Button, count: u32) {

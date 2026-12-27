@@ -130,28 +130,24 @@ impl Tree {
         }
     }
 
-    /// Moves the innermost scroller at `point` that the wheel turning by `delta` can move.
-    pub(crate) fn scroll_at(&mut self, point: Point, delta: Point) {
-        for index in self.path_at(point).into_iter().rev() {
-            let node = self.node(index);
-            if !node.scrolls() {
-                continue;
-            }
-            let delta = match node.kind {
-                NodeKind::Scroll(way) if way.any_wheel => {
-                    let more = if delta.x.abs() >= delta.y.abs() {
-                        delta.x
-                    } else {
-                        delta.y
-                    };
-                    Point { x: more, y: more }
-                }
-                _ => delta,
-            };
-            if self.scroll_node(index, delta) {
-                return;
-            }
+    /// Moves the content of node `index` as a wheel does, if it scrolls. Returns whether it moved.
+    pub(crate) fn scroll_by_wheel(&mut self, index: usize, delta: Point) -> bool {
+        let node = self.node(index);
+        if !node.scrolls() {
+            return false;
         }
+        let delta = match node.kind {
+            NodeKind::Scroll(way) if way.any_wheel => {
+                let more = if delta.x.abs() >= delta.y.abs() {
+                    delta.x
+                } else {
+                    delta.y
+                };
+                Point { x: more, y: more }
+            }
+            _ => delta,
+        };
+        self.scroll_node(index, delta)
     }
 
     /// The offset of scroller `index` once its content moved by `delta`, as far as that goes.

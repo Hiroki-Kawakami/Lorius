@@ -583,7 +583,7 @@ impl Window {
             .hint_shown
             .is_some_and(|shown| now - shown < HINT_AGAIN);
         let wait = if again { Duration::ZERO } else { HINT_AFTER };
-        if self.pressed.is_none() && is_over(self.resting.hint_since, wait) {
+        if !self.is_pressing() && is_over(self.resting.hint_since, wait) {
             self.resting.hint_since = None;
             let menu = self.tree.top().filter(|&top| !self.tree.is_dialog(top));
             let hint = self.resting.hint.filter(|&hint| {

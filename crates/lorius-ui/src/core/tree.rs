@@ -148,6 +148,8 @@ pub(crate) struct Node {
     pub(crate) look: Look,
     pub(crate) text_style: TextStyle,
     pub(crate) on: Interaction,
+    /// What its recognizer keeps.
+    pub(crate) seat: Option<Box<dyn Any>>,
     /// From the view, the pointer and the focus.
     pub(crate) condition: Condition,
     pub(crate) role: Option<Rc<str>>,
@@ -203,6 +205,7 @@ impl Node {
             look: Look::default(),
             text_style,
             on: Interaction::default(),
+            seat: None,
             condition: Condition::NONE,
             role: None,
             label: None,
@@ -309,11 +312,22 @@ impl Node {
 
     /// Whether it is there to be pressed, if only while it is not disabled.
     pub(crate) fn is_control(&self) -> bool {
+        let gestures = self.on.gestures.as_ref();
+        self.has_press_handler()
+            || gestures.is_some_and(|gestures| gestures.wants().takes_presses())
+    }
+
+    fn has_press_handler(&self) -> bool {
         self.on.on_click.is_some()
             || self.on.on_down.is_some()
             || self.on.on_drag.is_some()
             || self.on.opens.is_some()
             || matches!(self.kind, NodeKind::Field(_))
+    }
+
+    /// Whether it takes presses now, by something else than a recognizer.
+    pub(crate) fn takes_other_presses(&self) -> bool {
+        (self.has_press_handler() || self.item.is_some()) && !self.is_disabled()
     }
 
     pub(crate) fn takes_presses(&self) -> bool {
@@ -1276,6 +1290,9 @@ impl Tree {
         node.layout = common.layout;
         node.look = look;
         node.on = on;
+        if node.on.gestures.is_none() {
+            node.seat = None;
+        }
         let disabled = node.on.condition.contains(Condition::DISABLED);
         let mut condition = node
             .condition
@@ -1593,7 +1610,10 @@ impl Tree {
                 return false;
             }
             path.push(index);
-            let mut taken = node.takes_pointer() || node.on.window_drag || node.scrolls();
+            let mut taken = node.takes_pointer()
+                || node.on.window_drag
+                || node.scrolls()
+                || node.on.gestures.is_some();
             if node.clips_out(point) {
                 return taken;
             }

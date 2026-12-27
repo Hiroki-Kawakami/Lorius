@@ -14,7 +14,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSEvent, NSEventModifierFlags, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSEvent, NSEventModifierFlags, NSEventPhase, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRect, NSSize,
@@ -24,8 +25,10 @@ use objc2_quartz_core::CADisplayLink;
 
 use super::keys::{edit_command, key_of, modifiers_of};
 use super::{
-    KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, cover, cursor, dispatch, window_changed,
+    KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, WITH_COMMAND, cover, cursor, dispatch,
+    tell_modifiers, window_changed,
 };
+use crate::core::events::DragPhase;
 use crate::platform::queue::is_busy;
 use crate::platform::{
     Button, Event, Key, KeyEvent, Pointer, PointerButton, TextEvent, TextState, WindowEvent,
@@ -92,13 +95,27 @@ define_class!(
                 return;
             }
             if let Some(key) = key_of(event) {
+                self.key_goes_down(&key);
                 KEY_DOWN.with_borrow_mut(|down| *down = Some(event.retain()));
-                let modifiers = modifiers_of(event.modifierFlags());
-                self.send(WindowEvent::KeyDown(KeyEvent { key, modifiers }));
+                self.send(WindowEvent::KeyDown(key));
                 KEY_DOWN.with_borrow_mut(|down| *down = None);
             } else {
                 self.interpret(event);
             }
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &NSEvent) {
+            self.tell_modifiers(event);
+            if let Some(key) = key_of(event) {
+                WITH_COMMAND.with_borrow_mut(|keys| keys.retain(|other| !other.is_of(&key)));
+                self.send(WindowEvent::KeyUp(key));
+            }
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &NSEvent) {
+            self.tell_modifiers(event);
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -162,12 +179,10 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
+            self.tell_modifiers(event);
+            let precise = event.hasPreciseScrollingDeltas();
             // Wheels report lines, which AppKit scales by about this much.
-            let scale = if event.hasPreciseScrollingDeltas() {
-                1.0
-            } else {
-                10.0
-            };
+            let scale = if precise { 1.0 } else { 10.0 };
             let delta = Point {
                 x: (event.scrollingDeltaX() * scale) as f32,
                 y: (event.scrollingDeltaY() * scale) as f32,
@@ -175,6 +190,24 @@ define_class!(
             self.send(WindowEvent::Scroll {
                 position: self.location(event),
                 delta,
+                precise,
+                momentum: event.momentumPhase() != NSEventPhase::None,
+            });
+        }
+
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify(&self, event: &NSEvent) {
+            self.tell_modifiers(event);
+            let phase = match event.phase() {
+                NSEventPhase::Began => DragPhase::Start,
+                NSEventPhase::Ended => DragPhase::End,
+                NSEventPhase::Cancelled => DragPhase::Cancel,
+                _ => DragPhase::Move,
+            };
+            self.send(WindowEvent::Pinch {
+                position: self.location(event),
+                phase,
+                scale: 1.0 + event.magnification() as f32,
             });
         }
 
@@ -363,7 +396,24 @@ impl View {
     }
 
     fn pointer(&self, event: &NSEvent) -> Pointer {
+        self.tell_modifiers(event);
         Pointer::mouse(self.location(event))
+    }
+
+    fn tell_modifiers(&self, event: &NSEvent) {
+        let held = modifiers_of(event.modifierFlags());
+        tell_modifiers(self.mtm(), *self.ivars(), held);
+    }
+
+    fn key_goes_down(&self, key: &KeyEvent) {
+        tell_modifiers(self.mtm(), *self.ivars(), key.modifiers);
+        if key.modifiers.meta {
+            WITH_COMMAND.with_borrow_mut(|keys| {
+                if !keys.iter().any(|other| other.is_of(key)) {
+                    keys.push(key.clone());
+                }
+            });
+        }
     }
 
     fn button(&self, event: &NSEvent) -> PointerButton {
@@ -391,11 +441,10 @@ impl View {
 
     /// Handles a key that a menu could have, if the app or an input method has a use for it.
     fn takes_shortcut(&self, event: &NSEvent) -> bool {
-        let modifiers = modifiers_of(event.modifierFlags());
         let Some(key) = key_of(event) else {
             return false;
         };
-        if !(modifiers.meta || modifiers.control || matches!(key, Key::F(_))) {
+        if !(key.modifiers.meta || key.modifiers.control || matches!(key.key, Key::F(_))) {
             return false;
         }
         if self.text_state(|s| s.marked.is_some()).unwrap_or(false) {
@@ -404,7 +453,7 @@ impl View {
         }
         // What waits for the handler to return cannot tell in time.
         let taken = Rc::new(Cell::new(is_busy()));
-        let key = KeyEvent { key, modifiers };
+        self.key_goes_down(&key);
         self.send(WindowEvent::KeyOffered(key, Rc::clone(&taken)));
         taken.get()
     }

@@ -33,6 +33,7 @@ use crate::behavior::edit::EditCommand;
 use crate::behavior::menu::FilledMenu;
 use crate::core::action;
 use crate::core::cursor::Cursor;
+use crate::core::events::DragPhase;
 use crate::core::geometry::{RectExt, SafeArea};
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::Icon;
@@ -220,6 +221,8 @@ impl PanelPose {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "automation", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "automation", serde(rename_all = "snake_case"))]
 pub enum Button {
     Primary,
     Secondary,
@@ -328,6 +331,34 @@ pub enum Key {
 pub(crate) struct KeyEvent {
     pub(crate) key: Key,
     pub(crate) modifiers: Modifiers,
+    /// What a keyboard for US English has in the same place, where that is known.
+    pub(crate) place: Option<Key>,
+    /// It is held rather than going down.
+    pub(crate) repeat: bool,
+}
+
+impl KeyEvent {
+    /// As from a keyboard for US English.
+    pub(crate) fn new(key: Key, modifiers: Modifiers) -> Self {
+        let place = match &key {
+            Key::Character(typed) => Key::Character(typed.to_lowercase()),
+            key => key.clone(),
+        };
+        Self {
+            key,
+            modifiers,
+            place: Some(place),
+            repeat: false,
+        }
+    }
+
+    /// Whether both are of the same key, whatever it types with the modifiers held.
+    pub(crate) fn is_of(&self, other: &Self) -> bool {
+        match (&self.place, &other.place) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.key == other.key,
+        }
+    }
 }
 
 /// Positions are in points from the top left of the window's content.
@@ -364,6 +395,10 @@ pub(crate) enum WindowEvent {
     /// [`KeyDown`](Self::KeyDown) follows where neither has.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     KeyOffered(KeyEvent, Rc<Cell<bool>>),
+    KeyUp(KeyEvent),
+    /// Others are held than before. It comes before what else happens with them, and tells of
+    /// none once the keyboard goes elsewhere.
+    ModifiersChanged(Modifiers),
     /// Alt went down, or up again.
     #[cfg_attr(not(any(windows, feature = "automation")), allow(dead_code))]
     AltHeld(bool),
@@ -393,6 +428,21 @@ pub(crate) enum WindowEvent {
     Scroll {
         position: Point,
         delta: Point,
+        /// It comes in small steps, as from a touchpad.
+        precise: bool,
+        /// It goes on by itself after the fingers left the touchpad. Not every system tells.
+        momentum: bool,
+    },
+    /// Two fingers pinch on a touchpad. Not every system tells.
+    #[cfg_attr(
+        not(any(target_os = "macos", feature = "automation")),
+        allow(dead_code)
+    )]
+    Pinch {
+        position: Point,
+        phase: DragPhase,
+        /// How many times as large things should be as before.
+        scale: f32,
     },
 }
 

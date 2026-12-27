@@ -7,6 +7,9 @@
 
 use std::rc::Rc;
 
+use lorius::gesture::{
+    GestureCx, GestureRecognizer, Input, PointerPhase, Response, Wants, WheelUse,
+};
 use lorius::gfx::{Alpha, Border, Color, Corners, LinearGradient, Point, Rect, Shape, Size};
 use lorius::*;
 
@@ -109,6 +112,47 @@ fn swatches() -> Image {
     })
 }
 
+/// What part of the map shows, and what was marked on it.
+#[derive(Clone, PartialEq)]
+struct Map {
+    offset: Point,
+    scale: f32,
+    marks: Vec<Point>,
+}
+
+/// Turns something in 3D with the secondary button or a finger. A click of the button that does
+/// not move is one for a menu.
+struct Orbit<F> {
+    on_turn: F,
+}
+
+impl<F: Fn(Point) + 'static> GestureRecognizer for Orbit<F> {
+    /// How far it went.
+    type State = f32;
+
+    fn wants(&self) -> Wants {
+        Wants::none().button(Button::Secondary).fingers(1..=1)
+    }
+
+    fn input(&self, moved: &mut f32, input: &Input, cx: &mut GestureCx) -> Response {
+        let Input::Pointer(pointer) = input else {
+            return Response::Ignore;
+        };
+        match pointer.phase {
+            PointerPhase::Down => *moved = 0.0,
+            PointerPhase::Move => {
+                *moved += pointer.delta.x.hypot(pointer.delta.y);
+                if *moved > 3.0 {
+                    (self.on_turn)(pointer.delta);
+                }
+            }
+            PointerPhase::Up if *moved <= 3.0 => cx.secondary_click(pointer.position),
+            _ => {}
+        }
+        Response::Claim
+    }
+}
+
 struct Gallery;
 
 struct GalleryState {
@@ -117,6 +161,9 @@ struct GalleryState {
     picked: State<Selection<usize>>,
     dialog: State<bool>,
     level: State<f32>,
+    map: State<Map>,
+    /// Around the vertical and the horizontal axis, in radians.
+    turned: State<(f32, f32)>,
     swatches: Image,
     list: NodeHandle,
 }
@@ -131,6 +178,12 @@ impl Component for Gallery {
             picked: state(Selection::multiple()),
             dialog: state(false),
             level: state(0.4),
+            map: state(Map {
+                offset: Point { x: 0.0, y: 0.0 },
+                scale: 1.0,
+                marks: Vec::new(),
+            }),
+            turned: state((0.6, 0.4)),
             swatches: swatches(),
             list: cx.node_handle(),
         }
@@ -234,6 +287,8 @@ impl Gallery {
                 .radius(6.0)
                 .border(1.0, colors.line)
                 .clip(),
+            heading("Gestures", colors),
+            row([self.map(s, colors, cx), self.cube(s, colors, cx)]).gap(8.0),
             heading("Images", colors),
             row([
                 image(Image::file(PHOTO)).height(72.0).label("whole"),
@@ -294,6 +349,132 @@ impl Gallery {
         .value(&format!("{:.0}%", level * 100.0))
         .height(20.0)
         .on_drag(move |drag, _| sliding.set((drag.position.x / drag.size.width).clamp(0.0, 1.0)))
+    }
+
+    /// Taps mark places, drags and two fingers move it, and pinches and the wheel with a
+    /// modifier zoom.
+    fn map(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
+        let map = cx.read(&s.map);
+        let value = format!("{:.0}%, {} marks", map.scale * 100.0, map.marks.len());
+        let (marking, dragging) = (s.map.clone(), s.map.clone());
+        let (panning, zooming) = (s.map.clone(), s.map.clone());
+        let shift = |map: &mut Map, by: Point| {
+            map.offset.x += by.x;
+            map.offset.y += by.y;
+        };
+        let tap = gesture::tap().on_tap(move |tap, _| {
+            marking.update(|map| {
+                map.marks.push(Point {
+                    x: (tap.position.x - map.offset.x) / map.scale,
+                    y: (tap.position.y - map.offset.y) / map.scale,
+                });
+            });
+        });
+        let drag = gesture::drag()
+            .threshold(4.0)
+            .along(Direction::Row)
+            .on_drag(move |drag, _| dragging.update(|map| shift(map, drag.delta)));
+        let pan_zoom = gesture::pan_zoom()
+            .wheel(WheelUse::Scroll)
+            .on_pan(move |pan, _| panning.update(|map| shift(map, pan.delta)))
+            .on_zoom(move |zoom, _| {
+                zooming.update(|map| {
+                    let scale = (map.scale * zoom.scale).clamp(0.25, 8.0);
+                    let (at, by) = (zoom.position, scale / map.scale);
+                    map.offset.x = at.x - (at.x - map.offset.x) * by;
+                    map.offset.y = at.y - (at.y - map.offset.y) * by;
+                    map.scale = scale;
+                });
+            });
+        canvas(move |painter, size| draw_map(painter, size, &map, colors))
+            .label("map")
+            .value(&value)
+            .height(120.0)
+            .grow(1.0)
+            .radius(6.0)
+            .border(1.0, colors.line)
+            .clip()
+            .cursor(Cursor::Crosshair)
+            .gestures((tap, drag, pan_zoom))
+    }
+
+    fn cube(&self, s: &GalleryState, colors: Colors, cx: &mut ViewCx) -> Element {
+        let (turned, turning) = (cx.read(&s.turned), s.turned.clone());
+        let on_turn = move |by: Point| {
+            turning.update(|(across, down)| {
+                *across += by.x * 0.01;
+                *down += by.y * 0.01;
+            });
+        };
+        canvas(move |painter, size| draw_cube(painter, size, turned, colors))
+            .label("cube")
+            .size(120.0, 120.0)
+            .radius(6.0)
+            .border(1.0, colors.line)
+            .clip()
+            .gestures(Orbit { on_turn })
+            .context_menu(move |_| menu_items(&["Front", "Back"], colors))
+    }
+}
+
+fn dot(painter: &mut Painter, at: Point, radius: f32, color: Color) {
+    let frame = Rect::new(at.x - radius, at.y - radius, radius * 2.0, radius * 2.0);
+    let shape = Shape {
+        radius: Corners::all(radius),
+        fill: color.into(),
+        border: None,
+    };
+    painter.shape(frame, &shape);
+}
+
+fn draw_map(painter: &mut Painter, size: Size, map: &Map, colors: Colors) {
+    const STEP: f32 = 24.0;
+    let step = STEP * map.scale.log2().rem_euclid(1.0).exp2();
+    let from = |offset: f32| offset.rem_euclid(step);
+    let mut y = from(map.offset.y);
+    while y < size.height {
+        let mut x = from(map.offset.x);
+        while x < size.width {
+            dot(painter, Point { x, y }, 1.0, colors.dim);
+            x += step;
+        }
+        y += step;
+    }
+    for mark in &map.marks {
+        let at = Point {
+            x: mark.x * map.scale + map.offset.x,
+            y: mark.y * map.scale + map.offset.y,
+        };
+        dot(painter, at, 4.0, colors.accent);
+    }
+}
+
+fn draw_cube(painter: &mut Painter, size: Size, (across, down): (f32, f32), colors: Colors) {
+    /// On each edge.
+    const DOTS: u8 = 8;
+    let place = |x: f32, y: f32, z: f32| {
+        let (x, z) = (
+            x * across.cos() + z * across.sin(),
+            z * across.cos() - x * across.sin(),
+        );
+        let (y, z) = (
+            y * down.cos() + z * down.sin(),
+            z * down.cos() - y * down.sin(),
+        );
+        let near = size.height / (4.5 - z);
+        let at = Point {
+            x: size.width / 2.0 + x * near,
+            y: size.height / 2.0 + y * near,
+        };
+        (at, near / 20.0)
+    };
+    for step in 0..=DOTS {
+        let t = f32::from(step) / f32::from(DOTS) * 2.0 - 1.0;
+        for (a, b) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+            for (at, radius) in [place(t, a, b), place(a, t, b), place(a, b, t)] {
+                dot(painter, at, radius, colors.accent);
+            }
+        }
     }
 }
 

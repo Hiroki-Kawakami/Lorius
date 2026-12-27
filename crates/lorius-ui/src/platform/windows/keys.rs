@@ -21,12 +21,18 @@ pub(super) fn modifiers() -> Modifiers {
     }
 }
 
-/// The key of a `WM_KEYDOWN` or `WM_SYSKEYDOWN`; `None` for dead keys and those without a name.
+/// The key of a message such as `WM_KEYDOWN`; `None` for dead keys and those without a name.
 pub(super) fn key_of(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
     let virtual_key = VIRTUAL_KEY(wparam.0 as u16);
     let mut modifiers = modifiers();
-    let key = named(virtual_key).or_else(|| {
-        let scan_code = (lparam.0 >> 16) as u32 & 0xff;
+    let named = named(virtual_key);
+    let scan_code = (lparam.0 >> 16) as u32 & 0xff;
+    let extended = lparam.0 & (1 << 24) != 0;
+    let place = named.clone().or_else(|| {
+        let us = us_character(scan_code).filter(|_| !extended)?;
+        Some(Key::Character(us.into()))
+    });
+    let key = named.or_else(|| {
         // AltGr shows as Control and Alt, and picks another character instead of asking for a
         // shortcut.
         if is_down(VK_RMENU)
@@ -39,7 +45,22 @@ pub(super) fn key_of(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
         }
         character(virtual_key, scan_code, &[VK_SHIFT]).map(Key::Character)
     })?;
-    Some(KeyEvent { key, modifiers })
+    let (was_down, goes_up) = (lparam.0 & (1 << 30) != 0, lparam.0 & (1 << 31) != 0);
+    Some(KeyEvent {
+        key,
+        modifiers,
+        place,
+        repeat: was_down && !goes_up,
+    })
+}
+
+/// What the key with `scan_code` types on a keyboard for US English.
+fn us_character(scan_code: u32) -> Option<char> {
+    /// From scan code 2 on, with spaces for keys that are none.
+    const KEYS: &[u8] = b"1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./";
+    let at = usize::try_from(scan_code.checked_sub(2)?).ok()?;
+    let key = KEYS.get(at).map(|&key| char::from(key));
+    key.filter(|&key| key != ' ')
 }
 
 fn named(key: VIRTUAL_KEY) -> Option<Key> {
@@ -88,6 +109,16 @@ fn character(key: VIRTUAL_KEY, scan_code: u32, held: &[VIRTUAL_KEY]) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_codes_tell_places() {
+        let codes = [0x02, 0x0d, 0x10, 0x1b, 0x1e, 0x28, 0x29, 0x2b, 0x2c, 0x35];
+        let keys = codes.map(us_character).map(Option::unwrap);
+        assert_eq!(String::from_iter(keys), "1=q]a'`\\z/");
+        for none in [0, 1, 0x0e, 0x1c, 0x1d, 0x2a, 0x36, 0x48] {
+            assert_eq!(us_character(none), None);
+        }
+    }
 
     #[test]
     fn keys_that_type_nothing_have_names() {

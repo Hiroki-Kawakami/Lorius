@@ -130,6 +130,7 @@ impl Tree {
         let responds = on.on_click.is_some()
             || on.takes_secondary()
             || on.on_drag.is_some()
+            || on.gestures.is_some()
             || on.focusable != Focusable::None
             || node.item.is_some();
         let role = match (&node.role, &node.kind) {

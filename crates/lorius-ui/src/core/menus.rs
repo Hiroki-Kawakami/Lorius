@@ -589,14 +589,12 @@ mod tests {
         app.key("tab");
         let mut offer = |key: &str| {
             let taken = Rc::new(Cell::new(false));
-            let key = KeyEvent {
-                key: Key::Character(key.into()),
-                modifiers: Modifiers {
-                    meta: cfg!(target_os = "macos"),
-                    control: !cfg!(target_os = "macos"),
-                    ..Modifiers::default()
-                },
+            let modifiers = Modifiers {
+                meta: cfg!(target_os = "macos"),
+                control: !cfg!(target_os = "macos"),
+                ..Modifiers::default()
             };
+            let key = KeyEvent::new(Key::Character(key.into()), modifiers);
             app.send(WindowEvent::KeyOffered(key, Rc::clone(&taken)));
             taken.get()
         };

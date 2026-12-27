@@ -126,7 +126,9 @@ impl Window {
             return Hold::Nothing;
         };
         let at = finger.down.pointer.position;
-        if self.pressed_field().is_some() || self.tree.selects_at(at) {
+        if self.gesture_waits() {
+            Hold::Nothing
+        } else if self.pressed_field().is_some() || self.tree.selects_at(at) {
             Hold::AtOnce
         } else if self.tree.secondary_at(at).is_some() {
             Hold::SecondaryTap
@@ -155,6 +157,21 @@ impl Window {
         if let Some(finger) = &mut self.finger {
             finger.doing = Doing::Pressing;
         }
+    }
+
+    /// The finger that is down where it is now, unless it does something that more fingers would
+    /// disturb.
+    pub(super) fn free_finger(&self) -> Option<Pointer> {
+        let finger = self.finger.as_ref()?;
+        let free = match finger.doing {
+            Doing::Undecided => true,
+            Doing::Pressing => self.pressed.is_none(),
+            _ => false,
+        };
+        free.then_some(Pointer {
+            position: finger.at,
+            ..finger.down.pointer
+        })
     }
 
     /// Returns whether the movement is not for what the finger pressed.
@@ -216,8 +233,8 @@ impl Window {
         if pressed || !self.finger_is_pressing() {
             return true;
         }
-        // The move that made it a press was withheld from what is pressed.
-        let Some(finger) = &self.finger else {
+        // The move that made it a press was withheld from what is pressed, but for recognizers.
+        let Some(finger) = self.finger.as_ref().filter(|_| !self.in_gesture()) else {
             return true;
         };
         let pointer = Pointer {
@@ -303,6 +320,11 @@ impl Window {
 
     /// Has what is pressed be as if it had not been.
     fn unpress(&mut self) {
+        self.release_press();
+        self.cancel_gesture();
+    }
+
+    pub(super) fn release_press(&mut self) {
         if let Some(press) = self.pressed.take() {
             self.tree
                 .set_condition(press.node, Condition::PRESSED, false);
@@ -483,6 +505,7 @@ impl Window {
         if let Some(recognizer) = self.finger.as_mut().and_then(|f| f.recognizer.as_mut()) {
             recognizer.hold(now);
         }
+        self.hold_gesture();
     }
 
     /// Has the finger that is down move at `speed`, in points per second.

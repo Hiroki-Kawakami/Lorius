@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use lorius::Button;
 use lorius::automation::{Client, Operation, Reply};
 
 pub(crate) const USAGE: &str = "  \
@@ -25,10 +26,16 @@ pub(crate) const USAGE: &str = "  \
   swipe TARGET [FX FY] X Y   move a finger by X and Y, from FX and FY off its middle
   cancelled-swipe TARGET X Y have the system take the finger away at the end
   flick TARGET X Y           lift the finger while it moves, for scrolling to go on
+  two-fingers TARGET X Y SCALE
+                             move two by X and Y, to SCALE times as far apart
   hover TARGET
   drag TARGET [FX FY] X Y    move as with swipe, with the button held
-  scroll TARGET X Y          show what is X further right and Y further down
+  secondary-drag TARGET X Y  also middle-drag
+  scroll TARGET X Y [HELD]   show what is X further right and Y further down
+  pinch TARGET SCALE         on a touchpad
   key KEY                    such as mod-shift-s or enter, or alt alone
+  hold-key KEY               leave it down, or modifiers such as shift
+  release-key KEY
   type TEXT                  into the field with the focus
   compose TEXT               as an input method does before it is typed
   choose-files PATH...       in the file picker that opened last
@@ -117,12 +124,23 @@ pub(crate) fn parse(args: &[String]) -> Option<Command> {
         ["hover", target] => Operation::Hover {
             target: target.into(),
         },
-        ["drag", target, x, y] => Operation::Drag {
+        [
+            drag @ ("drag" | "secondary-drag" | "middle-drag"),
+            target,
+            x,
+            y,
+        ] => Operation::Drag {
             target: target.into(),
             from_x: 0.0,
             from_y: 0.0,
             x: x.parse().ok()?,
             y: y.parse().ok()?,
+            button: match drag {
+                "secondary-drag" => Button::Secondary,
+                "middle-drag" => Button::Middle,
+                _ => Button::Primary,
+            },
+            held: String::new(),
         },
         ["drag", target, from_x, from_y, x, y] => Operation::Drag {
             target: target.into(),
@@ -130,13 +148,24 @@ pub(crate) fn parse(args: &[String]) -> Option<Command> {
             from_y: from_y.parse().ok()?,
             x: x.parse().ok()?,
             y: y.parse().ok()?,
+            button: Button::Primary,
+            held: String::new(),
         },
-        ["scroll", target, x, y] => Operation::Scroll {
+        ["scroll", target, x, y] => scroll(target, x, y, "")?,
+        ["scroll", target, x, y, held] => scroll(target, x, y, held)?,
+        ["pinch", target, scale] => Operation::Pinch {
+            target: target.into(),
+            scale: scale.parse().ok()?,
+        },
+        ["two-fingers", target, x, y, scale] => Operation::TwoFingers {
             target: target.into(),
             x: x.parse().ok()?,
             y: y.parse().ok()?,
+            scale: scale.parse().ok()?,
         },
         ["key", key] => Operation::Key { key: key.into() },
+        ["hold-key", key] => Operation::HoldKey { key: key.into() },
+        ["release-key", key] => Operation::ReleaseKey { key: key.into() },
         ["type", text] => Operation::Type { text: text.into() },
         ["compose", text] => Operation::Compose { text: text.into() },
         // The app may run in another directory.
@@ -153,6 +182,15 @@ pub(crate) fn parse(args: &[String]) -> Option<Command> {
         _ => return None,
     };
     Some(Command::Run(operation))
+}
+
+fn scroll(target: &str, x: &str, y: &str, held: &str) -> Option<Operation> {
+    Some(Operation::Scroll {
+        target: target.into(),
+        x: x.parse().ok()?,
+        y: y.parse().ok()?,
+        held: held.into(),
+    })
 }
 
 /// The app writes the picture, and may run in another directory.

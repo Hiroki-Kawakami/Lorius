@@ -29,7 +29,7 @@ use super::window::{
 use super::{KEY_DOWN, WINDOWS, cursor, dispatch, gesture, keys, on_main, text_store};
 use crate::platform::queue::automated;
 use crate::platform::{
-    Button, Event, Pointer, PointerButton, PointerKind, TextEvent, WindowEvent, WindowId,
+    Button, Event, Modifiers, Pointer, PointerButton, PointerKind, TextEvent, WindowEvent, WindowId,
 };
 
 /// How far a line of a wheel scrolls, in points.
@@ -64,6 +64,8 @@ thread_local! {
     static HIGH_SURROGATE: Cell<Option<u16>> = const { Cell::new(None) };
     /// While Alt is down, whether nothing else was used since.
     static ALT_ALONE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The modifiers a window was told of last.
+    static MODIFIERS: Cell<Option<(WindowId, Modifiers)>> = const { Cell::new(None) };
 }
 
 pub(super) fn pointer_down() -> Option<POINTER_INFO> {
@@ -91,12 +93,22 @@ fn id_of(hwnd: HWND) -> WindowId {
     WindowId(id.wrapping_sub(1) as u64)
 }
 
-/// Tells when Alt is pressed on its own. It looks at messages before input methods do, which
-/// take keys that go with Alt too.
-pub(super) fn watch_alt(message: &MSG) {
+/// Tells window `id` which modifiers are held, unless it knows.
+fn tell_modifiers(id: WindowId, held: Modifiers) {
+    if MODIFIERS.replace(Some((id, held))) != Some((id, held)) {
+        send(id, WindowEvent::ModifiersChanged(held));
+    }
+}
+
+/// Tells of modifiers, and when Alt is pressed on its own. It looks at messages before input
+/// methods do, which take keys that go with Alt too.
+pub(super) fn watch_modifiers(message: &MSG) {
     let id = id_of(message.hwnd);
     if kind_of(id).is_none() {
         return;
+    }
+    if let WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP = message.message {
+        tell_modifiers(id, keys::modifiers());
     }
     let is_alt = message.wParam.0 as u16 == VK_MENU.0;
     match message.message {
@@ -202,6 +214,9 @@ fn handle(
             if !active && ALT_ALONE.take().is_some() {
                 send(id, WindowEvent::AltHeld(false));
             }
+            if !active {
+                tell_modifiers(id, Modifiers::default());
+            }
             if active && !automated() {
                 // It is not in the foreground yet.
                 on_main(move || {
@@ -251,6 +266,12 @@ fn handle(
             return pointer(id, hwnd, message, wparam);
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => return key_down(id, hwnd, message, wparam, lparam),
+        WM_KEYUP | WM_SYSKEYUP => {
+            if let Some(key) = keys::key_of(wparam, lparam) {
+                send(id, WindowEvent::KeyUp(key));
+            }
+            return None;
+        }
         WM_CHAR => typed(id, wparam.0 as u16),
         _ => return None,
     }
@@ -280,6 +301,7 @@ fn mouse(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MOUSEMOVE => {
             track_leaving(hwnd, TME_LEAVE);
             point_at_button(id, None);
+            tell_modifiers(id, keys::modifiers());
             let at = in_content(id, point_of(lparam));
             send(id, WindowEvent::PointerMoved(Pointer::mouse(at)));
         }
@@ -293,6 +315,7 @@ fn mouse(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
             }
         }
         _ => {
+            tell_modifiers(id, keys::modifiers());
             let turned = f32::from(high_word(wparam) as i16) / WHEEL_DELTA as f32;
             let sideways = message == WM_MOUSEHWHEEL;
             let by = turned * wheel_notch(id, hwnd, sideways);
@@ -303,7 +326,15 @@ fn mouse(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
                 (false, false) => Point { x: 0.0, y: by },
             };
             let position = from_screen(id, point_of(lparam));
-            send(id, WindowEvent::Scroll { position, delta });
+            send(
+                id,
+                WindowEvent::Scroll {
+                    position,
+                    delta,
+                    precise: turned.fract() != 0.0,
+                    momentum: false,
+                },
+            );
         }
     }
 }
@@ -388,10 +419,12 @@ fn mouse_button(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         MOUSE_HELD.set(held & !(1 << number));
         last_count(number)
     };
+    let modifiers = keys::modifiers();
+    tell_modifiers(id, modifiers);
     let event = PointerButton {
         pointer: Pointer::mouse(in_content(id, at)),
         button,
-        modifiers: keys::modifiers(),
+        modifiers,
         count,
     };
     if down {
@@ -484,6 +517,7 @@ fn pointer(id: WindowId, hwnd: HWND, message: u32, wparam: WPARAM) -> Option<LRE
         id: u64::from(number),
         position: from_screen(id, at),
     };
+    tell_modifiers(id, keys::modifiers());
     let secondary = info.pointerFlags.contains(POINTER_FLAG_SECONDBUTTON);
     let button = |count| PointerButton {
         pointer,

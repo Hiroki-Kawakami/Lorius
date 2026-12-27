@@ -6,7 +6,7 @@
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 
 use crate::behavior::edit::{EditCommand, Motion};
-use crate::platform::{Key, Modifiers};
+use crate::platform::{Key, KeyEvent, Modifiers};
 
 pub(super) fn modifiers_of(flags: NSEventModifierFlags) -> Modifiers {
     Modifiers {
@@ -17,10 +17,26 @@ pub(super) fn modifiers_of(flags: NSEventModifierFlags) -> Modifiers {
     }
 }
 
+/// `None` for dead keys and those without a name.
+pub(super) fn key_of(event: &NSEvent) -> Option<KeyEvent> {
+    let code = event.keyCode();
+    let named = named(code);
+    let place = named.clone().or_else(|| {
+        let us = us_character(code)?;
+        Some(Key::Character(us.into()))
+    });
+    Some(KeyEvent {
+        key: named.or_else(|| typed(event))?,
+        modifiers: modifiers_of(event.modifierFlags()),
+        place,
+        repeat: event.isARepeat(),
+    })
+}
+
 /// Keys that type nothing are told apart by their virtual key codes, which do not depend on the
-/// layout; the others by what they type.
-pub(super) fn key_of(event: &NSEvent) -> Option<Key> {
-    let named = match event.keyCode() {
+/// layout.
+fn named(code: u16) -> Option<Key> {
+    Some(match code {
         36 | 76 => Key::Enter,
         53 => Key::Escape,
         48 => Key::Tab,
@@ -47,18 +63,27 @@ pub(super) fn key_of(event: &NSEvent) -> Option<Key> {
         109 => Key::F(10),
         103 => Key::F(11),
         111 => Key::F(12),
-        _ => {
-            let characters = event.charactersIgnoringModifiers()?.to_string();
-            let mut chars = characters.chars();
-            let c = chars.next()?;
-            // Dead keys type nothing, and function keys type characters of the private area.
-            if chars.next().is_some() || c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c) {
-                return None;
-            }
-            return Some(Key::Character(c.to_string()));
-        }
-    };
-    Some(named)
+        _ => return None,
+    })
+}
+
+fn typed(event: &NSEvent) -> Option<Key> {
+    let characters = event.charactersIgnoringModifiers()?.to_string();
+    let mut chars = characters.chars();
+    let c = chars.next()?;
+    // Dead keys type nothing, and function keys type characters of the private area.
+    if chars.next().is_some() || c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c) {
+        return None;
+    }
+    Some(Key::Character(c.to_string()))
+}
+
+/// What the key with virtual key code `code` types on a keyboard for US English.
+fn us_character(code: u16) -> Option<char> {
+    /// By code, with spaces for keys that others have there or that are none.
+    const KEYS: &[u8] = b"asdfhgzxcv bqweryt123465=97-80]ou[ip lj'k;\\,/nm.  `";
+    let key = KEYS.get(usize::from(code)).map(|&key| char::from(key));
+    key.filter(|&key| key != ' ')
 }
 
 /// What a text-editing command of AppKit's key bindings asks of a field.
@@ -122,6 +147,16 @@ fn motion_of(command: &str) -> Option<Motion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_codes_tell_places() {
+        let codes = [0, 13, 24, 30, 35, 37, 42, 47, 50];
+        let keys = codes.map(us_character).map(Option::unwrap);
+        assert_eq!(String::from_iter(keys), "aw=]pl\\.`");
+        for none in [10, 36, 48, 49, 51, 126] {
+            assert_eq!(us_character(none), None);
+        }
+    }
 
     #[test]
     fn commands_move_extend_and_delete() {
