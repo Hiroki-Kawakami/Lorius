@@ -13,6 +13,7 @@ use lorius_ui::{
 
 use crate::button::Button;
 use crate::divider::Divider;
+use crate::made::{Part, made};
 use crate::theme::{Theme, control, face, rim, theme};
 
 /// What a [`button_group`] holds: a [`button`](crate::button()) or a
@@ -69,14 +70,17 @@ impl Widget for ButtonGroup {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
+        let look = made(&theme(cx), Part::ButtonGroup, |theme| {
+            control()
+                .style(around(theme))
+                .style(theme.control.clone())
+                // Of the control, only the outside is for the box around the buttons.
+                .style(style().padding(2.0).gap(1.0).align(Align::Stretch))
+                .style(theme.button_group.whole.clone())
+        });
         row([])
             .children(self.items.clone())
-            .style(control().style(around(&theme)))
-            .style(theme.control.clone())
-            // Of the control, only the outside is for the box around the buttons.
-            .style(style().padding(2.0).gap(1.0).align(Align::Stretch))
-            .style(theme.button_group.whole.clone())
+            .style(look)
             .look(self.look.clone())
             .into()
     }

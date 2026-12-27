@@ -10,7 +10,8 @@ use lorius_ui::{
     TextArea as Input, ViewCx, Widget, text_area as input,
 };
 
-use crate::text_field::{edit_menu, field, invalid};
+use crate::made::{Part, made};
+use crate::text_field::{edit_menu, field};
 use crate::theme::theme;
 
 #[derive(Clone)]
@@ -103,20 +104,18 @@ impl Widget for TextArea {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
-        let mut look = field(&theme)
-            .style(theme.control.clone())
-            .style(theme.field.clone());
-        if self.invalid {
-            look = look.style(invalid(&theme));
-        }
-        // What the height of a field leaves around its line is around these.
-        if let Some(height) = look.layout.height.take() {
-            let around = ((height - theme.text.line_height) / 2.0).max(0.0);
-            let padding = look.layout.padding.get_or_insert_default();
-            padding.top = padding.top.max(around);
-            padding.bottom = padding.bottom.max(around);
-        }
+        let invalid = self.invalid;
+        let look = made(&theme(cx), Part::TextArea { invalid }, |theme| {
+            let mut look = field(theme, invalid);
+            // What the height of a field leaves around its line is around these.
+            if let Some(height) = look.layout.height.take() {
+                let around = ((height - theme.text.line_height) / 2.0).max(0.0);
+                let padding = look.layout.padding.get_or_insert_default();
+                padding.top = padding.top.max(around);
+                padding.bottom = padding.bottom.max(around);
+            }
+            look
+        });
         Rc::clone(&self.input)
             .style(look)
             .look(self.look.clone())

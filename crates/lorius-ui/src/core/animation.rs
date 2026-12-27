@@ -296,7 +296,7 @@ impl sealed::Sealed for Keyframes {}
 
 impl Animation for Transition {
     fn put(self, look: &mut Look) {
-        self.put_state(&mut look.visual);
+        self.put_state(&mut look.own().visual);
     }
 }
 
@@ -316,7 +316,7 @@ impl StateAnimation for Transition {
 
 impl Animation for Keyframes {
     fn put(self, look: &mut Look) {
-        self.put_state(&mut look.visual);
+        self.put_state(&mut look.own().visual);
     }
 }
 
@@ -328,13 +328,13 @@ impl StateAnimation for Keyframes {
 
 impl Animation for Appear {
     fn put(self, look: &mut Look) {
-        look.appear = Some(self.0);
+        look.own().appear = Some(self.0);
     }
 }
 
 impl Animation for Disappear {
     fn put(self, look: &mut Look) {
-        look.disappear = Some(self.0);
+        look.own().disappear = Some(self.0);
     }
 }
 

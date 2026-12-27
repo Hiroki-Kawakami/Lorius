@@ -11,6 +11,7 @@ use lorius_ui::{
     column, style,
 };
 
+use crate::made::{Part, made};
 use crate::theme::{Theme, closing, face, rim, theme};
 
 #[derive(Clone)]
@@ -55,11 +56,12 @@ impl Widget for Float {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
-        let look = surface(&theme)
-            .padding(12.0)
-            .animate(closing(&theme))
-            .style(theme.float.clone());
+        let look = made(&theme(cx), Part::Float, |theme| {
+            surface(theme)
+                .padding(12.0)
+                .animate(closing(theme))
+                .style(theme.float.clone())
+        });
         let mut element = column([self.content.clone()])
             .style(look)
             .look(self.look.clone());

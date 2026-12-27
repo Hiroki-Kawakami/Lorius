@@ -12,6 +12,7 @@ use lorius_ui::{
     Widget, appear, icon, row, style, text,
 };
 
+use crate::made::{Part, made};
 use crate::slider::part;
 use crate::theme::{BLACK, Theme, WHITE, fainter, off, rim, soft, theme};
 
@@ -86,25 +87,31 @@ impl Widget for Checkbox {
 
     fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
-        let styles = &theme.checkbox;
         let mixed = self.checked && self.mixed;
         let mark = if mixed {
             theme.icons.mixed
         } else {
             theme.icons.check
         };
-        let square = style()
-            .size(SIDE, SIDE)
-            .style(tick(&theme, theme.colors.well).radius(4.0))
-            .style(styles.square.clone());
-        let mark = icon(mark)
-            .size(13.0, 13.0)
-            .animate(ticking(&theme))
-            .style(styles.mark.clone());
-        let square = square_with(square, self.checked.then_some(mark));
-        let mut element = beside(&theme, square, None, &self.text)
-            .style(styles.whole.clone())
-            .look(self.look.clone());
+        let square = made(&theme, Part::CheckboxSquare, |theme| {
+            style()
+                .size(SIDE, SIDE)
+                .style(tick(theme, theme.colors.well).radius(4.0))
+                .style(theme.checkbox.square.clone())
+        });
+        let mark = self.checked.then(|| {
+            icon(mark).style(made(&theme, Part::CheckboxMark, |theme| {
+                style()
+                    .size(13.0, 13.0)
+                    .animate(ticking(theme))
+                    .style(theme.checkbox.mark.clone())
+            }))
+        });
+        let line = made(&theme, Part::Checkbox, |theme| {
+            line(theme).style(theme.checkbox.whole.clone())
+        });
+        let mut element =
+            beside(line, square_with(square, mark), None, &self.text).look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         if mixed {
             element = element.value("mixed");
@@ -139,14 +146,18 @@ pub(crate) fn ticking(theme: &Theme) -> Appear {
 }
 
 /// `square` with an icon and text after it, if there are any.
-pub(crate) fn beside(theme: &Theme, square: Element, shown: Option<Icon>, says: &str) -> Rc<Flex> {
+pub(crate) fn beside(look: Style, square: Element, shown: Option<Icon>, says: &str) -> Rc<Flex> {
     let mut children = vec![square];
     children.extend(shown.map(|shown| -> Element { icon(shown) }));
     if !says.is_empty() {
         children.push(text(says));
     }
-    row([])
-        .children(children)
+    row([]).children(children).style(look)
+}
+
+/// Of what is [`beside`] each other.
+pub(crate) fn line(theme: &Theme) -> Style {
+    style()
         .gap(6.0)
         .align(Align::Center)
         .text_style(theme.text)

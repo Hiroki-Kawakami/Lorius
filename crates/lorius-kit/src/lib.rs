@@ -16,6 +16,7 @@ mod float;
 #[path = "generated/icons.rs"]
 pub mod icons;
 mod list_row;
+mod made;
 mod menu;
 mod menu_bar;
 mod meter;

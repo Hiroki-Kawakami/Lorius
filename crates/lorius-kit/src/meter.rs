@@ -10,6 +10,7 @@ use lorius_ui::{
     Built, Common, ElementExt, Look, Paint, PaintExt, ViewCx, Widget, keyframes, row, style,
 };
 
+use crate::made::{Part, made};
 use crate::theme::{rim, theme};
 
 const HEIGHT: f32 = 7.0;
@@ -55,15 +56,17 @@ impl Widget for Meter {
     fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
         let styles = &theme.meter;
-        let flat = theme.gloss.flat;
-        let track = style()
-            .height(HEIGHT)
-            .min_width(60.0)
-            .radius(HEIGHT / 2.0)
-            .clip()
-            .background(theme.colors.well)
-            .border(theme.gloss.rim, rim(flat, flat))
-            .style(styles.track.clone());
+        let track = made(&theme, Part::MeterTrack, |theme| {
+            let flat = theme.gloss.flat;
+            style()
+                .height(HEIGHT)
+                .min_width(60.0)
+                .radius(HEIGHT / 2.0)
+                .clip()
+                .background(theme.colors.well)
+                .border(theme.gloss.rim, rim(flat, flat))
+                .style(theme.meter.track.clone())
+        });
         let share = |of: f32| style().basis(0.0).grow(of);
         let accent = theme.colors.accent;
         let mut element = match self.fraction {

@@ -12,6 +12,7 @@ use lorius_ui::{
 
 use crate::button::plain;
 use crate::choice::{Choice, Choices};
+use crate::made::{Part, made};
 use crate::menu::{check, line, list};
 use crate::theme::{control, soft, theme};
 
@@ -90,15 +91,17 @@ impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
             shown.push(faint.max_lines(1).grow(1.0));
         }
         shown.push(icon(theme.icons.open));
-        let look = control()
-            .padding_xy(8.0, 0.0)
-            .gap(5.0)
-            .align(Align::Center)
-            .text_style(theme.text)
-            .style(soft(&theme))
-            .style(plain(&theme))
-            .style(theme.control.clone())
-            .style(theme.select.clone());
+        let look = made(&theme, Part::Select, |theme| {
+            control()
+                .padding_xy(8.0, 0.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .text_style(theme.text)
+                .style(soft(theme))
+                .style(plain(theme))
+                .style(theme.control.clone())
+                .style(theme.select.clone())
+        });
         let mut element = row([]).children(shown).style(look).look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element

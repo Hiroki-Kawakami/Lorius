@@ -12,12 +12,13 @@ use lorius_ui::{
     text,
 };
 
+use crate::made::{Part, made};
 use crate::theme::{BLACK, Theme, WHITE, control, face, face_under, fainter, rim, soft, theme};
 
 const NO_SHEEN: [f32; 3] = [0.0; 3];
 
-#[derive(Clone, Copy)]
-enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Kind {
     Plain,
     Primary,
     Danger,
@@ -105,56 +106,27 @@ impl Widget for Button {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
-        let shape = control()
-            .padding_xy(10.0, 0.0)
-            .gap(5.0)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .text_style(TextStyle {
-                weight: 500,
-                ..theme.text
-            })
-            .style(soft(&theme));
-        let all = |under: Style| {
-            under
-                .style(theme.control.clone())
-                .style(theme.button.clone())
+        let (kind, grouped, bare) = (self.kind, self.grouped, self.label.is_empty());
+        let selected = self.interaction.condition().contains(Condition::SELECTED);
+        let part = Part::Button {
+            kind,
+            grouped,
+            selected,
+            bare,
         };
-        // What the theme sets for all buttons goes under the face of the kinds that stand out.
-        let mut look = match self.kind {
-            kind if self.grouped => {
-                let mut look = all(shape).style(quiet(&theme)).radius(3.0);
-                look.layout.height = None;
-                let look = look.style(theme.button_group.item.clone());
-                match kind {
-                    Kind::Primary => look.foreground(theme.colors.accent),
-                    Kind::Danger => look.foreground(theme.colors.danger),
-                    Kind::Plain | Kind::Quiet => look,
-                }
+        let look = made(&theme(cx), part, |theme| {
+            let look = whole(theme, kind, grouped, selected);
+            if bare {
+                look.padding(0.0).aspect_ratio(1.0)
+            } else {
+                look
             }
-            Kind::Plain => all(shape.style(plain(&theme))),
-            Kind::Primary => all(shape)
-                .style(solid(&theme, theme.colors.accent_solid))
-                .style(theme.primary.clone()),
-            Kind::Danger => all(shape)
-                .style(solid(&theme, theme.colors.danger_solid))
-                .style(theme.danger.clone()),
-            Kind::Quiet => all(shape).style(quiet(&theme)).style(theme.quiet.clone()),
-        };
-        let is_selected = self.interaction.condition().contains(Condition::SELECTED);
-        if is_selected && matches!(self.kind, Kind::Plain | Kind::Quiet) {
-            look = look
-                .style(selected(&theme, !self.grouped))
-                .style(theme.selected.clone());
-        }
+        });
         let mut shown: Vec<Element> = Vec::new();
         if let Some(of) = self.icon {
             shown.push(icon(of));
         }
-        if self.label.is_empty() {
-            look = look.padding(0.0).aspect_ratio(1.0);
-        } else {
+        if !bare {
             shown.push(text(&self.label).max_lines(1));
         }
         let mut element = row([]).children(shown).style(look).look(self.look.clone());
@@ -163,6 +135,51 @@ impl Widget for Button {
             element = element.confirms();
         }
         element.into()
+    }
+}
+
+fn whole(theme: &Theme, kind: Kind, grouped: bool, is_selected: bool) -> Style {
+    let shape = control()
+        .padding_xy(10.0, 0.0)
+        .gap(5.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .text_style(TextStyle {
+            weight: 500,
+            ..theme.text
+        })
+        .style(soft(theme));
+    let all = |under: Style| {
+        under
+            .style(theme.control.clone())
+            .style(theme.button.clone())
+    };
+    // What the theme sets for all buttons goes under the face of the kinds that stand out.
+    let look = match kind {
+        kind if grouped => {
+            let mut look = all(shape).style(quiet(theme)).radius(3.0);
+            look.layout.height = None;
+            let look = look.style(theme.button_group.item.clone());
+            match kind {
+                Kind::Primary => look.foreground(theme.colors.accent),
+                Kind::Danger => look.foreground(theme.colors.danger),
+                Kind::Plain | Kind::Quiet => look,
+            }
+        }
+        Kind::Plain => all(shape.style(plain(theme))),
+        Kind::Primary => all(shape)
+            .style(solid(theme, theme.colors.accent_solid))
+            .style(theme.primary.clone()),
+        Kind::Danger => all(shape)
+            .style(solid(theme, theme.colors.danger_solid))
+            .style(theme.danger.clone()),
+        Kind::Quiet => all(shape).style(quiet(theme)).style(theme.quiet.clone()),
+    };
+    if is_selected && matches!(kind, Kind::Plain | Kind::Quiet) {
+        look.style(selected(theme, !grouped))
+            .style(theme.selected.clone())
+    } else {
+        look
     }
 }
 

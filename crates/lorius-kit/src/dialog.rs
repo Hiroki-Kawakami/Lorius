@@ -10,6 +10,7 @@ use lorius_ui::{
     TextStyle, ViewCx, Widget, appear, column, disappear, row, spacer, style, text, title_bar,
 };
 
+use crate::made::{Part, made};
 use crate::theme::{Theme, face, theme};
 
 const PADDING: f32 = 16.0;
@@ -41,7 +42,7 @@ pub fn dialog<E: IntoElement>(
             ..Insets::all(PADDING)
         };
         let content = column([content(cx).into_element()]).padding_insets(below);
-        column([bar, content]).style(surface(&theme))
+        column([bar, content]).style(made(&theme, Part::Dialog, surface))
     };
     lorius_ui::dialog(title, inside).max_width(MAX_WIDTH)
 }
@@ -53,7 +54,7 @@ pub fn alert<E: IntoElement>(content: impl Fn(&mut ViewCx) -> E + 'static) -> Al
         let theme = theme(cx);
         column([content(cx).into_element()])
             .padding(PADDING)
-            .style(surface(&theme))
+            .style(made(&theme, Part::Dialog, surface))
     };
     lorius_ui::alert(inside)
         .scrim(|cx| theme(cx).colors.scrim)

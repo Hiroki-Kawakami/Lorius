@@ -10,8 +10,9 @@ use lorius_ui::{
     Interaction, Look, Paint, PaintExt, ViewCx, Widget, column, row, style,
 };
 
-use crate::checkbox::{SIDE, beside, square_with, tick, ticking};
+use crate::checkbox::{SIDE, beside, line, square_with, tick, ticking};
 use crate::choice::{Choice, Choices};
+use crate::made::{Part, made};
 use crate::theme::{WHITE, theme};
 
 #[derive(Clone)]
@@ -68,31 +69,40 @@ impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
 
     fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
-        let styles = &theme.radio;
+        let circle = made(&theme, Part::RadioCircle, |theme| {
+            style()
+                .size(SIDE, SIDE)
+                .style(tick(theme, theme.colors.well).radius(SIDE / 2.0))
+                .style(theme.radio.circle.clone())
+        });
+        let dot = made(&theme, Part::RadioDot, |theme| {
+            let faint = theme.colors.surface;
+            style()
+                .size(5.0, 5.0)
+                .radius(2.5)
+                .background(WHITE)
+                .when(Condition::DISABLED, |v| v.background(faint))
+                .animate(ticking(theme))
+                .style(theme.radio.dot.clone())
+        });
+        let line = made(&theme, Part::Radio, |theme| {
+            line(theme).style(theme.radio.item.clone())
+        });
         let disabled = self.interaction.condition().contains(Condition::DISABLED);
         let (choose, tell) = (self.choices.choose(), self.choices.teller());
         let mut value = String::new();
         let mut items = Vec::new();
         for (at, choice) in self.choices.all.iter().enumerate() {
             let chosen = choose.chosen == Some(at);
-            let circle = style()
-                .size(SIDE, SIDE)
-                .style(tick(&theme, theme.colors.well).radius(SIDE / 2.0))
-                .style(styles.circle.clone());
-            let faint = theme.colors.surface;
-            let dot = style()
-                .size(5.0, 5.0)
-                .radius(2.5)
-                .background(WHITE)
-                .when(Condition::DISABLED, |v| v.background(faint))
-                .animate(ticking(&theme))
-                .style(styles.dot.clone());
-            let dot = row([]).style(dot).inherit_state(Condition::DISABLED);
-            let circle = square_with(circle, chosen.then_some(dot));
+            let dot = chosen.then(|| {
+                row([])
+                    .style(dot.clone())
+                    .inherit_state(Condition::DISABLED)
+            });
+            let circle = square_with(circle.clone(), dot);
             let name = choice.called().to_owned();
             let tell = tell.clone();
-            let mut item = beside(&theme, circle, choice.icon, &choice.text)
-                .style(styles.item.clone())
+            let mut item = beside(line.clone(), circle, choice.icon, &choice.text)
                 .role("radio")
                 .selected(chosen)
                 .disabled(disabled || choice.disabled)
@@ -117,7 +127,7 @@ impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
         let mut element = column([])
             .children(items)
             .style(whole)
-            .style(styles.whole.clone())
+            .style(theme.radio.whole.clone())
             .look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element

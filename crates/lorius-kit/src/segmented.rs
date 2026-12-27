@@ -13,6 +13,7 @@ use lorius_ui::{
 };
 
 use crate::choice::{Choice, Choices};
+use crate::made::{Part, made};
 use crate::tabs::{Dress, Kind, edges};
 use crate::theme::{TabStyles, Theme, WHITE, control, face, fainter, off, rim, soft, theme};
 
@@ -78,16 +79,9 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
 
     fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
-        let styles = &theme.segmented;
-        // As high as other controls, with the line closer to the text than that of tabs.
-        let low = TabStyles {
-            whole: style().height(theme.control.layout.height.unwrap_or(24.0)),
-            fill: style().absolute(edges(2.0, 3.0)),
-            ..TabStyles::default()
-        };
         let dress = self
             .underlined
-            .then(|| Dress::new(&theme, Kind::Underlined, &[&low, &styles.underlined]));
+            .then(|| made(&theme, Part::SegmentedDress, |theme| Rc::new(dress(theme))));
         let disabled = self.interaction.condition().contains(Condition::DISABLED);
         let (choose, tell) = (self.choices.choose(), self.choices.teller());
         let mut value = String::new();
@@ -103,7 +97,7 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             let shown = row([]).children(shown).style(line_up());
             let item = match &dress {
                 Some(dress) => underlined(dress, shown),
-                None => shown.style(segment(&theme)).style(styles.item.clone()),
+                None => shown.style(made(&theme, Part::Segment, segment)),
             };
             let tell = tell.clone();
             let mut item = item
@@ -131,13 +125,15 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             element = element.mark(chosen, dress.mark());
         }
         let whole = match dress {
-            Some(dress) => dress.whole,
-            None => control()
-                .style(around(&theme))
-                .style(theme.control.clone())
-                // Of the control, only the outside is for the box around the segments.
-                .style(style().padding(2.0).gap(1.0))
-                .style(styles.whole.clone()),
+            Some(dress) => dress.whole.clone(),
+            None => made(&theme, Part::Segmented, |theme| {
+                control()
+                    .style(around(theme))
+                    .style(theme.control.clone())
+                    // Of the control, only the outside is for the box around the segments.
+                    .style(style().padding(2.0).gap(1.0))
+                    .style(theme.segmented.whole.clone())
+            }),
         };
         element = element.style(whole).look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
@@ -147,6 +143,18 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             .on_choose(choose, tell)
             .into()
     }
+}
+
+/// Of underlined ones.
+fn dress(theme: &Theme) -> Dress {
+    // As high as other controls, with the line closer to the text than that of tabs.
+    let low = TabStyles {
+        whole: style().height(theme.control.layout.height.unwrap_or(24.0)),
+        fill: style().absolute(edges(2.0, 3.0)),
+        ..TabStyles::default()
+    };
+    let over = [&low, &theme.segmented.underlined];
+    Dress::new(theme, Kind::Underlined, &over)
 }
 
 fn around(theme: &Theme) -> Style {
@@ -217,4 +225,5 @@ fn segment(theme: &Theme) -> Style {
         .when(Condition::SELECTED | Condition::DISABLED, |v| {
             v.background(off(theme)).foreground(colors.surface)
         })
+        .style(theme.segmented.item.clone())
 }

@@ -487,6 +487,22 @@ fn provided_values_reach_those_below() {
     test.frame("none");
 }
 
+#[test]
+fn an_equal_value_provided_again_is_the_same_one() {
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let finds = Rc::clone(&found);
+    let mut test = Test::new(100.0, 100.0, move |value, cx| {
+        cx.provide(Given(format!("given {}", value / 2)));
+        finds.borrow_mut().extend(cx.find::<Given>());
+        row([])
+    });
+    test.set(1);
+    test.set(2);
+    let found = found.borrow();
+    assert!(Rc::ptr_eq(&found[0], &found[1]));
+    assert!(!Rc::ptr_eq(&found[1], &found[2]));
+}
+
 /// Shows what it finds and reads, and counts how often it is built.
 #[derive(Clone)]
 struct Part {

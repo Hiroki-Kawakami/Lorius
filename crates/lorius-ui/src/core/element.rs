@@ -186,8 +186,8 @@ pub(crate) struct Spec {
 
 /// What a node was made of.
 pub(crate) struct Placed {
-    /// `None` where it was not of an element. Weak, as one that nothing else holds cannot be
-    /// placed again.
+    /// `None` where it was not of an element, or of one that nothing else held, which cannot be
+    /// placed again. A weak reference would keep the memory of that one.
     pub(crate) element: Option<Weak<dyn Widget>>,
     /// The style of the text around it.
     pub(crate) inherited: TextStyle,

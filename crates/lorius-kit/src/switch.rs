@@ -12,6 +12,7 @@ use lorius_ui::{
 };
 
 use crate::checkbox::{ToggleHandler, tick};
+use crate::made::{Part, made};
 use crate::slider::thumb;
 use crate::theme::{BLACK, off, theme};
 
@@ -74,29 +75,32 @@ impl Widget for Switch {
 
     fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
-        let styles = &theme.switch;
-        let under = match theme.appearance {
-            Appearance::Dark => theme.colors.well,
-            Appearance::Light => BLACK.alpha(0.1),
-        };
-        let height = THUMB + 2.0 * MARGIN;
-        let track = style()
-            .size(30.0, height)
-            .padding(MARGIN)
-            .align(Align::Center)
-            .style(tick(&theme, under).radius(height / 2.0))
-            .style(styles.track.clone());
-        // On, the track is of the color a disabled thumb has.
-        let disabled = if self.on {
-            theme.colors.surface
-        } else {
-            off(&theme)
-        };
-        let thumb = thumb(&theme, disabled)
-            .size(THUMB, THUMB)
-            .radius(THUMB / 2.0)
-            .animate(transition(Animated::POSITION, theme.motion.slide))
-            .style(styles.thumb.clone());
+        let track = made(&theme, Part::SwitchTrack, |theme| {
+            let under = match theme.appearance {
+                Appearance::Dark => theme.colors.well,
+                Appearance::Light => BLACK.alpha(0.1),
+            };
+            let height = THUMB + 2.0 * MARGIN;
+            style()
+                .size(30.0, height)
+                .padding(MARGIN)
+                .align(Align::Center)
+                .style(tick(theme, under).radius(height / 2.0))
+                .style(theme.switch.track.clone())
+        });
+        let thumb = made(&theme, Part::SwitchThumb { on: self.on }, |theme| {
+            // On, the track is of the color a disabled thumb has.
+            let disabled = if self.on {
+                theme.colors.surface
+            } else {
+                off(theme)
+            };
+            thumb(theme, disabled)
+                .size(THUMB, THUMB)
+                .radius(THUMB / 2.0)
+                .animate(transition(Animated::POSITION, theme.motion.slide))
+                .style(theme.switch.thumb.clone())
+        });
         let toggle = Toggle {
             on: self.on,
             thumb: thumb.layout.width.unwrap_or(THUMB) + 2.0 * MARGIN,

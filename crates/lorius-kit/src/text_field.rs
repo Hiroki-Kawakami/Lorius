@@ -12,6 +12,7 @@ use lorius_ui::{
     separator, style, text_input,
 };
 
+use crate::made::{Part, made};
 use crate::menu::menu;
 use crate::theme::{Theme, control, fainter, rim, theme};
 
@@ -121,12 +122,10 @@ impl Widget for TextField {
         if let Some(element) = &self.trailing {
             input = input.trailing(faint(Rc::clone(element)));
         }
-        let mut look = field(&theme)
-            .style(theme.control.clone())
-            .style(theme.field.clone());
-        if self.invalid {
-            look = look.style(invalid(&theme));
-        }
+        let invalid = self.invalid;
+        let look = made(&theme, Part::Field { invalid }, |theme| {
+            field(theme, invalid)
+        });
         input.style(look).look(self.look.clone()).into()
     }
 }
@@ -165,7 +164,18 @@ fn select_all(cx: &ViewCx) -> MenuItem {
         .sends(action::SelectAll)
 }
 
-pub(crate) fn field(theme: &Theme) -> Style {
+pub(crate) fn field(theme: &Theme, is_invalid: bool) -> Style {
+    let look = plain(theme)
+        .style(theme.control.clone())
+        .style(theme.field.clone());
+    if is_invalid {
+        look.style(invalid(theme))
+    } else {
+        look
+    }
+}
+
+fn plain(theme: &Theme) -> Style {
     let (colors, gloss) = (&theme.colors, theme.gloss);
     control()
         .padding_xy(8.0, 0.0)
@@ -190,7 +200,7 @@ pub(crate) fn field(theme: &Theme) -> Style {
         })
 }
 
-pub(crate) fn invalid(theme: &Theme) -> Style {
+fn invalid(theme: &Theme) -> Style {
     let (line, gloss) = (theme.colors.danger, theme.gloss);
     style()
         .border(gloss.rim, rim(line, line))

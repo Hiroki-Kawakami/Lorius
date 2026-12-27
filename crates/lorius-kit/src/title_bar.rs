@@ -157,7 +157,7 @@ impl Widget for TitleBar {
     }
 }
 
-fn folded(menus: BarMenus, shown: Vec<Element>, theme: &Theme) -> Element {
+fn folded(menus: BarMenus, shown: Vec<Element>, theme: &Rc<Theme>) -> Element {
     let button = row([icon(theme.icons.menu)])
         .style(menu_bar::item_look(theme))
         .justify(Justify::Center)
@@ -175,7 +175,7 @@ fn folded(menus: BarMenus, shown: Vec<Element>, theme: &Theme) -> Element {
         })
         .grow(1.0)
         .basis(0.0);
-    let of = theme.clone();
+    let of = Rc::clone(theme);
     window_menu_bar(menus, move |item| menu_bar::title(item, &of), menu)
         .align(Align::Center)
         .style(theme.menu_bar.whole.clone())

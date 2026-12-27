@@ -10,10 +10,11 @@ use lorius_ui::{
     Align, Built, Common, Look, Paint, PaintExt, Style, TextStyle, ViewCx, Widget, row, style, text,
 };
 
+use crate::made::{Part, made};
 use crate::theme::{Theme, rim, theme};
 
-#[derive(Clone, Copy)]
-enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Kind {
     Plain,
     Ok,
     Warn,
@@ -74,32 +75,37 @@ impl Widget for Badge {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
-        let colors = &theme.colors;
-        let size = theme.text.size / 1.2;
-        let shape = style()
-            .height((size * 1.6).round())
-            .padding_xy(6.0, 0.0)
-            .radius(4.0)
-            .align(Align::Center)
-            .text_style(TextStyle {
-                size,
-                line_height: (size * 1.4).round(),
-                weight: 650,
-                ..theme.text
-            });
-        let face = match self.kind {
-            Kind::Plain => plain(&theme),
-            Kind::Ok => tinted(&theme, colors.ok),
-            Kind::Warn => tinted(&theme, colors.warn),
-            Kind::Danger => tinted(&theme, colors.danger),
-        };
+        let look = made(&theme(cx), Part::Badge(self.kind), |theme| {
+            whole(theme, self.kind)
+        });
         row([text(&self.text).max_lines(1)])
-            .style(shape.style(face))
-            .style(theme.badge.clone())
+            .style(look)
             .look(self.look.clone())
             .into()
     }
+}
+
+fn whole(theme: &Theme, kind: Kind) -> Style {
+    let colors = &theme.colors;
+    let size = theme.text.size / 1.2;
+    let shape = style()
+        .height((size * 1.6).round())
+        .padding_xy(6.0, 0.0)
+        .radius(4.0)
+        .align(Align::Center)
+        .text_style(TextStyle {
+            size,
+            line_height: (size * 1.4).round(),
+            weight: 650,
+            ..theme.text
+        });
+    let face = match kind {
+        Kind::Plain => plain(theme),
+        Kind::Ok => tinted(theme, colors.ok),
+        Kind::Warn => tinted(theme, colors.warn),
+        Kind::Danger => tinted(theme, colors.danger),
+    };
+    shape.style(face).style(theme.badge.clone())
 }
 
 fn plain(theme: &Theme) -> Style {

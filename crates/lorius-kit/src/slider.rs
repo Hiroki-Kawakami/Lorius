@@ -12,6 +12,7 @@ use lorius_ui::{
     Look, Paint, PaintExt, Slide, SlideExt, Style, ViewCx, Widget, arranged, row, style,
 };
 
+use crate::made::{Part, made};
 use crate::theme::{Theme, control, face, fainter, off, rim, soft, theme};
 
 const TRACK: f32 = 3.0;
@@ -89,38 +90,19 @@ impl Widget for Slider {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
-        let styles = &theme.slider;
-        let layout = &styles.track.layout;
-        let track = layout.height.unwrap_or(TRACK);
+        let dress = made(&theme(cx), Part::Slider, |theme| Rc::new(Dress::new(theme)));
         let parts = Parts {
             fraction: self.slide.fraction(),
-            track,
-            filled: styles.filled.layout.height.unwrap_or(track),
-            thumb: Size {
-                width: styles.thumb.layout.width.unwrap_or(THUMB.width),
-                height: styles.thumb.layout.height.unwrap_or(THUMB.height),
-            },
+            ..dress.parts
         };
         let slide = Slide {
             thumb: parts.thumb.width,
             ..self.slide
         };
-        let height = theme.control.layout.height.or(control().layout.height);
-        let whole = style()
-            .min_width(LEAST_WIDTH)
-            .height(height.unwrap_or(parts.thumb.height))
-            .style(styles.whole.clone());
-        let (well, accent) = (theme.colors.well, theme.colors.accent);
-        let off = off(&theme);
-        let children = [
-            groove(&theme, parts.track, well, well).style(styles.track.clone()),
-            groove(&theme, parts.filled, accent, off).style(styles.filled.clone()),
-            thumb(&theme, off).style(styles.thumb.clone()),
-        ];
-        let [track, filled, thumb] = children.map(part);
+        let children = [&dress.track, &dress.filled, &dress.thumb];
+        let [track, filled, thumb] = children.map(|style| part(style.clone()));
         let mut element = arranged(parts, [track, filled, thumb])
-            .style(whole)
+            .style(dress.whole.clone())
             .look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         let on_change = self.on_change.clone();
@@ -132,6 +114,45 @@ impl Widget for Slider {
                 }
             })
             .into()
+    }
+}
+
+/// The styles of what a slider is made of.
+struct Dress {
+    /// At the start of the range.
+    parts: Parts,
+    whole: Style,
+    track: Style,
+    filled: Style,
+    thumb: Style,
+}
+
+impl Dress {
+    fn new(theme: &Theme) -> Self {
+        let styles = &theme.slider;
+        let track = styles.track.layout.height.unwrap_or(TRACK);
+        let parts = Parts {
+            fraction: 0.0,
+            track,
+            filled: styles.filled.layout.height.unwrap_or(track),
+            thumb: Size {
+                width: styles.thumb.layout.width.unwrap_or(THUMB.width),
+                height: styles.thumb.layout.height.unwrap_or(THUMB.height),
+            },
+        };
+        let height = theme.control.layout.height.or(control().layout.height);
+        let (well, accent) = (theme.colors.well, theme.colors.accent);
+        let off = off(theme);
+        Self {
+            whole: style()
+                .min_width(LEAST_WIDTH)
+                .height(height.unwrap_or(parts.thumb.height))
+                .style(styles.whole.clone()),
+            track: groove(theme, parts.track, well, well).style(styles.track.clone()),
+            filled: groove(theme, parts.filled, accent, off).style(styles.filled.clone()),
+            thumb: thumb(theme, off).style(styles.thumb.clone()),
+            parts,
+        }
     }
 }
 

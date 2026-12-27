@@ -11,6 +11,7 @@ use lorius_ui::{
     Style, ViewCx, Widget, row, system_menu_bar, text, window_menu_bar,
 };
 
+use crate::made::{Part, made};
 use crate::menu::menu;
 use crate::theme::{Theme, face, soft, theme};
 
@@ -64,14 +65,18 @@ impl Widget for MenuBar {
     }
 }
 
-pub(crate) fn title(item: &MenuItem, theme: &Theme) -> Rc<Flex> {
+pub(crate) fn title(item: &MenuItem, theme: &Rc<Theme>) -> Rc<Flex> {
     row([text(item.text.clone())
         .max_lines(1)
         .access_key(item.access_key)])
     .style(item_look(theme))
 }
 
-pub(crate) fn item_look(theme: &Theme) -> Style {
+pub(crate) fn item_look(theme: &Rc<Theme>) -> Style {
+    made(theme, Part::MenuTitle, title_look)
+}
+
+fn title_look(theme: &Theme) -> Style {
     let highlight = face(theme.gloss.highlight, [0.0; 3]);
     soft(theme)
         .height(22.0)

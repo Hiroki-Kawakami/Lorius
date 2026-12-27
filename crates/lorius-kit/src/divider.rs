@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use lorius_ui::{Align, Built, Common, Look, Paint, PaintExt, ViewCx, Widget, row, style};
 
+use crate::made::{Part, made};
 use crate::theme::theme;
 
 #[derive(Clone)]
@@ -39,15 +40,13 @@ impl Widget for Divider {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
-        let line = style()
-            .basis(1.0)
-            .align_self(Align::Stretch)
-            .background(theme.colors.line);
-        row([])
-            .style(line)
-            .style(theme.divider.clone())
-            .look(self.look.clone())
-            .into()
+        let line = made(&theme(cx), Part::Divider, |theme| {
+            style()
+                .basis(1.0)
+                .align_self(Align::Stretch)
+                .background(theme.colors.line)
+                .style(theme.divider.clone())
+        });
+        row([]).style(line).look(self.look.clone()).into()
     }
 }

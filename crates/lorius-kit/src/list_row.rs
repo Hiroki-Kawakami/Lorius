@@ -11,6 +11,7 @@ use lorius_ui::{
     Motion, Paint, PaintExt, Style, ViewCx, Widget, row, transition,
 };
 
+use crate::made::{Part, made};
 use crate::theme::{Theme, face, rim, soft, theme};
 
 #[derive(Clone)]
@@ -56,11 +57,12 @@ impl Widget for ListRow {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let theme = theme(cx);
+        let look = made(&theme(cx), Part::ListRow, |theme| {
+            line(theme).style(theme.list_row.clone())
+        });
         let mut element = row([])
             .children(self.children.clone())
-            .style(line(&theme))
-            .style(theme.list_row.clone())
+            .style(look)
             .look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element.into()

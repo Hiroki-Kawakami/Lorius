@@ -320,7 +320,7 @@ impl Node {
 
     fn takes_pointer(&self) -> bool {
         // One that looks as what it is in leaves the pointer to that.
-        let changes = !self.look.when.is_empty() && self.on.inherit == Condition::NONE;
+        let changes = self.look.has_conditions() && self.on.inherit == Condition::NONE;
         self.takes_presses() || (changes && !self.is_disabled())
     }
 }
@@ -742,13 +742,15 @@ impl Tree {
     pub(crate) fn provide<T: PartialEq + 'static>(&mut self, id: ComponentId, value: T) {
         if let Some(slot) = self.components.get_mut(&id) {
             let before = slot.provided.get(&TypeId::of::<T>());
-            let before = before.and_then(|provided| provided.value.downcast_ref::<T>());
-            let differs = before.is_some_and(|before| *before != value);
+            let before = before.and_then(|p| Rc::clone(&p.value).downcast::<T>().ok());
+            let differs = before.as_ref().is_some_and(|before| **before != value);
             if differs || before.is_none() {
                 self.provided_anew.push((id, TypeId::of::<T>()));
             }
+            // What finds an equal one may tell by the `Rc` that nothing changed.
+            let kept = before.filter(|_| !differs);
             let provided = Provided {
-                value: Rc::new(value),
+                value: kept.unwrap_or_else(|| Rc::new(value)),
                 by_view: slot.state.is_some(),
                 old: false,
             };
@@ -848,7 +850,7 @@ impl Tree {
         inherited: TextStyle,
         owner: ComponentId,
     ) -> bool {
-        // Placing an element leaves a weak reference.
+        // Placing an element that is held elsewhere leaves a weak reference.
         if Rc::weak_count(element) == 0 {
             return false;
         }
@@ -1018,7 +1020,7 @@ impl Tree {
         owner: ComponentId,
         uses: OnceCell<Rc<Uses>>,
     ) -> Spec {
-        let placed = Rc::downgrade(&element);
+        let placed = (Rc::strong_count(&element) > 1).then(|| Rc::downgrade(&element));
         let mut common = Common::default();
         loop {
             common = common.over(element.common().clone());
@@ -1032,7 +1034,7 @@ impl Tree {
                 BuiltKind::Node(mut spec) => {
                     spec.common = common;
                     spec.placed = Some(Placed {
-                        element: Some(placed),
+                        element: placed,
                         inherited,
                         owner,
                         uses,
@@ -1082,7 +1084,7 @@ impl Tree {
             return self.reconcile_component(component, common, placed, existing, inherited, owner);
         }
         let owner = owner.expect("only the root component has no owner");
-        let text_style = look.text_style.unwrap_or(inherited);
+        let text_style = look.text_style().unwrap_or(inherited);
         let mut marked = None;
         let (kind, child_elements) = match kind {
             Kind::Empty => (NodeKind::Empty, Vec::new()),

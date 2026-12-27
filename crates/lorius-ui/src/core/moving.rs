@@ -109,11 +109,11 @@ impl Tree {
             // Its content is as large as it, so its window comes and goes with that.
             if let Some(&content) = node.children.first() {
                 let content = self.element_of(content);
-                self.enter(index, self.node(content).look.appear);
+                self.enter(index, self.node(content).look.appear());
                 self.node_mut(content).new_from = None;
             }
         } else {
-            self.enter(index, node.look.appear);
+            self.enter(index, node.look.appear());
         }
         let node = self.node(index);
         if node.look.moves() || node.moving.is_some() {
@@ -266,12 +266,12 @@ impl Tree {
         };
         let element = self.node(element);
         let never_shown = self.unshown || node.new_from.is_some() || element.new_from.is_some();
-        let exit = element.look.disappear.or(element.look.appear);
+        let exit = element.look.disappear().or(element.look.appear());
         exit.filter(|exit| !never_shown && exit.motion.moves())
     }
 
     pub(crate) fn appears_slowly(&self, index: usize) -> bool {
-        self.node(self.element_of(index)).look.appear.is_some()
+        self.node(self.element_of(index)).look.appear().is_some()
     }
 
     pub(crate) fn leaves_slowly(&self, index: usize) -> bool {

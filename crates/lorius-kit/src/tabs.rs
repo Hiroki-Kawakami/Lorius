@@ -15,6 +15,7 @@ use lorius_ui::{
     transition,
 };
 
+use crate::made::{Part, made};
 use crate::slider::part;
 use crate::theme::{TabStyles, Theme, off, rim, soft, theme};
 
@@ -29,7 +30,7 @@ const GAP: f32 = 5.0;
 /// How much farther in the name starts where the dot can show before it.
 const MARKED: f32 = 8.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     Joined,
     Underlined,
@@ -141,14 +142,16 @@ impl Dress {
         dress
     }
 
-    fn of_tabs(theme: &Theme, kind: Kind) -> Self {
-        let styles = &theme.tabs;
-        let own = match kind {
-            Kind::Joined => &styles.joined,
-            Kind::Underlined => &styles.underlined,
-            Kind::Filled => &styles.filled,
-        };
-        Self::new(theme, kind, &[&styles.all, own])
+    fn of_tabs(theme: &Rc<Theme>, kind: Kind) -> Rc<Self> {
+        made(theme, Part::TabsDress(kind), |theme| {
+            let styles = &theme.tabs;
+            let own = match kind {
+                Kind::Joined => &styles.joined,
+                Kind::Underlined => &styles.underlined,
+                Kind::Filled => &styles.filled,
+            };
+            Rc::new(Self::new(theme, kind, &[&styles.all, own]))
+        })
     }
 
     pub(crate) fn fill(&self) -> Element {
@@ -247,13 +250,14 @@ impl<K: Clone + 'static> Widget for Tab<K> {
 
     fn build(&self, cx: &mut ViewCx) -> Built {
         let theme = theme(cx);
-        let mut dress = Dress::of_tabs(&theme, self.kind);
+        let dress = Dress::of_tabs(&theme, self.kind);
+        let mut look = dress.tab.clone();
         let condition = self.interaction.condition();
         let is_selected = condition.contains(Condition::SELECTED);
         let is_unsaved = self.unsaved == Some(true);
 
         // What is set for the padding is for the content, and not for what is behind that.
-        let padding = dress.tab.layout.padding.take().unwrap_or(Insets::ZERO);
+        let padding = look.layout.padding.take().unwrap_or(Insets::ZERO);
         let marked = self.on_close.is_some() || self.unsaved.is_some();
         let (left, right) = match (marked, self.on_close.is_some()) {
             (false, _) => (0.0, 0.0),
@@ -306,13 +310,13 @@ impl<K: Clone + 'static> Widget for Tab<K> {
         }
 
         let mut element = row([]).children(layers).max_width(176.0);
-        if dress.tab.layout.min_width.is_some() {
+        if look.layout.min_width.is_some() {
             element = element.shrink(1.0);
         }
         if is_unsaved {
             element = element.value("unsaved");
         }
-        element = element.style(dress.tab).look(self.look.clone());
+        element = element.style(look).look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element
             .label(&self.name)
@@ -327,22 +331,24 @@ fn centered(shown: Element, at: Edges) -> Element {
 }
 
 /// With `choose`, a finger only goes to the tab, whose button it cannot see.
-fn close_button(theme: &Theme, close: Handler, choose: Option<Handler>) -> Element {
-    let colors = &theme.colors;
-    let shown = |v: Visual| v.opacity(1.0);
-    let look = soft(theme)
-        .size(CLOSE, CLOSE)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .radius(4.0)
-        .opacity(0.0)
-        .foreground(colors.ink_secondary)
-        .when(Condition::HOVER_WITHIN, shown)
-        .when(Condition::SELECTED, shown)
-        .when(Condition::HOVERED, |v| {
-            v.foreground(colors.ink)
-                .background(theme.gloss.face_pressed)
-        });
+fn close_button(theme: &Rc<Theme>, close: Handler, choose: Option<Handler>) -> Element {
+    let look = made(theme, Part::Close, |theme| {
+        let colors = &theme.colors;
+        let shown = |v: Visual| v.opacity(1.0);
+        soft(theme)
+            .size(CLOSE, CLOSE)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .radius(4.0)
+            .opacity(0.0)
+            .foreground(colors.ink_secondary)
+            .when(Condition::HOVER_WITHIN, shown)
+            .when(Condition::SELECTED, shown)
+            .when(Condition::HOVERED, |v| {
+                v.foreground(colors.ink)
+                    .background(theme.gloss.face_pressed)
+            })
+    });
     row([icon(theme.icons.close).size(11.0, 11.0)])
         .style(look)
         .role("button")
@@ -516,7 +522,7 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
             ..edges(0.0, 0.0)
         });
         let mut element = column([line, strip])
-            .style(dress.whole)
+            .style(dress.whole.clone())
             .look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element.into()

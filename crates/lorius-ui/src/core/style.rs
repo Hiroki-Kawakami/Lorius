@@ -133,7 +133,7 @@ macro_rules! visual_methods {
 
         impl Style {
             $($(#[$meta])* pub fn $name(mut self, $($arg: $type),*) -> Self {
-                let $visual = &mut self.look.visual;
+                let $visual = &mut self.look.own().visual;
                 $set;
                 self
             })*
@@ -173,7 +173,7 @@ macro_rules! visual_methods {
             T: crate::core::element::Paint + crate::core::element::Unshare + ?Sized,
         {
             $(fn $name(mut self, $($arg: $type),*) -> Self {
-                let $visual = &mut T::unshare(&mut self).look_mut().visual;
+                let $visual = &mut T::unshare(&mut self).look_mut().own().visual;
                 $set;
                 self
             })*
@@ -183,7 +183,7 @@ macro_rules! visual_methods {
                 condition: Condition,
                 change: impl FnOnce(Visual) -> Visual,
             ) -> Self {
-                let look = T::unshare(&mut self).look_mut();
+                let look = T::unshare(&mut self).look_mut().own();
                 look.change(condition, change(Visual::default()));
                 self
             }
@@ -194,7 +194,7 @@ macro_rules! visual_methods {
             }
 
             fn text_style(mut self, style: TextStyle) -> Self {
-                T::unshare(&mut self).look_mut().text_style = Some(style);
+                T::unshare(&mut self).look_mut().own().text_style = Some(style);
                 self
             }
 
@@ -254,18 +254,56 @@ impl Visual {
     }
 }
 
-/// What was asked of an element's look.
+/// What was asked of an element's look. Clones share it until one of them is changed.
+#[derive(Debug, Clone, Default)]
+pub struct Look(Option<Rc<LookParts>>);
+
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Look {
+pub(crate) struct LookParts {
     pub(crate) visual: Visual,
     /// From the weakest condition to the strongest, each once.
-    pub(crate) when: Vec<(Condition, Visual)>,
+    when: Vec<(Condition, Visual)>,
     pub(crate) text_style: Option<TextStyle>,
     pub(crate) appear: Option<Entrance>,
     pub(crate) disappear: Option<Entrance>,
 }
 
+impl PartialEq for Look {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Some(parts), None) | (None, Some(parts)) => **parts == LookParts::default(),
+        }
+    }
+}
+
 impl Look {
+    /// To change, apart from its clones.
+    pub(crate) fn own(&mut self) -> &mut LookParts {
+        Rc::make_mut(self.0.get_or_insert_default())
+    }
+
+    pub(crate) fn text_style(&self) -> Option<TextStyle> {
+        self.0.as_ref()?.text_style
+    }
+
+    pub(crate) fn appear(&self) -> Option<Entrance> {
+        self.0.as_ref()?.appear
+    }
+
+    pub(crate) fn disappear(&self) -> Option<Entrance> {
+        self.0.as_ref()?.disappear
+    }
+
+    fn when(&self) -> &[(Condition, Visual)] {
+        self.0.as_ref().map_or(&[], |parts| &parts.when)
+    }
+
+    pub(crate) fn has_conditions(&self) -> bool {
+        !self.when().is_empty()
+    }
+
     /// Whether anything but coming and going may move.
     pub(crate) fn moves(&self) -> bool {
         let moves = |visual: &Visual| {
@@ -274,7 +312,9 @@ impl Look {
                 || visual.size_motion.is_some()
                 || visual.keyframes.is_some()
         };
-        moves(&self.visual) || self.when.iter().any(|(_, visual)| moves(visual))
+        self.0.as_ref().is_some_and(|parts| {
+            moves(&parts.visual) || parts.when.iter().any(|(_, visual)| moves(visual))
+        })
     }
 
     /// The motion `of` says for going from `before` to `now`: that of the strongest condition
@@ -286,12 +326,35 @@ impl Look {
         of: impl Fn(&Visual) -> Option<Motion>,
     ) -> Motion {
         let new = |c: Condition| now.contains(c) && !before.contains(c);
-        let mut when = self.when.iter().rev().filter(|(c, _)| new(*c));
+        let mut when = self.when().iter().rev().filter(|(c, _)| new(*c));
         when.find_map(|(_, visual)| of(visual))
             .or_else(|| of(&self.at(Condition::NONE)))
             .unwrap_or(Motion::NONE)
     }
 
+    fn put(&mut self, look: Look) {
+        match (&self.0, look.0) {
+            (_, None) => {}
+            (None, parts) => self.0 = parts,
+            (Some(_), Some(parts)) => self.own().put(Rc::unwrap_or_clone(parts)),
+        }
+    }
+
+    pub(crate) fn at(&self, condition: Condition) -> Visual {
+        let Some(parts) = &self.0 else {
+            return Visual::default();
+        };
+        let mut visual = parts.visual.clone();
+        for (when, change) in &parts.when {
+            if condition.contains(*when) {
+                visual = change.clone().over(visual);
+            }
+        }
+        visual
+    }
+}
+
+impl LookParts {
     fn change(&mut self, condition: Condition, change: Visual) {
         match self.when.binary_search_by_key(&condition.0, |(c, _)| c.0) {
             Ok(at) => {
@@ -302,7 +365,7 @@ impl Look {
         }
     }
 
-    fn put(&mut self, look: Look) {
+    fn put(&mut self, look: Self) {
         self.visual = look.visual.over(std::mem::take(&mut self.visual));
         for (condition, change) in look.when {
             self.change(condition, change);
@@ -310,16 +373,6 @@ impl Look {
         self.text_style = look.text_style.or(self.text_style);
         self.appear = look.appear.or(self.appear);
         self.disappear = look.disappear.or(self.disappear);
-    }
-
-    pub(crate) fn at(&self, condition: Condition) -> Visual {
-        let mut visual = self.visual.clone();
-        for (when, change) in &self.when {
-            if condition.contains(*when) {
-                visual = change.clone().over(visual);
-            }
-        }
-        visual
     }
 }
 
@@ -339,7 +392,8 @@ pub fn style() -> Style {
 impl Style {
     /// See [`PaintExt::when`].
     pub fn when(mut self, condition: Condition, change: impl FnOnce(Visual) -> Visual) -> Self {
-        self.look.change(condition, change(Visual::default()));
+        let change = change(Visual::default());
+        self.look.own().change(condition, change);
         self
     }
 
@@ -351,7 +405,7 @@ impl Style {
 
     /// The style of the text on the element and inside it, where nothing closer sets one.
     pub fn text_style(mut self, style: TextStyle) -> Self {
-        self.look.text_style = Some(style);
+        self.look.own().text_style = Some(style);
         self
     }
 
@@ -500,6 +554,20 @@ mod tests {
 
         let twice = rest(style()).style(style().radius(8.0));
         assert_eq!(twice, style().height(10.0).radius(8.0));
+    }
+
+    #[test]
+    fn changing_a_clone_leaves_the_others() {
+        let one = style().when(Condition::HOVERED, |v| v.background(RED));
+        let other = one.clone().when(Condition::HOVERED, |v| v.background(BLUE));
+        let under = style().radius(1.0).style(one.clone());
+        assert_eq!(one, style().when(Condition::HOVERED, |v| v.background(RED)));
+        let hovered = |style: &Style| style.look.at(Condition::HOVERED);
+        assert_eq!(hovered(&other), Visual::default().background(BLUE));
+        assert_eq!(
+            hovered(&under),
+            Visual::default().background(RED).radius(1.0)
+        );
     }
 
     #[test]

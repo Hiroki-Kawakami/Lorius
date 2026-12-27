@@ -8,6 +8,7 @@ use std::rc::Rc;
 use lorius_ui::{ElementExt, Interact, OpenExt, PaintExt, Unshare, ViewCx, appear, column, text};
 
 use crate::float::surface;
+use crate::made::{Part, made};
 use crate::theme::theme;
 
 /// What can say more about itself.
@@ -21,15 +22,15 @@ impl<T: Interact + Unshare + ?Sized> TooltipExt for Rc<T> {
     fn tooltip(self, words: impl Into<String>) -> Self {
         let words = words.into();
         self.hint(move |cx: &mut ViewCx| {
-            let theme = theme(cx);
-            column([text(words.clone())])
-                .role("tooltip")
-                .style(surface(&theme))
-                .radius(5.0)
-                .padding_xy(7.0, 3.0)
-                .max_width(280.0)
-                .animate(appear(theme.motion.float, |f| f.opacity(0.0)))
-                .style(theme.tooltip.clone())
+            let look = made(&theme(cx), Part::Tooltip, |theme| {
+                surface(theme)
+                    .radius(5.0)
+                    .padding_xy(7.0, 3.0)
+                    .max_width(280.0)
+                    .animate(appear(theme.motion.float, |f| f.opacity(0.0)))
+                    .style(theme.tooltip.clone())
+            });
+            column([text(words.clone())]).role("tooltip").style(look)
         })
     }
 }

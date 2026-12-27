@@ -8,12 +8,13 @@ use std::rc::Rc;
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, Built, Common, Condition, Direction, Element, ElementExt, Flex, Focusable, Insets,
-    InteractExt, Look, MenuItem, OpenExt, Paint, PaintExt, PressExt, Scroll, ViewCx, Widget,
+    InteractExt, Look, MenuItem, OpenExt, Paint, PaintExt, PressExt, Scroll, Style, ViewCx, Widget,
     column, icon, row, scroll, text,
 };
 
 use crate::divider::divider;
 use crate::float::surface;
+use crate::made::{Part, made};
 use crate::theme::{Theme, closing, face, soft, theme};
 
 #[derive(Clone)]
@@ -58,10 +59,13 @@ impl Widget for Menu {
             }
             if item.separator {
                 shown.push(column([divider()]).grow(1.0));
-                return line(shown, &theme)
-                    .height(9.0)
-                    .background(Color::TRANSPARENT)
-                    .style(theme.menu.separator.clone());
+                let look = made(&theme, Part::MenuSeparator, |theme| {
+                    line_look(theme)
+                        .height(9.0)
+                        .background(Color::TRANSPARENT)
+                        .style(theme.menu.separator.clone())
+                });
+                return row([]).children(shown).style(look);
             }
             shown.extend(item.icon.map(|shown| -> Element { icon(shown) }));
             let name = text(item.text.clone()).access_key(item.access_key);
@@ -104,20 +108,27 @@ impl Widget for Menu {
 
 /// The surface around the lines of a menu, which scrolls where they are more than it has room
 /// for.
-pub(crate) fn list(lines: impl IntoIterator<Item = Element>, theme: &Theme) -> Rc<Scroll> {
-    let look = surface(theme)
-        .style(theme.float.clone())
-        .padding(4.0)
-        .min_width(140.0)
-        .scrollbar(theme.colors.ink_faint)
-        .animate(closing(theme))
-        .style(theme.menu.whole.clone());
+pub(crate) fn list(lines: impl IntoIterator<Item = Element>, theme: &Rc<Theme>) -> Rc<Scroll> {
+    let look = made(theme, Part::Menu, |theme| {
+        surface(theme)
+            .style(theme.float.clone())
+            .padding(4.0)
+            .min_width(140.0)
+            .scrollbar(theme.colors.ink_faint)
+            .animate(closing(theme))
+            .style(theme.menu.whole.clone())
+    });
     scroll(Direction::Column, column([]).children(lines)).style(look)
 }
 
-pub(crate) fn line(shown: Vec<Element>, theme: &Theme) -> Rc<Flex> {
+pub(crate) fn line(shown: Vec<Element>, theme: &Rc<Theme>) -> Rc<Flex> {
+    let look = made(theme, Part::MenuItem, line_look);
+    row([]).children(shown).style(look)
+}
+
+fn line_look(theme: &Theme) -> Style {
     let highlight = face(theme.gloss.highlight, [0.0; 3]);
-    let look = soft(theme)
+    soft(theme)
         .height(22.0)
         .padding_xy(7.0, 0.0)
         .gap(6.0)
@@ -128,10 +139,7 @@ pub(crate) fn line(shown: Vec<Element>, theme: &Theme) -> Rc<Flex> {
         .when(Condition::FOCUSED, |v| v.background(highlight))
         .when(Condition::DISABLED, |v| {
             v.foreground(theme.colors.ink_faint)
-        });
-    row([])
-        .children(shown)
-        .style(look)
+        })
         .style(theme.menu.item.clone())
 }
 
