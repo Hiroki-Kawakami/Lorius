@@ -6,6 +6,7 @@
 //! Lists and grids of many items, of which only those in view are built.
 
 use std::borrow::Borrow;
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -758,13 +759,15 @@ impl Pass<'_> {
             let node = match previous.remove(&key) {
                 Some((was, node)) if was == i && !stale => node,
                 kept => {
+                    let uses = OnceCell::new();
                     let mut cx = ViewCx {
                         tree: self.tree,
                         id: owner,
+                        uses: &uses,
                     };
                     let element = item(i, &mut cx);
                     let old = kept.map(|(_, node)| node);
-                    let node = self.tree.reconcile(element, old, text_style, owner);
+                    let node = self.tree.reconcile(element, old, text_style, owner, uses);
                     let is_new = old.is_none() && self.tree.appears_slowly(node);
                     if is_new && (!stale || is_known(key)) {
                         self.tree.was_there(node);

@@ -486,3 +486,254 @@ fn provided_values_reach_those_below() {
     test.set(2);
     test.frame("none");
 }
+
+/// Shows what it finds and reads, and counts how often it is built.
+#[derive(Clone)]
+struct Part {
+    common: Common,
+    read: State<i32>,
+    built: Rc<Cell<u32>>,
+}
+
+impl Part {
+    fn new() -> Self {
+        Self {
+            common: Common::default(),
+            read: state(0),
+            built: Rc::default(),
+        }
+    }
+
+    fn element(&self) -> Element {
+        Rc::new(self.clone())
+    }
+
+    /// Since this was last asked.
+    fn built(&self) -> u32 {
+        self.built.take()
+    }
+}
+
+impl Widget for Part {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn common_mut(&mut self) -> &mut Common {
+        &mut self.common
+    }
+
+    fn build(&self, cx: &mut ViewCx) -> Built {
+        self.built.set(self.built.get() + 1);
+        let given = cx.find::<Given>();
+        let given = given.as_ref().map_or("none", |given| &given.0);
+        words(&format!("{given} {}", cx.read(&self.read))).into()
+    }
+}
+
+/// Provides `given` to what it holds.
+struct Provider {
+    given: State<Option<&'static str>>,
+    content: Element,
+}
+
+impl Component for Provider {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        if let Some(given) = cx.read(&self.given) {
+            cx.provide(Given(given.into()));
+        }
+        self.content.clone()
+    }
+}
+
+/// Shows `content` and does not run again for its parent.
+struct Still {
+    content: Element,
+}
+
+impl Component for Still {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        self.content.clone()
+    }
+
+    fn same(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn an_element_placed_again_is_not_made_again() {
+    let (kept, log) = (Part::new(), Rc::new(RefCell::new(Vec::new())));
+    let inside = component(Counted {
+        name: "a",
+        value: 0,
+        log: Rc::clone(&log),
+    });
+    let content: Element = column([kept.element(), inside]);
+    let fresh = Part::new();
+    let placed = fresh.clone();
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        column([
+            row([]).height(value as f32),
+            content.clone(),
+            placed.element(),
+        ])
+    });
+    assert_eq!((kept.built(), fresh.built()), (1, 1));
+    log.borrow_mut().clear();
+    test.set(5);
+    assert_eq!((kept.built(), fresh.built()), (0, 1));
+    assert!(log.borrow().is_empty());
+    assert_eq!(test.frame("a 0").y, 5.0 + 12.0);
+}
+
+#[test]
+fn what_a_kept_element_read_makes_it_again() {
+    let (first, second) = (Part::new(), Part::new());
+    let content: Element = column([row([first.element()]), row([second.element()])]);
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        column([row([]).height(value as f32), content.clone()])
+    });
+    test.set(1);
+    test.set(2);
+    assert_eq!((first.built(), second.built()), (1, 1));
+    second.read.set(7);
+    test.settle();
+    test.frame("none 7");
+    assert_eq!((first.built(), second.built()), (0, 1));
+    second.read.set(8);
+    test.settle();
+    test.frame("none 8");
+}
+
+#[test]
+fn items_of_a_kept_collection_follow_what_they_read() {
+    let read = state(0);
+    let reading = read.clone();
+    let content: Element = collection(0..2, ListLayout::rows(10.0), move |i, cx| {
+        words(&format!("{i} {}", cx.read(&reading)))
+    })
+    .size(50.0, 50.0);
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        column([row([]).height(value as f32), content.clone()])
+    });
+    test.set(1);
+    test.set(2);
+    read.set(3);
+    test.settle();
+    test.frame("1 3");
+}
+
+#[test]
+fn a_kept_element_shows_the_dialog_its_state_opens() {
+    let shown = state(false);
+    let content: Element = row([]).opens(&shown, dialog("Asked", |_| words("inside")));
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        column([row([]).height(value as f32), content.clone()])
+    });
+    test.set(1);
+    test.set(2);
+    shown.set(true);
+    test.settle();
+    test.frame("inside");
+}
+
+#[test]
+fn what_is_provided_anew_reaches_what_is_kept() {
+    let (part, given) = (Part::new(), state(Some("first")));
+    let mut test = {
+        let (part, given) = (part.clone(), given.clone());
+        // Neither the one that holds the part nor the one that found the value is run by those
+        // around it.
+        let content = component(Still {
+            content: column([part.element(), component(Reader)]),
+        });
+        Test::new(100.0, 100.0, move |value, _| {
+            let provider = component(Provider {
+                given: given.clone(),
+                content: content.clone(),
+            });
+            column([row([]).height(value as f32), provider])
+        })
+    };
+    test.frame("first 0");
+    test.frame("first");
+    test.set(1);
+    assert_eq!(part.built(), 1, "the same is provided");
+    given.set(Some("second"));
+    test.settle();
+    test.frame("second 0");
+    test.frame("second");
+    given.set(None);
+    test.settle();
+    test.frame("none 0");
+    test.frame("none");
+    given.set(Some("third"));
+    test.settle();
+    test.frame("third 0");
+    test.frame("third");
+    assert_eq!(part.built(), 3);
+}
+
+#[test]
+fn what_finds_something_nearer_is_not_made_again() {
+    let (part, outer) = (Part::new(), state(Some("outer")));
+    let content: Element = component(Provider {
+        given: state(Some("inner")),
+        content: part.element(),
+    });
+    let given = outer.clone();
+    let mut test = Test::new(100.0, 100.0, move |_, _| {
+        component(Provider {
+            given: given.clone(),
+            content: content.clone(),
+        })
+    });
+    test.frame("inner 0");
+    outer.set(Some("other"));
+    test.settle();
+    test.frame("inner 0");
+    assert_eq!(part.built(), 1);
+}
+
+#[test]
+fn a_kept_element_moves_by_its_key() {
+    let parts = [Part::new(), Part::new()];
+    parts[1].read.set(1);
+    let [a, b] = [("a", &parts[0]), ("b", &parts[1])]
+        .map(|(key, part)| -> Element { part.element().key(key) });
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        let (a, b) = (a.clone(), b.clone());
+        column(if value == 0 { [a, b] } else { [b, a] })
+    });
+    test.set(1);
+    assert_eq!(test.frame("none 1").y, 0.0);
+    assert_eq!(test.frame("none 0").y, 12.0);
+    assert_eq!(parts.map(|part| part.built()), [1, 1]);
+}
+
+#[test]
+fn what_is_around_a_kept_element_makes_it_again() {
+    let part = Part::new();
+    let content = part.element();
+    let mut test = Test::new(100.0, 100.0, move |value, _| {
+        let style = TextStyle {
+            size: 10.0 + value as f32,
+            ..TextStyle::default()
+        };
+        row([content.clone()]).text_style(style)
+    });
+    test.set(1);
+    assert_eq!(part.built(), 2);
+    test.tree.translate();
+    test.settle();
+    assert_eq!(part.built(), 1, "it may say something else");
+}

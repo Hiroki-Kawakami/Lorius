@@ -4,6 +4,7 @@
  */
 
 use std::any::{Any, TypeId};
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,7 @@ use crate::core::element::{Built, Common, Element, Kind, Widget};
 use crate::core::focus::NodeHandle;
 use crate::core::geometry::SafeArea;
 use crate::core::keymap::AnyAction;
-use crate::core::state::{ComponentId, State};
+use crate::core::state::{ComponentId, State, Uses};
 use crate::core::tree::Tree;
 use crate::files::work::Ask;
 use crate::image::{Image, ImageStatus};
@@ -117,7 +118,7 @@ pub struct InitCx<'a> {
 impl InitCx<'_> {
     /// The value of type `T` the nearest component above provides.
     pub fn find<T: 'static>(&self) -> Option<Rc<T>> {
-        self.tree.find(self.id)
+        self.tree.find(self.id).map(|(_, value)| value)
     }
 
     /// Makes `value` the one the components below find for its type. An `Rc<T>` given here is
@@ -188,13 +189,19 @@ impl<T> Sender<T> {
 pub struct ViewCx<'a> {
     pub(crate) tree: &'a mut Tree,
     pub(crate) id: ComponentId,
+    /// Made once there is something to keep.
+    pub(crate) uses: &'a OnceCell<Rc<Uses>>,
 }
 
 impl ViewCx<'_> {
+    fn uses(&self) -> &Rc<Uses> {
+        self.uses.get_or_init(Rc::default)
+    }
+
     /// The value of `state`; the view runs again when it changes.
     pub fn read<T: 'static>(&mut self, state: &State<T>) -> T {
-        let end = state.subscribe(self.tree.subscriber(self.id));
-        self.tree.add_read(self.id, end);
+        let subscriber = self.tree.subscriber(self.id, self.uses());
+        self.uses().add_read(state.subscribe(subscriber));
         state.get()
     }
 
@@ -209,7 +216,7 @@ impl ViewCx<'_> {
         };
         let entry = self.tree.images.entry(image);
         let status = self.read(entry.progress()).status(image);
-        self.tree.add_read(self.id, Box::new(move || drop(entry)));
+        self.uses().add_read(Box::new(move || drop(entry)));
         status
     }
 
@@ -223,9 +230,12 @@ impl ViewCx<'_> {
         self.read(&handle.0.focused)
     }
 
-    /// The value of type `T` this component or the nearest one above provides.
+    /// The value of type `T` this component or the nearest one above provides; the view runs again
+    /// when that changes.
     pub fn find<T: 'static>(&self) -> Option<Rc<T>> {
-        self.tree.find(self.id)
+        let (from, value) = self.tree.find(self.id).unzip();
+        self.uses().add_found(TypeId::of::<T>(), from);
+        value
     }
 
     /// Makes `value` the one this component and those below find for its type. An `Rc<T>` given

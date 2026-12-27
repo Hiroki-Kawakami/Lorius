@@ -52,7 +52,9 @@ fn main() -> lorius::gfx::Result<()> {
   ```
 
   A clone is cheap, as it shares what it holds. The same element can be in several places, with a state of its own in each. What is set on a clone, such as a `key`, leaves the others as they are.
-- `provide` and `find` hand a value, such as a theme, to every component below. `find` gives it in an `Rc`, so a large one is not copied.
+
+  What is placed again where it was, with nothing set on the clone, is not built again, nor do the views of components in it run. This keeps a view cheap that runs often around much content, such as while the user drags the edge of a panel. It is built again when something it read or found while it was built changes.
+- `provide` and `find` hand a value, such as a theme, to every component below. `find` gives it in an `Rc`, so a large one is not copied. What found a value follows it when another is provided, also below a component that is the `same`.
 - `InitCx::inbox` returns a `Sender` for other threads. `InitCx::interval` runs something in regular time. Both run before a frame.
 - `State::from_source` makes a state of a value kept elsewhere, by implementing `Source`.
 

@@ -6,6 +6,7 @@
 //! What elements open by themselves: context menus, drop-downs, submenus and hints. The tree
 //! keeps whether they show.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use crate::core::element::{Element, IntoElement, Widget};
 use crate::core::focus::Focusable;
 use crate::core::keymap::{Action, AnyAction};
 use crate::core::popover::{Anchor, Placement, Popover};
+use crate::core::state::Uses;
 use crate::core::style::Condition;
 use crate::core::tree::Tree;
 use crate::core::window::Window;
@@ -140,7 +142,8 @@ impl Tree {
         menus
     }
 
-    fn make_flyout(&mut self, index: usize, how: How) -> Option<Flyout> {
+    /// Returns what was used for it too.
+    fn make_flyout(&mut self, index: usize, how: How) -> Option<(Flyout, OnceCell<Rc<Uses>>)> {
         let node = self.node(index);
         let on = &node.on;
         let make = match how {
@@ -158,15 +161,24 @@ impl Tree {
             return None;
         }
         let outer = self.opening.replace(index);
+        let uses = OnceCell::new();
         let made = make(&mut ViewCx {
             tree: self,
             id: owner,
+            uses: &uses,
         });
         self.opening = outer;
-        Some(made)
+        Some((made, uses))
     }
 
-    fn place_flyout(&mut self, index: usize, how: How, content: Element, old: Option<usize>) {
+    fn place_flyout(
+        &mut self,
+        index: usize,
+        how: How,
+        content: Element,
+        uses: OnceCell<Rc<Uses>>,
+        old: Option<usize>,
+    ) {
         let node = self.node(index);
         let (style, owner) = (node.text_style, node.owner.expect("made by a component"));
         let (anchor, placement) = match how {
@@ -180,7 +192,7 @@ impl Tree {
         }
         // Its widgets ask what they are made for as well.
         let outer = self.opening.replace(index);
-        let popover = self.reconcile(popover, old, style, owner);
+        let popover = self.reconcile(popover, old, style, owner, uses);
         self.opening = outer;
         let node = self.node_mut(popover);
         node.parent = Some(index);
@@ -191,7 +203,7 @@ impl Tree {
     /// Opens what node `index` has for `how`. With `enter`, the focus moves into it.
     pub(crate) fn open_flyout(&mut self, index: usize, how: How, enter: bool, cx: &mut EventCx) {
         self.close_flyout(index);
-        let Some(Flyout(made)) = self.make_flyout(index, how) else {
+        let Some((Flyout(made), uses)) = self.make_flyout(index, how) else {
             return;
         };
         let content = match made {
@@ -214,7 +226,7 @@ impl Tree {
             self.menu_return = self.focus;
         }
         let before = self.end_popover_of(index);
-        self.place_flyout(index, how, content, None);
+        self.place_flyout(index, how, content, uses, None);
         if let (Some(from), Some(shown)) = (before, self.node(index).shown) {
             self.node_mut(shown.popover).new_from = Some(from);
         }
@@ -235,8 +247,8 @@ impl Tree {
             return;
         };
         match self.make_flyout(index, how) {
-            Some(Flyout(Kind::Popover(content))) => {
-                self.place_flyout(index, how, content, Some(popover));
+            Some((Flyout(Kind::Popover(content)), uses)) => {
+                self.place_flyout(index, how, content, uses, Some(popover));
             }
             _ => self.close_flyout(index),
         }

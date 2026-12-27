@@ -6,6 +6,7 @@
 //! Dialogs, and how they open and close. The tree keeps one that a handler opened on the
 //! component the handler is of, and one that shows a state on the element that says so.
 
+use std::cell::OnceCell;
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use lorius_gfx::Color;
 use crate::core::app::{Token, WindowHandle, request_close};
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{
-    CloseHandler, Common, Element, Interaction, IntoElement, Kind, Spec, Unshare, hash_of,
+    CloseHandler, Common, Element, Interaction, IntoElement, Kind, Placed, Spec, Unshare, hash_of,
 };
 use crate::core::events::CloseRequest;
 use crate::core::popover::{Form, PopoverSpec};
@@ -430,9 +431,11 @@ impl Tree {
         old: Option<usize>,
     ) -> usize {
         let style = self.text_style_of(owner);
+        let uses = OnceCell::new();
         let mut cx = ViewCx {
             tree: self,
             id: owner,
+            uses: &uses,
         };
         let form = Form::Dialog {
             title: spec.title.clone(),
@@ -459,6 +462,13 @@ impl Tree {
                 on_close_request: spec.on_close_request.clone(),
                 ..Interaction::default()
             },
+            placed: Some(Placed {
+                element: None,
+                inherited: style,
+                owner,
+                uses,
+                stale: false,
+            }),
         };
         let popover = self.reconcile_spec(made, old, style, Some(owner));
         self.node_mut(popover).parent = Some(host);
@@ -484,9 +494,12 @@ impl Tree {
     pub(crate) fn reconcile_bound(&mut self, host: usize, bound: Vec<Bound>, owner: ComponentId) {
         let count = bound.len();
         for (place, Bound { show, closed }) in bound.into_iter().enumerate() {
+            // Kept with the host, as there may be no dialog to keep it.
+            let uses = self.uses_of(host);
             let what = show(&mut ViewCx {
                 tree: self,
                 id: owner,
+                uses: &uses,
             });
             let (spec, picker) = match what {
                 Some(Openable::Dialog(spec)) => (Some(spec), None),

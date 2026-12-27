@@ -154,6 +154,49 @@ fn what_is_open_follows_the_state_it_read() {
     assert_eq!(app.count("menu-item 'Pin'"), 0);
 }
 
+/// Places `content` again each time `turn` changes.
+struct Turning {
+    turn: State<i32>,
+    content: Element,
+}
+
+impl Component for Turning {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let turn = cx.read(&self.turn);
+        column([text(format!("turn {turn}")), self.content.clone()])
+    }
+}
+
+#[test]
+fn what_a_kept_element_opened_follows_the_state_it_read() {
+    let (turn, pinned) = (state(0), state(false));
+    let reading = pinned.clone();
+    let content: Element = row([text("Options")]).drop_down(move |cx| {
+        let pinned = cx.read(&reading);
+        text(if pinned { "Unpin" } else { "Pin" })
+    });
+    let turning = Turning {
+        turn: turn.clone(),
+        content,
+    };
+    let mut app = open(turning, 400.0, 300.0);
+    app.find("button 'Options'").click();
+    for now in 1..3 {
+        turn.set(now);
+        app.advance(Duration::ZERO);
+        assert_eq!(app.count(&format!("text 'turn {now}'")), 1);
+        assert_eq!(app.count("text 'Pin'"), 1);
+    }
+    pinned.set(true);
+    app.advance(Duration::ZERO);
+    assert_eq!(app.count("text 'Unpin'"), 1);
+    assert_eq!(app.count("text 'Pin'"), 0);
+}
+
 #[test]
 fn keys_and_letters_move_in_a_menu() {
     let (mut app, values) = show();

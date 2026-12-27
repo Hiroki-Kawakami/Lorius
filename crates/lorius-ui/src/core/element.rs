@@ -7,9 +7,10 @@
 //! what differs.
 
 use std::any::{Any, TypeId};
+use std::cell::OnceCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use lorius_gfx::{Point, Size};
 
@@ -30,8 +31,10 @@ use crate::core::menus::ShownWhile;
 use crate::core::popover::PopoverSpec;
 use crate::core::scroll::Way;
 use crate::core::scrollbar::Scrollbars;
-use crate::core::state::State;
-use crate::core::style::{Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style};
+use crate::core::state::{ComponentId, State, Uses};
+use crate::core::style::{
+    Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style, TextStyle,
+};
 use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
 
@@ -155,6 +158,7 @@ impl Built {
             common: Common::default(),
             look,
             interaction,
+            placed: None,
         })))
     }
 }
@@ -177,6 +181,20 @@ pub(crate) struct Spec {
     pub(crate) common: Common,
     pub(crate) look: Look,
     pub(crate) interaction: Interaction,
+    pub(crate) placed: Option<Placed>,
+}
+
+/// What a node was made of.
+pub(crate) struct Placed {
+    /// `None` where it was not of an element. Weak, as one that nothing else holds cannot be
+    /// placed again.
+    pub(crate) element: Option<Weak<dyn Widget>>,
+    /// The style of the text around it.
+    pub(crate) inherited: TextStyle,
+    pub(crate) owner: ComponentId,
+    pub(crate) uses: OnceCell<Rc<Uses>>,
+    /// Something used for it, or for what is in it, changed.
+    pub(crate) stale: bool,
 }
 
 pub(crate) type DrawFn = Rc<dyn Fn(&mut Painter, Size)>;

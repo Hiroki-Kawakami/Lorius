@@ -7,7 +7,7 @@
 //! and only what differs is laid out or painted again.
 
 use std::any::{Any, TypeId};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -25,7 +25,7 @@ use crate::core::collection::CollectionNode;
 use crate::core::component::{AnyComponent, EventCx, InitCx, ViewCx, WindowInfo};
 use crate::core::dialogs::{Back, Bound, OpenDialog};
 use crate::core::element::{
-    BuiltKind, CloseHandler, Common, DrawFn, Element, Interaction, Kind, Spec,
+    BuiltKind, CloseHandler, Common, DrawFn, Element, Interaction, Kind, Placed, Spec,
 };
 use crate::core::events::CloseRequest;
 use crate::core::flyout::Shown;
@@ -40,7 +40,7 @@ use crate::core::pickers::OpenPicker;
 use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
-use crate::core::state::{ComponentId, Dirty, State, Subscriber, state};
+use crate::core::state::{ComponentId, Dirty, State, Subscriber, Uses, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
 use crate::files::work::FileWork;
 use crate::image::store::{Changes, Entry, Images, Progress, Showing};
@@ -141,6 +141,7 @@ pub(crate) struct Node {
     pub(crate) item: Option<bool>,
     /// Whose view the node is of; `None` for a component's own node.
     pub(crate) owner: Option<ComponentId>,
+    pub(crate) placed: Option<Placed>,
     pub(crate) layout: Layout,
     pub(crate) look: Look,
     pub(crate) text_style: TextStyle,
@@ -195,6 +196,7 @@ impl Node {
             dialogs: Vec::new(),
             item: None,
             owner: None,
+            placed: None,
             layout: Layout::default(),
             look: Look::default(),
             text_style,
@@ -353,7 +355,7 @@ struct Interval {
 }
 
 /// What [`Common`] holds for a component's node, for the root of each of its views.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Given {
     layout: Layout,
     role: Option<Rc<str>>,
@@ -391,19 +393,11 @@ struct Slot {
     parent: Option<ComponentId>,
     depth: usize,
     text_style: TextStyle,
-    /// Each ends a subscription of the last view.
-    reads: Vec<Box<dyn FnOnce()>>,
+    /// Of the last view itself. The nodes it placed keep what was used to make them.
+    uses: Option<Rc<Uses>>,
     provided: HashMap<TypeId, Provided>,
     inboxes: Vec<Inbox>,
     intervals: Vec<Interval>,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        for end in std::mem::take(&mut self.reads) {
-            end();
-        }
-    }
 }
 
 pub(crate) struct Tree {
@@ -415,6 +409,8 @@ pub(crate) struct Tree {
     pub(crate) paint_dirty: bool,
     components: HashMap<ComponentId, Slot>,
     next_component: ComponentId,
+    /// What components provide otherwise than before, until those that found it know.
+    provided_anew: Vec<(ComponentId, TypeId)>,
     pub(crate) next_popover: u64,
     pub(crate) dirty: Rc<Dirty>,
     pub(crate) requests: Rc<Requests>,
@@ -520,6 +516,7 @@ impl Tree {
             paint_dirty: true,
             components: HashMap::new(),
             next_component: 0,
+            provided_anew: Vec::new(),
             next_popover: 0,
             dirty: Rc::default(),
             requests: Rc::default(),
@@ -623,6 +620,7 @@ impl Tree {
             },
             look: Look::default(),
             interaction: Interaction::default(),
+            placed: None,
         };
         let root = self.reconcile_spec(spec, self.root, TextStyle::default(), None);
         self.root = Some(root);
@@ -684,6 +682,10 @@ impl Tree {
         for &id in self.components.keys() {
             self.dirty.add(id);
         }
+        let nodes = self.nodes.iter_mut().flatten();
+        for placed in nodes.filter_map(|node| node.placed.as_mut()) {
+            placed.stale = true;
+        }
         self.menus_dirty = true;
     }
 
@@ -716,18 +718,21 @@ impl Tree {
             if !self.components.contains_key(&id) {
                 self.dirty.remove(id);
             } else if self.dirty.contains(id) {
-                self.rebuild(id);
+                self.rebuild(id, true);
             }
         }
         self.check_focus();
     }
 
-    pub(crate) fn find<T: 'static>(&self, id: ComponentId) -> Option<Rc<T>> {
+    /// What component `id` finds, and the component that provides it.
+    pub(crate) fn find<T: 'static>(&self, id: ComponentId) -> Option<(ComponentId, Rc<T>)> {
         let mut current = Some(id);
-        while let Some(slot) = current.and_then(|id| self.components.get(&id)) {
+        while let Some(at) = current {
+            let slot = self.components.get(&at)?;
             let provided = slot.provided.get(&TypeId::of::<T>());
             if let Some(provided) = provided.filter(|provided| !provided.old) {
-                return Rc::clone(&provided.value).downcast().ok();
+                let value = Rc::clone(&provided.value).downcast().ok()?;
+                return Some((at, value));
             }
             current = slot.parent;
         }
@@ -739,6 +744,9 @@ impl Tree {
             let before = slot.provided.get(&TypeId::of::<T>());
             let before = before.and_then(|provided| provided.value.downcast_ref::<T>());
             let differs = before.is_some_and(|before| *before != value);
+            if differs || before.is_none() {
+                self.provided_anew.push((id, TypeId::of::<T>()));
+            }
             let provided = Provided {
                 value: Rc::new(value),
                 by_view: slot.state.is_some(),
@@ -751,10 +759,123 @@ impl Tree {
         }
     }
 
-    pub(crate) fn add_read(&mut self, id: ComponentId, end: Box<dyn FnOnce()>) {
-        if let Some(slot) = self.components.get_mut(&id) {
-            slot.reads.push(end);
+    /// Has what found something that is provided anew be made again: marks the nodes, and returns
+    /// the components whose views are to run, parents first.
+    fn tell_finders(&mut self) -> Vec<ComponentId> {
+        let mut anew = std::mem::take(&mut self.provided_anew);
+        // Nothing is below a component that just appears.
+        anew.retain(|(id, _)| {
+            let slot = self.components.get(id);
+            slot.is_some_and(|slot| !self.node(slot.node).children.is_empty())
+        });
+        if anew.is_empty() {
+            return Vec::new();
         }
+        let is_told = |uses: &Uses, id: ComponentId, but: Option<ComponentId>| {
+            uses.found_any(|kind, from| {
+                let mut told = anew.iter().filter(|(_, anew)| *anew == kind);
+                told.any(|&(by, _)| but != Some(by) && self.finds_from(id, by, from))
+            })
+        };
+        let slots = self.components.iter();
+        // What a view provides itself is no reason to run it again.
+        let views = slots.filter(|&(&id, slot)| {
+            let uses = slot.uses.as_deref();
+            uses.is_some_and(|uses| is_told(uses, id, Some(id)))
+        });
+        let mut told: Vec<_> = views.map(|(&id, _)| id).collect();
+        let mut stale = Vec::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            let placed = node.as_ref().and_then(|node| node.placed.as_ref());
+            if let Some(placed) = placed
+                && let Some(uses) = placed.uses.get()
+                && is_told(uses, placed.owner, None)
+            {
+                stale.push(index);
+                // The view that provides it just ran, and is yet to be matched.
+                if !anew.iter().any(|&(by, _)| by == placed.owner) {
+                    told.push(placed.owner);
+                }
+            }
+        }
+        for index in stale {
+            self.mark_stale(index);
+        }
+        told.sort_unstable();
+        told.dedup();
+        told.sort_by_key(|id| self.components[id].depth);
+        for &id in &told {
+            self.dirty.add(id);
+        }
+        told
+    }
+
+    /// Whether what `by` provides comes before what component `id` found at `from`, or is that.
+    fn finds_from(&self, id: ComponentId, by: ComponentId, from: Option<ComponentId>) -> bool {
+        let mut current = Some(id);
+        while let Some(at) = current {
+            if at == by {
+                return true;
+            }
+            if Some(at) == from {
+                return false;
+            }
+            current = self.components.get(&at).and_then(|slot| slot.parent);
+        }
+        false
+    }
+
+    /// Has node `index` be made again when the view it is of places it, and so what it is in.
+    fn mark_stale(&mut self, index: usize) {
+        let mut current = Some(index);
+        while let Some(index) = current
+            && let Some(node) = self.nodes[index].as_mut()
+            && let Some(placed) = &mut node.placed
+        {
+            placed.stale = true;
+            current = node.parent.filter(|&parent| {
+                let owner = self.components.get(&placed.owner);
+                owner.is_some_and(|owner| owner.node != parent)
+            });
+        }
+    }
+
+    /// Whether node `index` is what placing `element` there would make of it.
+    fn is_unchanged(
+        &self,
+        index: usize,
+        element: &Element,
+        inherited: TextStyle,
+        owner: ComponentId,
+    ) -> bool {
+        // Placing an element leaves a weak reference.
+        if Rc::weak_count(element) == 0 {
+            return false;
+        }
+        self.node(index).placed.as_ref().is_some_and(|placed| {
+            let before = placed.element.as_ref();
+            before.is_some_and(|before| std::ptr::addr_eq(before.as_ptr(), Rc::as_ptr(element)))
+                && !placed.stale
+                && placed.inherited == inherited
+                && placed.owner == owner
+        })
+    }
+
+    /// To keep more of what is used for node `index` with.
+    pub(crate) fn uses_of(&mut self, index: usize) -> OnceCell<Rc<Uses>> {
+        let placed = self.node_mut(index).placed.as_mut();
+        placed.map_or_else(OnceCell::new, |placed| {
+            let uses = placed.uses.get_or_init(Rc::default);
+            uses.node.set(Some(index));
+            OnceCell::from(Rc::clone(uses))
+        })
+    }
+
+    fn put(&mut self, index: usize, placed: Option<Placed>) {
+        if let Some(uses) = placed.as_ref().and_then(|placed| placed.uses.get()) {
+            uses.node.set(Some(index));
+        }
+        self.node_mut(index).placed = placed;
     }
 
     pub(crate) fn add_interval(
@@ -819,6 +940,7 @@ impl Tree {
         let on = std::mem::take(&mut node.on);
         node.on.state_source = on.state_source;
         node.on.inherit = on.inherit;
+        node.placed = None;
         let tracked = std::mem::take(&mut node.tracked);
         let children = std::mem::take(&mut node.children);
         let attached = std::mem::take(&mut node.attached);
@@ -887,34 +1009,58 @@ impl Tree {
         }
     }
 
-    /// Has widgets made of others say what they are made of, down to a node.
-    pub(crate) fn expand(&mut self, mut element: Element, owner: ComponentId) -> Spec {
+    /// Has widgets made of others say what they are made of, down to a node. `uses` has what was
+    /// used to come to `element`.
+    fn expand(
+        &mut self,
+        mut element: Element,
+        inherited: TextStyle,
+        owner: ComponentId,
+        uses: OnceCell<Rc<Uses>>,
+    ) -> Spec {
+        let placed = Rc::downgrade(&element);
         let mut common = Common::default();
         loop {
             common = common.over(element.common().clone());
             let mut cx = ViewCx {
                 tree: self,
                 id: owner,
+                uses: &uses,
             };
             match element.build(&mut cx).0 {
                 BuiltKind::Element(inner) => element = inner,
                 BuiltKind::Node(mut spec) => {
                     spec.common = common;
+                    spec.placed = Some(Placed {
+                        element: Some(placed),
+                        inherited,
+                        owner,
+                        uses,
+                        stale: false,
+                    });
                     return *spec;
                 }
             }
         }
     }
 
-    /// Makes node `existing` what `element` says, or replaces it. Returns the node.
+    /// Makes node `existing` what `element` says, or replaces it. Returns the node. `uses` has
+    /// what was used to come to `element`.
     pub(crate) fn reconcile(
         &mut self,
         element: Element,
         existing: Option<usize>,
         inherited: TextStyle,
         owner: ComponentId,
+        uses: OnceCell<Rc<Uses>>,
     ) -> usize {
-        let spec = self.expand(element, owner);
+        if let Some(existing) = existing
+            && uses.get().is_none()
+            && self.is_unchanged(existing, &element, inherited, owner)
+        {
+            return existing;
+        }
+        let spec = self.expand(element, inherited, owner, uses);
         self.reconcile_spec(spec, existing, inherited, Some(owner))
     }
 
@@ -930,9 +1076,10 @@ impl Tree {
             common,
             look,
             interaction,
+            placed,
         } = spec;
         if let Kind::Component(component) = kind {
-            return self.reconcile_component(component, common, existing, inherited, owner);
+            return self.reconcile_component(component, common, placed, existing, inherited, owner);
         }
         let owner = owner.expect("only the root component has no owner");
         let text_style = look.text_style.unwrap_or(inherited);
@@ -1048,6 +1195,7 @@ impl Tree {
                 index
             }
         };
+        self.put(index, placed);
         let (attached, bound) = self.dress(index, common, look, interaction);
         self.reconcile_attached(index, attached, text_style, owner);
         self.reconcile_bound(index, bound, owner);
@@ -1145,7 +1293,8 @@ impl Tree {
         let mut previous = std::mem::take(&mut self.node_mut(index).attached).into_iter();
         let mut attached = Vec::with_capacity(elements.len());
         for element in elements {
-            let node = self.reconcile(element, previous.next(), text_style, owner);
+            let uses = OnceCell::new();
+            let node = self.reconcile(element, previous.next(), text_style, owner, uses);
             self.node_mut(node).parent = Some(index);
             attached.push(node);
         }
@@ -1167,17 +1316,29 @@ impl Tree {
         let mut left: Vec<Option<usize>> = previous.iter().copied().map(Some).collect();
         let mut children = Vec::with_capacity(elements.len());
         for (position, element) in elements.into_iter().enumerate() {
-            let spec = self.expand(element, owner);
-            let matches = |slot: &&mut Option<usize>| {
-                slot.is_some_and(|child| self.node(child).key == spec.common.key)
+            let unchanged = |slot: &&mut Option<usize>| {
+                slot.is_some_and(|child| self.is_unchanged(child, &element, text_style, owner))
             };
-            let matched = match spec.common.key {
-                Some(_) => left.iter_mut().find(matches),
-                None => left.get_mut(position).filter(matches),
+            let unchanged = match element.common().key {
+                Some(_) => left.iter_mut().find(unchanged),
+                None => left.get_mut(position).filter(unchanged),
             };
-            let matched = matched.and_then(Option::take);
-            let key = spec.common.key;
-            let child = self.reconcile_spec(spec, matched, text_style, Some(owner));
+            let child = match unchanged.and_then(Option::take) {
+                Some(child) => child,
+                None => {
+                    let spec = self.expand(element, text_style, owner, OnceCell::new());
+                    let matches = |slot: &&mut Option<usize>| {
+                        slot.is_some_and(|child| self.node(child).key == spec.common.key)
+                    };
+                    let matched = match spec.common.key {
+                        Some(_) => left.iter_mut().find(matches),
+                        None => left.get_mut(position).filter(matches),
+                    };
+                    let matched = matched.and_then(Option::take);
+                    self.reconcile_spec(spec, matched, text_style, Some(owner))
+                }
+            };
+            let key = self.node(child).key;
             let node = self.node_mut(child);
             node.parent = Some(index);
             node.place = position;
@@ -1195,6 +1356,7 @@ impl Tree {
         &mut self,
         component: Rc<dyn AnyComponent>,
         mut common: Common,
+        placed: Option<Placed>,
         existing: Option<usize>,
         inherited: TextStyle,
         owner: Option<ComponentId>,
@@ -1224,19 +1386,16 @@ impl Tree {
                 let slot = self.components.get_mut(&id).expect("live component");
                 // A dialog may have gone over to another component.
                 (slot.parent, slot.depth) = (owner, depth);
+                let same_given = slot.given == given;
                 let rebuild = dirty
                     || slot.text_style != inherited
-                    || slot.given.layout != given.layout
-                    || slot.given.role != given.role
-                    || slot.given.label != given.label
-                    || slot.given.value != given.value
-                    || slot.given.tracked != given.tracked
+                    || !same_given
                     || !component.same(&*slot.component);
                 slot.component = component;
                 slot.given = given;
                 slot.text_style = inherited;
                 if rebuild {
-                    self.rebuild(id);
+                    self.rebuild(id, same_given);
                 }
                 index
             }
@@ -1257,7 +1416,7 @@ impl Tree {
                     parent: owner,
                     depth,
                     text_style: inherited,
-                    reads: Vec::new(),
+                    uses: None,
                     provided: HashMap::new(),
                     inboxes: Vec::new(),
                     intervals: Vec::new(),
@@ -1267,10 +1426,11 @@ impl Tree {
                 if let Some(slot) = self.components.get_mut(&id) {
                     slot.state = Some(state);
                 }
-                self.rebuild(id);
+                self.rebuild(id, false);
                 index
             }
         };
+        self.put(index, placed);
         if let Some(owner) = owner {
             self.reconcile_attached(index, attached, inherited, owner);
             self.reconcile_bound(index, bound, owner);
@@ -1291,29 +1451,50 @@ impl Tree {
         self.components[&id].text_style
     }
 
-    /// Runs the component's view and matches it against what its last view left.
-    fn rebuild(&mut self, id: ComponentId) {
-        let slot = self.components.get_mut(&id).expect("live component");
-        for end in std::mem::take(&mut slot.reads) {
-            end();
+    /// Runs the component's view and matches it against what its last view left. `same_given` is
+    /// whether what is set on the component is what it was then.
+    fn rebuild(&mut self, id: ComponentId, same_given: bool) {
+        for index in self.dirty.take_changed() {
+            self.mark_stale(index);
         }
+        let slot = self.components.get_mut(&id).expect("live component");
         for provided in slot.provided.values_mut() {
             provided.old = provided.by_view;
         }
         let component = Rc::clone(&slot.component);
         let state = slot.state.clone().expect("component made");
         let (node, text_style, given) = (slot.node, slot.text_style, slot.given.common());
+        // Before the view runs, as it may set what it reads.
+        drop(slot.uses.take());
         self.dirty.remove(id);
-        let element = component.view(&*state, &mut ViewCx { tree: self, id });
-
-        let mut spec = self.expand(element, id);
+        let uses = OnceCell::new();
+        let element = component.view(
+            &*state,
+            &mut ViewCx {
+                tree: self,
+                id,
+                uses: &uses,
+            },
+        );
         if let Some(slot) = self.components.get_mut(&id) {
-            slot.provided.retain(|_, provided| !provided.old);
+            slot.uses = uses.into_inner();
+            let gone = slot.provided.extract_if(|_, provided| provided.old);
+            self.provided_anew.extend(gone.map(|(kind, _)| (id, kind)));
         }
-        spec.common = given.over(spec.common);
-        let key = spec.common.key;
+        let told = self.tell_finders();
+
         let existing = self.node(node).children.first().copied();
-        let child = self.reconcile_spec(spec, existing, text_style, Some(id));
+        let unchanged = existing
+            .filter(|&child| same_given && self.is_unchanged(child, &element, text_style, id));
+        let child = match unchanged {
+            Some(child) => child,
+            None => {
+                let mut spec = self.expand(element, text_style, id, OnceCell::new());
+                spec.common = given.over(spec.common);
+                self.reconcile_spec(spec, existing, text_style, Some(id))
+            }
+        };
+        let key = self.node(child).key;
         self.node_mut(child).parent = Some(node);
         self.come_back(node, child, key);
         self.layout_dirty |= Some(child) != existing;
@@ -1329,6 +1510,12 @@ impl Tree {
             around = node.parent;
         }
         self.refresh_dialogs(node);
+        // Those that were not placed again.
+        for id in told {
+            if self.dirty.contains(id) && self.components.contains_key(&id) {
+                self.rebuild(id, true);
+            }
+        }
     }
 
     /// The node of the component whose view node `index` is of, or of the component it is.
@@ -1339,10 +1526,11 @@ impl Tree {
         }
     }
 
-    pub(crate) fn subscriber(&self, id: ComponentId) -> Subscriber {
+    pub(crate) fn subscriber(&self, id: ComponentId, uses: &Rc<Uses>) -> Subscriber {
         Subscriber {
             dirty: Rc::downgrade(&self.dirty),
             id,
+            uses: Rc::downgrade(uses),
         }
     }
 
