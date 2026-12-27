@@ -212,7 +212,8 @@ impl Tree {
     #[cfg(feature = "automation")]
     pub(crate) fn waits_for_picker(&self, dialog: Option<usize>) -> bool {
         let over = |picker: &OpenPicker| picker.dialog.and_then(|dialog| self.at(dialog));
-        let mut shown = self.pickers.iter().filter(|picker| picker.shown);
-        shown.any(|picker| over(picker) == dialog)
+        let modal = |picker: &&OpenPicker| picker.shown && picker.spec.options.modal;
+        let mut modals = self.pickers.iter().filter(modal);
+        modals.any(|picker| over(picker) == dialog)
     }
 }

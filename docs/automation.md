@@ -93,7 +93,7 @@ Before the pointer goes to an element, what it is in scrolls to show it. The ope
 
 ## File pickers
 
-The system's dialogs for [files](ui.md#files) do not show while an app is driven. The outline has a `file-picker` or a `save-picker` in their place, named by its `title`, and what it is over takes no input until it is answered. `choose_files(["a.png"])` picks files in the one that opened last, and `cancel_files()` picks nothing. From outside, that is `lorius choose-files a.png` and `lorius cancel-files`. It fails if the picker would not take these, by its filters or by how many there are.
+The system's dialogs for [files](ui.md#files) do not show while an app is driven. The outline has a `file-picker` or a `save-picker` in their place, named by its `title`, and what a modal one is over takes no input until it is answered. `choose_files(["a.png"])` picks files in the one that opened last, and `cancel_files()` picks nothing. From outside, that is `lorius choose-files a.png` and `lorius cancel-files`. It fails if the picker would not take these, by its filters or by how many there are.
 
 In a test, files are read and written at once, on the thread of the test.
 

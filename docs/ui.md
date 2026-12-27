@@ -510,14 +510,14 @@ What a `file_picker` picks is up to `filter`: files with some `extensions`, `fol
 
 With `start_in`, it starts in that folder every time. With `start_default`, it starts where the user last picked something in the app, and in that folder only if they have not yet. On macOS, that lasts until the app ends. Without either, the system chooses.
 
-A picker opens as a dialog does, with `cx.open` or `opens`, and goes with what opened it. The window or dialog it is opened from takes no input until it closes. Closing it through a handle counts as picking nothing, but turning the state of `opens` to `false` runs no handler. Opening one with a handle that names a picker over the same window brings that one to the front and leaves it as it is.
+A picker opens as a dialog does, with `cx.open` or `opens`, and goes with what opened it. The user can go on with the window or dialog it is opened from. With `modal()`, that takes no input until it closes. Closing it through a handle counts as picking nothing, but turning the state of `opens` to `false` runs no handler. Opening one with a handle that names a picker over the same window brings that one to the front and leaves it as it is.
 
 | | macOS | Windows |
 |---|---|---|
-| place | a sheet on the window | a window over it |
+| place | a window over it, or a sheet on it with `modal()` | a window over it |
 | several filters | together; to save, the user chooses a type | the user chooses one |
 | files and folders | either | only folders |
-| `title` | a line in the sheet | the title |
+| `title` | the title of a window to save, else a line in it | the title |
 
 ### File handles
 

@@ -1011,6 +1011,7 @@ fn save_notes(notes: &State<String>, told: &State<String>) -> SavePicker {
             });
         });
     })
+    .modal()
     .filter(extensions("Text", ["txt"]))
     .filter(extensions("Markdown", ["md"]))
     .on_cancel(on_cancel)

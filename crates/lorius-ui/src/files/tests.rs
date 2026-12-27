@@ -387,9 +387,22 @@ fn a_default_to_start_in_is_kept_apart() {
 }
 
 #[test]
-fn a_picker_keeps_input_from_what_it_is_over() {
-    let (mut app, _) = show(|told, cx| {
+fn the_user_can_go_on_beside_a_picker() {
+    let (mut app, told) = show(|told, cx| {
         cx.open(pick(told));
+    });
+    app.find("button 'Go'").click();
+    app.find("button 'Go'").click();
+    assert_eq!(app.count("file-picker"), 2);
+    app.choose_files(["a"]);
+    app.cancel_files();
+    assert_eq!(told.log.get(), ["a", "cancelled"]);
+}
+
+#[test]
+fn a_modal_picker_keeps_input_from_what_it_is_over() {
+    let (mut app, _) = show(|told, cx| {
+        cx.open(pick(told).modal());
     });
     app.find("button 'Dialog'").click();
     app.find("button 'Inside'").click();

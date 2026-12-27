@@ -97,6 +97,8 @@ pub(super) struct OpenWindow {
     pub(super) hovered: Option<Button>,
     pub(super) pressed: Option<Button>,
     pub(super) active: bool,
+    /// The app has it take no input.
+    pub(super) blocked: bool,
     /// The size of a panel, in pixels, while it shows at another.
     unscaled: Option<(u32, u32)>,
     /// The shape of the pointer over the content.
@@ -184,6 +186,7 @@ fn create(
             hovered: None,
             pressed: None,
             active: false,
+            blocked: false,
             unscaled: None,
             cursor: Cursor::Arrow,
             before_full_screen: None,

@@ -45,7 +45,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PWSTR, w};
 
@@ -152,9 +152,8 @@ impl Platform for System {
     }
 
     fn set_blocked(&self, window: WindowId, blocked: bool) {
-        if let Some(hwnd) = native(window) {
-            let _ = unsafe { EnableWindow(hwnd, !blocked) };
-        }
+        window::update(window, |open| open.blocked = blocked);
+        picker::sync_input(window);
     }
 
     fn set_key(&self, window: WindowId) {

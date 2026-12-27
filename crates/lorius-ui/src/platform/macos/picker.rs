@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-//! `NSOpenPanel` and `NSSavePanel`, as sheets.
+//! `NSOpenPanel` and `NSSavePanel`: as sheets where they are modal, else as windows.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -12,8 +12,10 @@ use std::path::PathBuf;
 use block2::RcBlock;
 use objc2::Message;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel};
-use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use objc2_app_kit::{
+    NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow, NSWindowOrderingMode,
+};
+use objc2_foundation::{MainThreadMarker, NSArray, NSPoint, NSString, NSURL};
 use objc2_uniform_type_identifiers::{UTType, UTTypeFolder};
 
 use super::dispatch;
@@ -34,6 +36,12 @@ impl Picker {
             Self::Open(panel) => panel,
             Self::Save(panel) => panel,
         }
+    }
+
+    /// The window it shows over.
+    fn over(&self) -> Option<Retained<NSWindow>> {
+        let panel = self.panel();
+        panel.sheetParent().or_else(|| panel.parentWindow())
     }
 
     fn chosen(&self) -> Vec<PathBuf> {
@@ -62,6 +70,7 @@ fn forget(id: PickerId) -> Option<Picker> {
 
 pub(super) fn open(mtm: MainThreadMarker, id: PickerId, over: WindowId, options: &PickerOptions) {
     let picker = make(mtm, options);
+    let modal = options.modal;
     PICKERS.with_borrow_mut(|pickers| pickers.insert(id, picker));
     after_handler(move || {
         // It may have been closed since.
@@ -82,8 +91,30 @@ pub(super) fn open(mtm: MainThreadMarker, id: PickerId, over: WindowId, options:
             finish(mtm, id, chosen.map(|picker| picker.chosen()));
         });
         let panel = picker.panel();
-        panel.beginSheetModalForWindow_completionHandler(&window, &done);
+        if modal {
+            panel.beginSheetModalForWindow_completionHandler(&window, &done);
+        } else {
+            panel.beginWithCompletionHandler(&done);
+            // It has its size only now, and has placed itself in the middle of the screen.
+            center(panel, &window);
+            // Else a press on the window would bring that in front of it.
+            unsafe { window.addChildWindow_ordered(panel, NSWindowOrderingMode::Above) };
+        }
     });
+}
+
+/// Moves `panel` to the middle of `window`, as far as the screen has room there.
+fn center(panel: &NSSavePanel, window: &NSWindow) {
+    let (size, over) = (panel.frame().size, window.frame());
+    let mut x = over.origin.x + (over.size.width - size.width) / 2.0;
+    let mut y = over.origin.y + (over.size.height - size.height) / 2.0;
+    if let Some(screen) = window.screen() {
+        let area = screen.visibleFrame();
+        let (left, bottom) = (area.origin.x, area.origin.y);
+        x = x.min(left + area.size.width - size.width).max(left);
+        y = y.min(bottom + area.size.height - size.height).max(bottom);
+    }
+    panel.setFrameOrigin(NSPoint::new(x, y));
 }
 
 fn finish(mtm: MainThreadMarker, id: PickerId, chosen: Option<Vec<PathBuf>>) {
@@ -124,9 +155,13 @@ fn make(mtm: MainThreadMarker, options: &PickerOptions) -> Picker {
     if let Some(folder) = folder {
         panel.setDirectoryURL(NSURL::from_directory_path(folder).as_deref());
     }
-    // As a sheet, it shows no title.
-    if let Some(title) = &options.title {
-        panel.setMessage(Some(&NSString::from_str(title)));
+    if let Some(title) = options.title.as_deref().map(NSString::from_str) {
+        // Sheets show no title, and neither does the panel to open.
+        if options.saves.is_some() && !options.modal {
+            panel.setTitle(Some(&title));
+        } else {
+            panel.setMessage(Some(&title));
+        }
     }
     if let Some(label) = &options.confirm_label {
         panel.setPrompt(Some(&NSString::from_str(label)));
@@ -171,7 +206,7 @@ fn own_extensions(options: &PickerOptions) -> Vec<&str> {
 pub(super) fn activate(id: PickerId) {
     if let Some(picker) = find(id) {
         let panel = picker.panel();
-        if let Some(window) = panel.sheetParent() {
+        if let Some(window) = picker.over() {
             if window.isMiniaturized() {
                 window.deminiaturize(None);
             }
@@ -184,7 +219,7 @@ pub(super) fn activate(id: PickerId) {
 pub(super) fn close(id: PickerId) {
     // At once, as its window may be about to close.
     if let Some(picker) = forget(id)
-        && picker.panel().sheetParent().is_some()
+        && picker.over().is_some()
     {
         unsafe { picker.panel().cancel(None) };
     }

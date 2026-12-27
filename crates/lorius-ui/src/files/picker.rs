@@ -62,6 +62,7 @@ pub(crate) struct PickerOptions {
     pub(crate) saves: Option<String>,
     pub(crate) filters: Vec<Filter>,
     pub(crate) multiple: bool,
+    pub(crate) modal: bool,
     pub(crate) start_in: Option<FileHandle>,
     pub(crate) start_default: Option<FileHandle>,
     pub(crate) title: Option<String>,
@@ -178,11 +179,11 @@ pub struct FilePicker(PickerSpec);
 /// The system's dialog to save a file with; made by [`save_picker`].
 pub struct SavePicker(PickerSpec);
 
-/// Has the user pick a file, with the dialog of the system for that, which the window it is
-/// opened from waits for. Open it with [`EventCx::open`] or
-/// [`opens`](crate::ElementExt::opens). `on_choose` gets what the user picked: a single file,
-/// or some with [`multiple`](FilePicker::multiple). Without a [`filter`](FilePicker::filter),
-/// that is any file; for a folder, filter by [`folders`].
+/// Has the user pick a file, with the dialog of the system for that. The user can go on with the
+/// window it is opened from, unless it is [`modal`](FilePicker::modal). Open it with
+/// [`EventCx::open`] or [`opens`](crate::ElementExt::opens). `on_choose` gets what the user
+/// picked: a single file, or some with [`multiple`](FilePicker::multiple). Without a
+/// [`filter`](FilePicker::filter), that is any file; for a folder, filter by [`folders`].
 pub fn file_picker(on_choose: impl Fn(Vec<FileHandle>, &mut EventCx) + 'static) -> FilePicker {
     FilePicker(PickerSpec::new(on_choose))
 }
@@ -214,6 +215,12 @@ impl FilePicker {
 macro_rules! impl_picker {
     ($type:ty) => {
         impl $type {
+            /// Has the window or dialog it is opened from take no input until it is closed.
+            pub fn modal(mut self) -> Self {
+                self.0.options.modal = true;
+                self
+            }
+
             /// Allows what `filter` does, beside what other filters do. Some systems have the
             /// user choose between them, starting with the first.
             pub fn filter(mut self, filter: FileFilter) -> Self {

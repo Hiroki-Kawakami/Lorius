@@ -21,6 +21,7 @@ use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
 };
 use windows::Win32::System::Ole::IOleWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -28,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, IUnknown, Interface, PCWSTR, Ref, Result, implement};
 
-use super::window::native;
+use super::window::{self, native};
 use super::{dispatch, on_main};
 use crate::files::picker::{Filter, PickerOptions};
 use crate::lorius_strings as strings;
@@ -51,13 +52,35 @@ impl Shown {
     }
 }
 
+struct Picker {
+    shown: Arc<Shown>,
+    over: WindowId,
+    modal: bool,
+}
+
 thread_local! {
-    static PICKERS: RefCell<BTreeMap<PickerId, Arc<Shown>>> = const { RefCell::new(BTreeMap::new()) };
+    static PICKERS: RefCell<BTreeMap<PickerId, Picker>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Has `window` take input unless it is blocked or a modal picker is over it. A dialog of the
+/// system disables its owner as it opens, and enables it as it closes, whatever else is open.
+pub(super) fn sync_input(window: WindowId) {
+    let Some((hwnd, blocked)) = window::update(window, |open| (open.hwnd, open.blocked)) else {
+        return;
+    };
+    let waits = |picker: &Picker| picker.modal && picker.over == window;
+    let waits = PICKERS.with_borrow(|pickers| pickers.values().any(waits));
+    let _ = unsafe { EnableWindow(hwnd, !blocked && !waits) };
 }
 
 pub(super) fn open(id: PickerId, over: WindowId, options: &PickerOptions) {
     let shown = Arc::<Shown>::default();
-    PICKERS.with_borrow_mut(|pickers| pickers.insert(id, Arc::clone(&shown)));
+    let picker = Picker {
+        shown: Arc::clone(&shown),
+        over,
+        modal: options.modal,
+    };
+    PICKERS.with_borrow_mut(|pickers| pickers.insert(id, picker));
     let options = options.clone();
     // The language is known only on this thread.
     let any = strings::all_files().to_owned();
@@ -68,12 +91,16 @@ pub(super) fn open(id: PickerId, over: WindowId, options: &PickerOptions) {
             return;
         };
         let work = move || {
-            let chosen = run(HWND(owner as *mut _), &options, &any, &shown);
+            let events = Events { shown, over };
+            let chosen = run(HWND(owner as *mut _), &options, &any, events);
             let chosen = chosen.unwrap_or_else(|e| {
                 eprintln!("[lorius] a file picker: {e}");
                 None
             });
-            on_main(move || finish(id, chosen));
+            on_main(move || {
+                finish(id, chosen);
+                sync_input(over);
+            });
         };
         let started = thread::Builder::new()
             .name("file picker".into())
@@ -95,8 +122,8 @@ fn finish(id: PickerId, chosen: Option<Vec<PathBuf>>) {
 }
 
 pub(super) fn activate(id: PickerId) {
-    let shown = PICKERS.with_borrow(|pickers| pickers.get(&id).cloned());
-    if let Some(hwnd) = shown.and_then(|shown| shown.hwnd()) {
+    let hwnd = PICKERS.with_borrow(|pickers| pickers.get(&id)?.shown.hwnd());
+    if let Some(hwnd) = hwnd {
         after_handler(move || {
             let _ = unsafe { SetForegroundWindow(hwnd) };
         });
@@ -104,7 +131,8 @@ pub(super) fn activate(id: PickerId) {
 }
 
 pub(super) fn close(id: PickerId) {
-    let Some(shown) = PICKERS.with_borrow_mut(|pickers| pickers.remove(&id)) else {
+    let picker = PICKERS.with_borrow_mut(|pickers| pickers.remove(&id));
+    let Some(Picker { shown, .. }) = picker else {
         return;
     };
     shown.closing.store(true, Ordering::SeqCst);
@@ -121,11 +149,11 @@ fn run(
     owner: HWND,
     options: &PickerOptions,
     any: &str,
-    shown: &Arc<Shown>,
+    events: Events,
 ) -> Result<Option<Vec<PathBuf>>> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
-        let chosen = pick(owner, options, any, shown);
+        let chosen = pick(owner, options, any, events);
         CoUninitialize();
         chosen
     }
@@ -135,7 +163,7 @@ unsafe fn pick(
     owner: HWND,
     options: &PickerOptions,
     any: &str,
-    shown: &Arc<Shown>,
+    events: Events,
 ) -> Result<Option<Vec<PathBuf>>> {
     unsafe {
         let class = if options.saves.is_some() {
@@ -145,7 +173,7 @@ unsafe fn pick(
         };
         let dialog: IFileDialog = CoCreateInstance(class, None::<&IUnknown>, CLSCTX_INPROC_SERVER)?;
         set_up(&dialog, options, any)?;
-        let events: IFileDialogEvents = Events(Arc::clone(shown)).into();
+        let events: IFileDialogEvents = events.into();
         dialog.Advise(&events)?;
         match dialog.Show(Some(owner)) {
             Ok(()) => {}
@@ -255,7 +283,10 @@ unsafe fn path_of(item: &IShellItem) -> Result<PathBuf> {
 
 /// Learns which window the dialog has.
 #[implement(IFileDialogEvents)]
-struct Events(Arc<Shown>);
+struct Events {
+    shown: Arc<Shown>,
+    over: WindowId,
+}
 
 impl IFileDialogEvents_Impl for Events_Impl {
     fn OnFileOk(&self, _: Ref<IFileDialog>) -> Result<()> {
@@ -270,10 +301,12 @@ impl IFileDialogEvents_Impl for Events_Impl {
     fn OnFolderChange(&self, dialog: Ref<IFileDialog>) -> Result<()> {
         let dialog = dialog.ok()?;
         let hwnd = unsafe { dialog.cast::<IOleWindow>()?.GetWindow()? };
-        self.0.hwnd.store(hwnd.0 as isize, Ordering::SeqCst);
-        if self.0.closing.load(Ordering::SeqCst) {
+        self.shown.hwnd.store(hwnd.0 as isize, Ordering::SeqCst);
+        if self.shown.closing.load(Ordering::SeqCst) {
             unsafe { dialog.Close(ERROR_CANCELLED.to_hresult())? };
         }
+        let over = self.over;
+        on_main(move || sync_input(over));
         Ok(())
     }
 
