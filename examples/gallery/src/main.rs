@@ -202,7 +202,7 @@ impl Component for Gallery {
                     })
                     .grow(1.0),
                 button("To the end", colors, move |_| {
-                    list_handle.scroll_to(ScrollTarget::End);
+                    list_handle.scroll_to(ScrollTarget::end());
                 }),
                 boxed("Menu", colors)
                     .drop_down(move |_| menu_items(&["New", "Open…", "Save"], colors)),

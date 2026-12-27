@@ -12,15 +12,15 @@ use lorius_gfx::{Point, Rect, Size};
 
 use crate::core::component::ViewCx;
 use crate::core::element::{Built, Common, Element, Interaction, Kind, Widget, impl_widget};
-use crate::core::focus::{ItemHash, ScrollTarget};
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
 use crate::core::scrollbar::runs_past;
+use crate::core::scrolling::{ScrollPosition, ScrolledBy};
 use crate::core::style::{Direction, Look};
 use crate::core::tree::{NodeKind, Tree};
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ScrollState {
     pub(crate) offset: Point,
     /// How often it was scrolled. Keeping what shows in place does not count.
@@ -33,6 +33,9 @@ pub(crate) struct ScrollState {
     pub(crate) moved: Option<Duration>,
     /// What of the padding is for the bars.
     pub(crate) bar_room: Insets,
+    /// What scrolled it since the app was last told where it is.
+    pub(crate) by: Option<ScrolledBy>,
+    pub(crate) told: Option<Box<ScrollPosition>>,
 }
 
 impl ScrollState {
@@ -41,6 +44,12 @@ impl ScrollState {
             self.offset = offset;
             self.turns = self.turns.wrapping_add(1);
         }
+    }
+
+    pub(crate) fn turn(&mut self, now: Duration, by: ScrolledBy) {
+        self.turns = self.turns.wrapping_add(1);
+        self.moved = Some(now);
+        self.by = Some(by);
     }
 }
 
@@ -114,7 +123,7 @@ impl Widget for Scroll {
 
 /// How far to move a view from `start` on, `room` long, to show what is from `at` on, `length`
 /// long, or its start where it is longer than the view.
-fn reveal(at: f32, length: f32, start: f32, room: f32) -> f32 {
+pub(crate) fn reveal(at: f32, length: f32, start: f32, room: f32) -> f32 {
     if at < start {
         at - start
     } else if at + length > start + room {
@@ -126,7 +135,7 @@ fn reveal(at: f32, length: f32, start: f32, room: f32) -> f32 {
 
 impl Tree {
     /// `offset` kept within the content of scroller `index`, and at 0 across its direction.
-    fn within_content(&self, index: usize, offset: Point) -> Point {
+    pub(crate) fn within_content(&self, index: usize, offset: Point) -> Point {
         let node = self.node(index);
         let (view, content) = (node.frame, node.scroll.content);
         let (x, y) = match node.kind {
@@ -173,16 +182,17 @@ impl Tree {
         self.within_content(index, to)
     }
 
-    /// Moves the content of scroller `index` by `delta`. Returns whether it moved.
+    /// Moves the content of scroller `index` by `delta` for the user. Returns whether it moved.
     pub(crate) fn scroll_node(&mut self, index: usize, delta: Point) -> bool {
+        self.stop_scrolling(index);
         let to = self.scrolled(index, delta);
         let now = self.now;
         let scroll = &mut self.node_mut(index).scroll;
         if to == scroll.offset {
             return false;
         }
-        scroll.turn_to(to);
-        scroll.moved = Some(now);
+        scroll.offset = to;
+        scroll.turn(now, ScrolledBy::User);
         self.layout_dirty = true;
         true
     }
@@ -193,6 +203,9 @@ impl Pass<'_> {
         let node = self.tree.node_mut(index);
         node.frame = view;
         node.scroll.content = content;
+        if node.on.on_scroll.is_some() {
+            self.tree.placed_scrollers.push(index);
+        }
         let offset = self
             .tree
             .within_content(index, self.tree.node(index).scroll.offset);
@@ -296,84 +309,36 @@ impl Pass<'_> {
         self.place(child, frame, Reach::default());
     }
 
-    fn scroll_by(&mut self, index: usize, by: Point) {
+    pub(crate) fn scroll_by(&mut self, index: usize, way: Point, by: ScrolledBy) {
         let from = self.tree.node(index).scroll.offset;
         let to = Point {
-            x: from.x + by.x,
-            y: from.y + by.y,
+            x: from.x + way.x,
+            y: from.y + way.y,
         };
         let to = self.tree.within_content(index, to);
         if to != from {
+            if by == ScrolledBy::User {
+                self.tree.stop_scrolling(index);
+            }
             let now = self.tree.now;
             let scroll = &mut self.tree.node_mut(index).scroll;
-            scroll.turn_to(to);
-            scroll.moved = Some(now);
+            scroll.offset = to;
+            scroll.turn(now, by);
             self.scrolled = true;
             self.place_again(index);
         }
     }
 
-    /// Moves scroller `index` to `target` within the content it was just laid out with.
-    pub(crate) fn scroll_to(&mut self, index: usize, target: ScrollTarget) {
-        let node = self.tree.node(index);
-        if !node.scrolls() {
-            return;
-        }
-        let from = node.scroll.offset;
-        let by = match target {
-            ScrollTarget::Start => Point {
-                x: -from.x,
-                y: -from.y,
-            },
-            ScrollTarget::End => Point {
-                x: node.scroll.content.width,
-                y: node.scroll.content.height,
-            },
-            ScrollTarget::Index(_) | ScrollTarget::Key(_) => {
-                // Clear of the padding, which the safe area is part of.
-                let room = node.frame.inset(node.padding);
-                let now = self.tree.now;
-                let node = self.tree.node_mut(index);
-                let NodeKind::Collection(collection) = &mut node.kind else {
-                    return;
-                };
-                let item = match target {
-                    ScrollTarget::Key(ItemHash(key)) => collection.position(key),
-                    ScrollTarget::Index(item) => Some(item),
-                    _ => None,
-                };
-                let Some(item) = item else {
-                    return;
-                };
-                if collection.aim_at(item, from) {
-                    node.scroll.moved = Some(now);
-                    node.scroll.turns = node.scroll.turns.wrapping_add(1);
-                    self.scrolled = true;
-                    self.place_again(index);
-                    return;
-                }
-                let Some(frame) = collection.layout.frame_of(item) else {
-                    return;
-                };
-                Point {
-                    x: reveal(frame.x, frame.width, from.x, room.width),
-                    y: reveal(frame.y, frame.height, from.y, room.height),
-                }
-            }
-        };
-        self.scroll_by(index, by);
-    }
-
     /// Moves each scroller around node `index`, innermost first, or only that one, as little as
     /// shows it. What a popover was opened from is not around it.
-    pub(crate) fn reveal(&mut self, index: usize, innermost: bool) {
+    pub(crate) fn reveal(&mut self, index: usize, innermost: bool, by: ScrolledBy) {
         let mut inner = index;
         while !self.tree.is_popover(inner)
             && let Some(scroller) = self.tree.node(inner).parent
         {
             inner = scroller;
             if self.tree.node(scroller).scrolls() {
-                self.scroll_to_show(scroller, |tree| {
+                self.scroll_to_show(scroller, by, |tree| {
                     let shown = tree.node(index);
                     let margin = -shown.layout.scroll_margin.unwrap_or(0.0);
                     Some(shown.frame.inset(Insets::all(margin)))
@@ -390,7 +355,7 @@ impl Pass<'_> {
         let mut around = Some(index);
         while let Some(scroller) = around {
             if self.tree.node(scroller).scrolls() {
-                self.scroll_to_show(scroller, |tree| {
+                self.scroll_to_show(scroller, ScrolledBy::User, |tree| {
                     let caret = tree.field(index)?.edit.caret();
                     Some(tree.caret_box(index, caret))
                 });
@@ -401,7 +366,12 @@ impl Pass<'_> {
     }
 
     /// Moves scroller `index` as little as shows what `frame` gives, which is in the window.
-    fn scroll_to_show(&mut self, index: usize, frame: impl Fn(&Tree) -> Option<Rect>) {
+    fn scroll_to_show(
+        &mut self,
+        index: usize,
+        by: ScrolledBy,
+        frame: impl Fn(&Tree) -> Option<Rect>,
+    ) {
         // Far away in a collection, what is there is measured only once it shows, and moves.
         for _ in 0..2 {
             let Some(frame) = frame(self.tree) else {
@@ -409,11 +379,11 @@ impl Pass<'_> {
             };
             let node = self.tree.node(index);
             let view = node.frame.inset(node.padding);
-            let by = Point {
+            let way = Point {
                 x: reveal(frame.x, frame.width, view.x, view.width),
                 y: reveal(frame.y, frame.height, view.y, view.height),
             };
-            self.scroll_by(index, by);
+            self.scroll_by(index, way, by);
         }
     }
 }

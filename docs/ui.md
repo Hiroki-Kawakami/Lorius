@@ -216,7 +216,7 @@ Items look selected by `Condition::SELECTED`, which the collection sets.
 
 With `single`, a click selects only that item whatever is held, and `mod-a` does nothing.
 
-A selection changed by the app neither scrolls nor moves the focus. The next time the focus comes to the collection, it starts at the item that was added last. To show an item, `track` a `NodeHandle` and call `scroll_to` with `ScrollTarget::key(&id)` or `ScrollTarget::Index(i)`.
+A selection changed by the app neither scrolls nor moves the focus. The next time the focus comes to the collection, it starts at the item that was added last. To show an item, [scroll there](#scrolling-from-the-app) with `ScrollTarget::key(&id)`.
 
 ## Tabs
 
@@ -330,6 +330,43 @@ In full screen, macOS brings its menu bar and title bar over the top of the wind
 - On macOS, a bar in a corner of the window ends where the corner begins to cut it off.
 
 `scrollbar` sets the color.
+
+### Scrolling from the app
+
+`on_scroll` tells where a `scroll`, `collection` or `text_area` is:
+
+```rust
+collection(items, ListLayout::fitted_rows(), row_of).on_scroll(move |at, _| {
+    show_button.set(!at.is_at_end());
+    if at.items().end + 20 >= count {
+        load_more();
+    }
+})
+```
+
+It runs after layout and before drawing, at first and when anything it tells changed, at most once a frame. That may also come from the size of the window or from the content. What the handler changes shows in the same frame; when that moves something again, handlers hear of it in the next one. `by` tells whether the user, the app or only layout moved it. Two lists that follow each other each pass on only what the user does.
+
+With a fitted layout, `offset` and `content` are only about right. Go by `items`, `is_at_start` and `is_at_end` there.
+
+To scroll, `track` a `NodeHandle`:
+
+```rust
+handle.scroll_to(ScrollTarget::key(&id).align(ScrollAlign::Center).animate(motion));
+heading.reveal();
+```
+
+| | |
+|---|---|
+| `start()`, `end()` | the ends |
+| `offset(x, y)`, `by(x, y)` | so far into the content, or so far from where it is |
+| `index(i)`, `key(&key)` | an item of a collection |
+| `place(place)` | where it was, as `on_scroll` told |
+
+- An item moves as little as shows it. With `align`, it goes to the start, the center or the end of the view.
+- `reveal` is for any element: all that scrolls around it moves as little as shows it.
+- Without `animate`, it is there at once. With it, a long way starts a few views before its end. When the user scrolls, it stops there.
+
+To come back to where a list was, keep `at.place()` and go to `ScrollTarget::place` in `init`, which happens before the list first shows. In a collection it is the first item in view that is found again, whatever came before it. If that is gone, it goes as far as it was scrolled.
 
 ## Input
 

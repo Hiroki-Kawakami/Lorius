@@ -7,7 +7,6 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::hash::Hash;
 use std::rc::{Rc, Weak};
 
 use lorius_gfx::Point;
@@ -22,11 +21,11 @@ use crate::core::action::{
 use crate::core::app::request_quit;
 use crate::core::collection::{Toward, Travel};
 use crate::core::component::EventCx;
-use crate::core::element::hash_of;
 use crate::core::events::CloseRequest;
 use crate::core::flyout::{How, Opens};
 use crate::core::keymap::{Action, AnyAction};
 use crate::core::menus::{BarUse, OpenMenuBar};
+use crate::core::scrolling::ScrollRequest;
 use crate::core::state::{State, state};
 use crate::core::style::Condition;
 use crate::core::tree::{NodeKind, Tree};
@@ -50,35 +49,13 @@ pub enum Focusable {
 #[derive(Default)]
 pub(crate) struct Requests {
     pub(crate) focus: RefCell<Option<NodeHandle>>,
-    pub(crate) scroll: RefCell<Vec<(NodeHandle, ScrollTarget)>>,
+    pub(crate) scroll: RefCell<Vec<(NodeHandle, ScrollRequest)>>,
     pub(crate) actions: RefCell<Vec<(NodeHandle, Rc<dyn AnyAction>)>>,
     /// Text for the clipboard, from the field with the focus.
     pub(crate) copied: RefCell<Option<String>>,
     /// The field with the focus wants what is in the clipboard.
     pub(crate) paste: Cell<bool>,
     pub(crate) system: RefCell<Vec<SystemAction>>,
-}
-
-/// Where [`NodeHandle::scroll_to`] moves a scroller.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ScrollTarget {
-    Start,
-    End,
-    /// A collection's item, moving as little as shows it.
-    Index(usize),
-    /// The same by its key; see [`key`](Self::key).
-    Key(ItemHash),
-}
-
-/// Of the key of a collection's item.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ItemHash(pub(crate) u64);
-
-impl ScrollTarget {
-    /// The item of a collection with `key`, if it has one.
-    pub fn key(key: impl Hash) -> Self {
-        Self::Key(ItemHash(hash_of(key)))
-    }
 }
 
 pub(crate) struct Inner {
@@ -108,10 +85,9 @@ impl NodeHandle {
         }))
     }
 
-    /// Moves the [`scroll`](crate::scroll) or [`collection`](crate::collection) it names.
-    pub fn scroll_to(&self, target: ScrollTarget) {
+    pub(crate) fn ask_to_scroll(&self, request: ScrollRequest) {
         if let Some(requests) = self.0.requests.upgrade() {
-            requests.scroll.borrow_mut().push((self.clone(), target));
+            requests.scroll.borrow_mut().push((self.clone(), request));
         }
     }
 

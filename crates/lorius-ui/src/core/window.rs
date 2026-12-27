@@ -1149,6 +1149,36 @@ impl Window {
         }
     }
 
+    /// Returns whether there was anything to lay out.
+    fn lay_out(&mut self, shared: &mut Shared) -> bool {
+        if !self.tree.layout_dirty && self.tree.requests.scroll.borrow().is_empty() {
+            return false;
+        }
+        self.tree.screen = shared.platform.screen_area(self.id);
+        self.tree.lay_out(&mut shared.drawing.text);
+        // Items that layout built or let go of may have opened or closed dialogs.
+        self.tree.check_focus();
+        self.tree.aim();
+        self.hover();
+        true
+    }
+
+    /// Tells the app where scrollers are now. Returns false when a handler asked to close the
+    /// window.
+    fn tell_scrolled(&mut self, platform: &dyn Platform) -> bool {
+        for (index, handler, position) in self.tree.take_scrolled() {
+            let mut cx = self.tree.event_cx(Some(index));
+            handler(&position, &mut cx);
+            self.tree.follow(&mut cx);
+            self.tree.exchange_clipboard(platform, &mut cx);
+            if cx.close_window {
+                return false;
+            }
+        }
+        self.tree.rebuild_dirty();
+        true
+    }
+
     /// Brings what shows up to date. With `with_window`, it shows together with the window's
     /// own change.
     pub(crate) fn frame(&mut self, with_window: bool, shared: &mut Shared) -> bool {
@@ -1187,15 +1217,13 @@ impl Window {
             self.tree.leave_bar();
             self.tree.rebuild_dirty();
         }
-        let laid_out = self.tree.layout_dirty || !self.tree.requests.scroll.borrow().is_empty();
-        if laid_out {
-            self.tree.screen = platform.screen_area(self.id);
-            self.tree.lay_out(&mut shared.drawing.text);
-            // Items that layout built or let go of may have opened or closed dialogs.
-            self.tree.check_focus();
-            self.tree.aim();
-            self.hover();
+        self.tree.layout_dirty |= !self.tree.scrolling.is_empty();
+        let mut laid_out = self.lay_out(shared);
+        if !self.tell_scrolled(platform) {
+            return false;
         }
+        // Once only, as handlers may keep changing what they are told of.
+        laid_out |= self.lay_out(shared);
         if self.tree.is_animated() {
             self.tree.animate();
             self.sync_overlays(platform);

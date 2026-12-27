@@ -32,6 +32,7 @@ use crate::core::popover::PopoverSpec;
 use crate::core::recognizer::{AnyRecognizer, GestureRecognizer};
 use crate::core::scroll::Way;
 use crate::core::scrollbar::Scrollbars;
+use crate::core::scrolling::ScrollPosition;
 use crate::core::state::{ComponentId, State, Uses};
 use crate::core::style::{
     Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style, TextStyle,
@@ -237,6 +238,7 @@ pub(crate) enum Kind {
 pub(crate) type ClickHandler = Rc<dyn Fn(&Click, &mut EventCx)>;
 pub(crate) type DragHandler = Rc<dyn Fn(&Drag, &mut EventCx)>;
 pub(crate) type EventHandler = Rc<dyn Fn(&mut EventCx)>;
+pub(crate) type ScrollHandler = Rc<dyn Fn(&ScrollPosition, &mut EventCx)>;
 pub(crate) type ActionHandler = Rc<dyn Fn(&dyn Any, &mut EventCx)>;
 pub(crate) type CloseHandler = Rc<dyn Fn(CloseRequest, &mut EventCx) -> bool>;
 
@@ -263,6 +265,7 @@ pub struct Interaction {
     pub(crate) receives: Option<Rc<Receive>>,
     pub(crate) on_focus: Option<EventHandler>,
     pub(crate) on_blur: Option<EventHandler>,
+    pub(crate) on_scroll: Option<ScrollHandler>,
     pub(crate) on_close_request: Option<CloseHandler>,
     pub(crate) key_context: Option<Rc<str>>,
     pub(crate) actions: Vec<(TypeId, ActionHandler)>,
@@ -473,6 +476,10 @@ interact_methods! {
     fn gestures(recognizer: impl GestureRecognizer) => |on| on.gestures = Some(Rc::new(recognizer));
     fn on_focus(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_focus = Some(Rc::new(handler));
     fn on_blur(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_blur = Some(Rc::new(handler));
+    /// Tells where a [`scroll`](crate::scroll), [`collection`](crate::collection) or
+    /// [`text_area`](crate::text_area) is, once it is laid out and before it shows: at first and
+    /// whenever that changed, by scrolling or not. What the handler changes shows with it.
+    fn on_scroll(handler: impl Fn(&ScrollPosition, &mut EventCx) + 'static) => |on| on.on_scroll = Some(Rc::new(handler));
     /// Runs when the user asks to close the window or the dialog the element is in, or to quit
     /// the app. Returning false keeps it, as to ask first; [`EventCx::close`] or a handle such as
     /// [`EventCx::window_handle`], and [`EventCx::quit`] close it later.

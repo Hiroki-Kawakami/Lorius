@@ -59,7 +59,7 @@ pub use core::element::{
 };
 pub use core::events::{Click, CloseRequest, Drag, DragPhase};
 pub use core::flyout::Flyout;
-pub use core::focus::{Focusable, ItemHash, NodeHandle, ScrollTarget};
+pub use core::focus::{Focusable, NodeHandle};
 pub use core::geometry::{Insets, SafeArea, Sides};
 pub use core::items::{Items, Keyed, KeyedBy, KeyedItems, Position, keyed};
 pub use core::keymap::{Action, Keymap, keymap};
@@ -67,6 +67,7 @@ pub use core::language::language;
 pub use core::popover::{Placement, Popover, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};
 pub use core::scrollbar::Scrollbars;
+pub use core::scrolling::{ScrollAlign, ScrollPlace, ScrollPosition, ScrollTarget, ScrolledBy};
 pub use core::state::{Source, State, Subscriber, Subscribers, state};
 pub use core::style::{
     Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,

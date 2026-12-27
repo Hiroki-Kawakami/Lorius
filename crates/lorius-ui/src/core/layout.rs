@@ -11,9 +11,9 @@ use std::rc::Rc;
 use lorius_gfx::{Rect, Size};
 
 use crate::core::arrange::Children;
-use crate::core::focus::ScrollTarget;
 use crate::core::geometry::{Insets, RectExt};
 use crate::core::safe_area::Reach;
+use crate::core::scrolling::ScrolledBy;
 use crate::core::style::{Align, Direction, Edges, Justify, Layout};
 use crate::core::tree::{NodeKind, Tree};
 use crate::text::Shaper;
@@ -161,15 +161,14 @@ impl<'p> Pass<'p> {
     /// Moves scrollers and the focus as handles and keys asked, now that everything is placed.
     fn follow_requests(&mut self) {
         let requests = std::mem::take(&mut *self.tree.requests.scroll.borrow_mut());
-        for (handle, target) in requests {
-            if let Some(index) = handle.index() {
-                self.scroll_to(index, target);
-            }
+        for (handle, request) in requests {
+            self.follow_scroll_request(handle, request);
         }
+        self.go_on_scrolling();
         if let Some((collection, item)) = self.tree.focus_item.take()
             && self.tree.is_live(collection)
         {
-            self.scroll_to(collection, ScrollTarget::Index(item));
+            self.show_item(collection, item);
             if let NodeKind::Collection(node) = &self.tree.node(collection).kind
                 && let Some(&(_, built)) = node.built.get(&node.key(item))
             {
@@ -183,14 +182,14 @@ impl<'p> Pass<'p> {
             if self.tree.focus == Some(index) && self.tree.is_area(index) {
                 caret = true;
             } else {
-                self.reveal(index, false);
+                self.reveal(index, false, ScrolledBy::User);
             }
         }
         if caret && let Some(index) = self.tree.focused_field() {
             self.reveal_caret(index);
         }
         for index in std::mem::take(&mut self.tree.newly_selected) {
-            self.reveal(index, true);
+            self.reveal(index, true, ScrolledBy::User);
         }
     }
 

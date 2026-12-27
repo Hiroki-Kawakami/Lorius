@@ -188,7 +188,7 @@ fn only_what_is_near_is_built() {
         })
     });
     assert!(built.get() < 20, "{}", built.get());
-    for target in [ScrollTarget::Index(50_000), ScrollTarget::End] {
+    for target in [ScrollTarget::index(50_000), ScrollTarget::end()] {
         built.set(0);
         test.scroll_to(target);
         assert!(built.get() < 30, "{}", built.get());
@@ -206,7 +206,7 @@ fn nothing_is_built_in_vain_where_items_are_empty() {
 fn what_shows_moves_only_as_far_as_it_is_scrolled() {
     let mut test = show(uneven(0..2000), fitted);
     // So that all above is not measured.
-    test.scroll_to(ScrollTarget::Index(1000));
+    test.scroll_to(ScrollTarget::index(1000));
     let mut keys = 960..1040;
     for by in [-30.0, -45.0, -50.0, -48.0, -50.0, 20.0, -50.0, 50.0, -50.0] {
         let before = test.built(keys.clone());
@@ -232,7 +232,7 @@ fn what_shows_moves_only_as_far_as_it_is_scrolled() {
 #[test]
 fn the_start_is_reached_exactly() {
     let mut test = show(uneven(0..300), fitted);
-    test.scroll_to(ScrollTarget::Index(200));
+    test.scroll_to(ScrollTarget::index(200));
     for _ in 0..400 {
         test.scroll(-40.0);
     }
@@ -244,13 +244,13 @@ fn an_item_far_away_is_shown_whole() {
     let mut test = show(uneven(0..2000), fitted);
     test.scroll_to(ScrollTarget::key(1500));
     near(test.span(1500).1, 100.0);
-    test.scroll_to(ScrollTarget::Index(300));
+    test.scroll_to(ScrollTarget::index(300));
     near(test.span(300).0, 0.0);
-    test.scroll_to(ScrollTarget::Index(302));
+    test.scroll_to(ScrollTarget::index(302));
     assert!(test.span(302).1 <= 100.01);
-    test.scroll_to(ScrollTarget::End);
+    test.scroll_to(ScrollTarget::end());
     near(test.span(1999).1, 100.0);
-    test.scroll_to(ScrollTarget::Start);
+    test.scroll_to(ScrollTarget::start());
     assert_eq!(test.span(0).0, 0.0);
     test.scroll(1.0e9);
     near(test.span(1999).1, 100.0);
@@ -324,8 +324,8 @@ fn the_first_in_view_stays_as_the_width_changes() {
         };
         collection(keyed(items, |i| i.0), ListLayout::fitted_rows(), words)
     });
-    test.scroll_to(ScrollTarget::Index(100));
-    test.scroll_to(ScrollTarget::Index(50));
+    test.scroll_to(ScrollTarget::index(100));
+    test.scroll_to(ScrollTarget::index(50));
     near(test.span(50).0, 0.0);
     for width in [120.0, 300.0, 90.0, 200.0] {
         test.app.resize(width, 100.0);
@@ -378,7 +378,7 @@ fn the_end_is_shown_first_and_as_the_last_grows() {
 #[test]
 fn without_following_the_end_what_shows_stays_there() {
     let mut test = show(uneven(0..100), fitted);
-    test.scroll_to(ScrollTarget::End);
+    test.scroll_to(ScrollTarget::end());
     let at = test.span(99);
     test.set(uneven(0..120));
     assert_eq!(test.span(99), at);
@@ -404,8 +404,8 @@ fn bars_that_always_show_take_room_only_where_they_are_needed() {
 fn a_flick_goes_on_past_what_is_not_measured() {
     let far = |make: fn(Vec<Item>) -> Rc<Collection<i32>>, height: fn(&Item) -> f32| {
         let mut test = show(uneven(0..2000), make);
-        test.scroll_to(ScrollTarget::Index(1500));
-        test.scroll_to(ScrollTarget::Index(1000));
+        test.scroll_to(ScrollTarget::index(1500));
+        test.scroll_to(ScrollTarget::index(1000));
         test.app.find("'list'").flick(0.0, 80.0);
         test.app.advance(Duration::from_secs(3));
         let (first, at) = test.built(900..1010)[0];

@@ -560,7 +560,7 @@ pub(crate) struct CollectionNode {
     /// Whether it told that items share a key.
     pub(crate) told: bool,
     fitting: Option<Fitting>,
-    follows_end: bool,
+    pub(crate) follows_end: bool,
     placed: Option<Placed>,
     aim: Option<Aim>,
 }
@@ -586,12 +586,11 @@ impl Placed {
     }
 }
 
-/// An item to show that is where nothing is measured.
-#[derive(Debug, Clone, Copy)]
+/// An item to show, and where in the view.
+#[derive(Clone, Copy)]
 struct Aim {
     item: usize,
-    /// Show it at the end of the view instead of the start.
-    at_end: bool,
+    stays: Stays,
 }
 
 impl CollectionNode {
@@ -667,22 +666,35 @@ impl CollectionNode {
         found
     }
 
-    /// Has it show item `item` once it is placed again, if that is where nothing is measured.
-    /// `offset` is where it is scrolled to.
-    pub(crate) fn aim_at(&mut self, item: usize, offset: Point) -> bool {
+    /// Has it show item `item` once it is placed again, if its lines are measured. Without
+    /// `stays`, it does only if the item is where nothing is measured, at the end it comes in at
+    /// from `offset`, where it is scrolled to.
+    pub(crate) fn aim_at(&mut self, item: usize, stays: Option<Stays>, offset: Point) -> bool {
         let (Some(fitting), Some(placed)) = (&self.fitting, &self.placed) else {
             return false;
         };
         let extents = fitting.extents.borrow();
         let line = extents.line_of(item);
-        if item >= self.count || placed.measured.contains(&line) {
+        if item >= self.count || stays.is_none() && placed.measured.contains(&line) {
             return false;
         }
+        let is_after = extents.start(line) > f64::from(along(fitting.direction, offset));
+        let nearest = if is_after {
+            Stays::End
+        } else {
+            Stays::Start(0.0)
+        };
         self.aim = Some(Aim {
             item,
-            at_end: extents.start(line) > f64::from(along(fitting.direction, offset)),
+            stays: stays.unwrap_or(nearest),
         });
         true
+    }
+
+    /// Of `point`, what is along the way its lines follow each other.
+    pub(crate) fn along(&self, point: Point) -> f32 {
+        let direction = self.fitting.as_ref().map(|fitting| fitting.direction);
+        along(direction.unwrap_or(Direction::Column), point)
     }
 
     pub(crate) fn key(&self, index: usize) -> u64 {
@@ -1072,12 +1084,7 @@ impl Pass<'_> {
         let extents = shared.borrow();
         let lines = extents.len();
         let (base, stays) = if let Some(aim) = hold.aim {
-            let stays = if aim.at_end {
-                Stays::End
-            } else {
-                Stays::Start(0.0)
-            };
-            (extents.line_of(aim.item), stays)
+            (extents.line_of(aim.item), aim.stays)
         } else if hold.end {
             (lines, Stays::Last)
         } else {
@@ -1096,6 +1103,10 @@ impl Pass<'_> {
         let offset_in = |extents: &Extents| {
             let offset = match stays {
                 Stays::Start(by) => extents.start(base) - by,
+                Stays::Center => {
+                    let (start, end) = (extents.start(base), extents.end(base));
+                    start - (view - around - (end - start)).max(0.0) / 2.0
+                }
                 Stays::End => {
                     let end = extents.end(base) - (view - around);
                     end.min(extents.start(base))
@@ -1212,9 +1223,11 @@ impl Pass<'_> {
 
 /// What stays where it is in the view while lines are measured.
 #[derive(Clone, Copy)]
-enum Stays {
+pub(crate) enum Stays {
     /// The start of a line, this far after the start of the view.
     Start(f64),
+    /// The middle of a line, or its start where it is longer than the view.
+    Center,
     /// The end of a line, at the end of the view, or its start where it is longer than that.
     End,
     /// The end of the last line.

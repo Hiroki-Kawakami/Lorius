@@ -299,7 +299,7 @@ impl Component for Tall {
 
     fn view(&self, scroller: &NodeHandle, cx: &mut ViewCx) -> Element {
         if cx.read(&self.at_end) {
-            scroller.scroll_to(ScrollTarget::End);
+            scroller.scroll_to(ScrollTarget::end());
         }
         let list = |_: &mut ViewCx| {
             let lines = (0..30).map(|n| line(item(format!("Line {n}"))));

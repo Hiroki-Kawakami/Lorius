@@ -267,7 +267,7 @@ fn handles_scroll_and_focus_what_they_name() {
         column([
             button("End", move |_| {
                 growing.set(50);
-                scrolling.scroll_to(ScrollTarget::Index(49));
+                scrolling.scroll_to(ScrollTarget::index(49));
             }),
             button("Focus", move |_| focusing.focus()),
             collection(

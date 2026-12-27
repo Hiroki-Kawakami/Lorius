@@ -356,7 +356,7 @@ impl<T> Run<T> {
     }
 
     /// From 0 to 1.
-    fn progress(&self, now: Duration) -> f32 {
+    pub(crate) fn progress(&self, now: Duration) -> f32 {
         if self.is_over(now) {
             return 1.0;
         }

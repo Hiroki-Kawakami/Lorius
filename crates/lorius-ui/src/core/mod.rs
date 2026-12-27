@@ -34,6 +34,7 @@ pub(crate) mod redraw;
 pub(crate) mod safe_area;
 pub(crate) mod scroll;
 pub(crate) mod scrollbar;
+pub(crate) mod scrolling;
 #[cfg(feature = "automation")]
 pub(crate) mod semantics;
 pub(crate) mod state;

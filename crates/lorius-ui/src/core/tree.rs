@@ -41,6 +41,7 @@ use crate::core::popover::{Anchor, Form, PopoverNode};
 use crate::core::redraw::Redraw;
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
+use crate::core::scrolling::Scrolling;
 use crate::core::state::{ComponentId, Dirty, State, Subscriber, Uses, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
 use crate::files::work::FileWork;
@@ -495,6 +496,10 @@ pub(crate) struct Tree {
     pub(crate) text_selection: Option<TextSelection>,
     /// Nodes that became selected, for the scroller around each to show.
     pub(crate) newly_selected: Vec<usize>,
+    /// Those on their way to where the app asked for.
+    pub(crate) scrolling: Vec<Scrolling>,
+    /// Those with an `on_scroll` that may have to be told where they are.
+    pub(crate) placed_scrollers: Vec<usize>,
     pub(crate) carried: Option<Carried>,
     pub(crate) bars: Bars,
     /// When the caret last moved, which its blinking starts from.
@@ -586,6 +591,8 @@ impl Tree {
             selecting: None,
             text_selection: None,
             newly_selected: Vec::new(),
+            scrolling: Vec::new(),
+            placed_scrollers: Vec::new(),
             carried: None,
             bars: Bars::default(),
             caret_since: Duration::ZERO,
