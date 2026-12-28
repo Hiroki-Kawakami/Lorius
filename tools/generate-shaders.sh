@@ -19,7 +19,8 @@ compile() {
 compile -target metal -o "$work/generated/canvas.metal"
 compile -target spirv -fvk-invert-y -o "$work/canvas.spv"
 compile -target wgsl -o "$work/canvas.wgsl"
-for name in shape_vertex shape_fragment sprite_vertex sprite_fragment yuv_fragment; do
+for name in shape_vertex shape_fragment tile_vertex tile_fragment sprite_vertex sprite_fragment \
+    yuv_fragment; do
     compile -target hlsl -profile sm_5_0 -entry "$name" -stage "${name#*_}" \
         -o "$work/generated/$name.hlsl"
 done

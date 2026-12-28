@@ -7,29 +7,37 @@ mod area;
 mod instance;
 mod layer;
 mod parts;
+mod path;
 mod pixels;
 mod renderer;
+mod stroke;
 mod style;
+mod tiles;
 mod yuv;
 
 pub use area::Area;
 use instance::{
     BT601, BT709, BT2020, CR_APART, CR_FIRST, ClipInstance, DROP_SHADOW, FULL_RANGE,
     GradientInstance, INNER_SHADOW, LEFT, MASK, NONE, OPAQUE, PREMULTIPLIED, SHAPE, STRAIGHT,
-    ShapeInstance, SpriteInstance, TOP, UNFILTERED, WIDE,
+    ShapeInstance, SpriteInstance, TOP, TileInstance, UNFILTERED, WIDE,
 };
 pub use layer::Layer;
 pub use parts::{Clip, Position};
+pub use path::Path;
 use pixels::{intersection, is_empty, radii, snap, thinned, union};
 pub use renderer::Renderer;
+pub use stroke::{Cap, Join, Stroke};
+use stroke::{LONGEST_POINT, Outliner, dashes};
 pub use style::{
     Alpha, Border, Fill, Filter, ImageStyle, LayerPlace, LayerStyle, LinearGradient, Shadow, Shape,
 };
+use tiles::{Edge, Tiler};
 pub use yuv::{Chroma, ChromaSiting, Yuv, YuvMatrix, YuvRange, YuvTextures};
 
 use crate::{Color, Corners, Point, Rect, Texture, TextureFormat};
 
-/// What to draw, back to front, in points. Edges are moved to the nearest physical pixel.
+/// What to draw, back to front, in points. Edges are moved to the nearest physical pixel, but
+/// for those of paths.
 pub struct Canvas {
     scale: f32,
     clips: Vec<ClipInstance>,
@@ -38,6 +46,9 @@ pub struct Canvas {
     shapes: Vec<ShapeInstance>,
     gradients: Vec<GradientInstance>,
     sprites: Vec<SpriteInstance>,
+    tiles: Vec<TileInstance>,
+    /// Of the tiles, those of each together.
+    edges: Vec<Edge>,
     batches: Vec<Batch>,
     clip: CurrentClip,
     /// The clip of another canvas that this is a part for.
@@ -74,6 +85,7 @@ struct Batch {
 #[derive(Clone)]
 enum BatchKind {
     Shapes,
+    Tiles,
     Sprites(Texture),
     Yuv(Box<YuvTextures>),
     Layer(Layer),
@@ -90,6 +102,8 @@ impl Canvas {
             shapes: Vec::new(),
             gradients: Vec::new(),
             sprites: Vec::new(),
+            tiles: Vec::new(),
+            edges: Vec::new(),
             batches: Vec::new(),
             clip: CurrentClip::default(),
             outer: CurrentClip::default(),
@@ -113,11 +127,11 @@ impl Canvas {
         if self.hidden(snapped.rect) {
             return;
         }
-        let (fill, fill_gradient) = self.fill(&shape.fill, snapped.rect, snapped.thickness);
+        let (fill, fill_gradient) = self.paint(&shape.fill, snapped.rect, snapped.thickness);
         let (mut border, mut border_gradient, mut border_width) = ([0.0; 4], NONE, 0.0);
         if let Some(line) = shape.border.filter(|b| b.width > 0.0) {
             let width = line.width * self.scale;
-            (border, border_gradient) = self.fill(&line.fill, snapped.rect, width.min(1.0));
+            (border, border_gradient) = self.paint(&line.fill, snapped.rect, width.min(1.0));
             border_width = width.max(1.0);
         }
         self.push_shape(ShapeInstance {
@@ -129,6 +143,113 @@ impl Canvas {
             border_width,
             ..self.instance(snapped.rect, SHAPE)
         });
+    }
+
+    /// What the lines of `path` go around. One that is not closed counts as going straight back
+    /// to its start.
+    pub fn fill(&mut self, path: &Path, fill: impl Into<Fill>) {
+        let is_even_odd = path.is_even_odd();
+        self.draw_path(path, 0.0, is_even_odd, &fill.into(), 1.0, |scale, tiler| {
+            for line in path.polylines(scale) {
+                let points: Vec<_> = line.points.iter().map(|vertex| vertex.at).collect();
+                tiler.outline(&points);
+            }
+        });
+    }
+
+    /// The lines of `path`. Where they cross, what shines through is not drawn twice.
+    pub fn stroke(&mut self, path: &Path, stroke: &Stroke, fill: impl Into<Fill>) {
+        let thickness = stroke.width * self.scale;
+        if thickness.is_nan() || thickness <= 0.0 || thickness.is_infinite() {
+            return;
+        }
+        let width = thickness.max(1.0);
+        let reach = width / 2.0 * LONGEST_POINT;
+        self.draw_path(
+            path,
+            reach,
+            false,
+            &fill.into(),
+            thickness,
+            |scale, tiler| {
+                let mut add = |points: &[[f32; 2]]| tiler.outline(points);
+                let mut outliner = Outliner::new(width, stroke, &mut add);
+                let dashes = dashes(stroke, scale);
+                for line in path.polylines(scale) {
+                    match &dashes {
+                        Some((dashes, offset)) => outliner.dashed(&line, dashes, *offset),
+                        None => outliner.line(&line),
+                    }
+                }
+            },
+        );
+    }
+
+    /// Fills what `outline` gives the tiler, which is no further than `reach` pixels from `path`.
+    fn draw_path(
+        &mut self,
+        path: &Path,
+        reach: f32,
+        is_even_odd: bool,
+        fill: &Fill,
+        thickness: f32,
+        outline: impl FnOnce(f32, &mut Tiler),
+    ) {
+        let Some(around) = path.reach() else {
+            return;
+        };
+        let [left, top, right, bottom] = around.map(|side| side * self.scale);
+        let reached = [
+            left - reach,
+            top - reach,
+            right - left + 2.0 * reach,
+            bottom - top + 2.0 * reach,
+        ];
+        if self.hidden(reached) {
+            return;
+        }
+        let mut tiler = Tiler::new(self.clip.bounds);
+        outline(self.scale, &mut tiler);
+
+        let gradients = self.gradients.len();
+        let rect = match fill {
+            Fill::Solid(_) => Rect::default(),
+            Fill::Linear(_) => path.box_of_gradients(),
+        };
+        let corner = [rect.x * self.scale, rect.y * self.scale];
+        // A line straight across or down has no size one way.
+        let [width, height] = [rect.width, rect.height].map(|side| (side * self.scale).max(1.0));
+        let (fill, fill_gradient) =
+            self.paint(fill, [corner[0], corner[1], width, height], thickness);
+        let covers = |winding: i32| match is_even_odd {
+            true => winding % 2 != 0,
+            false => winding != 0,
+        };
+        let before = self.tiles.len();
+        let clip = self.clip.index;
+        let tiles = &mut self.tiles;
+        tiler.finish(&mut self.edges, covers, |tile| {
+            let [x, y, ..] = tile.rect;
+            tiles.push(TileInstance {
+                rect: tile.rect,
+                fill,
+                from: [x - corner[0], y - corner[1]],
+                fill_gradient,
+                clip,
+                first_edge: tile.first,
+                edge_count: tile.count,
+                winding: tile.winding,
+                is_even_odd: is_even_odd.into(),
+            });
+        });
+        if self.tiles.len() == before {
+            self.gradients.truncate(gradients);
+            return;
+        }
+        let rects = self.tiles[before..].iter().map(|tile| tile.rect);
+        let around = rects.reduce(union).unwrap_or_default();
+        let count = (self.tiles.len() - before) as u32;
+        self.add_items(BatchKind::Tiles, before as u32, count, around);
     }
 
     /// The shadow a box casts on what is behind it. It is drawn under the box too, and shows
@@ -346,7 +467,7 @@ impl Canvas {
     }
 
     /// The color of `fill`, or else the index of its gradient.
-    fn fill(&mut self, fill: &Fill, rect: [f32; 4], thickness: f32) -> ([f32; 4], u32) {
+    fn paint(&mut self, fill: &Fill, rect: [f32; 4], thickness: f32) -> ([f32; 4], u32) {
         let gradient = match fill {
             Fill::Solid(color) => return (premultiplied(thinned(*color, thickness)), NONE),
             Fill::Linear(gradient) => gradient,
@@ -366,17 +487,26 @@ impl Canvas {
     }
 
     fn push_shape(&mut self, instance: ShapeInstance) {
-        let reach = self.reaches(instance.rect);
         self.shapes.push(instance);
+        let first = self.shapes.len() as u32 - 1;
+        self.add_items(BatchKind::Shapes, first, 1, instance.rect);
+    }
+
+    /// Notes `count` shapes or tiles from `first` on, which are the last and reach `rect`.
+    fn add_items(&mut self, kind: BatchKind, first: u32, count: u32, rect: [f32; 4]) {
+        let reach = self.reaches(rect);
         match self.batches.last_mut() {
-            Some(batch) if !self.is_cut && matches!(batch.kind, BatchKind::Shapes) => {
-                batch.count += 1;
+            Some(batch)
+                if !self.is_cut
+                    && std::mem::discriminant(&batch.kind) == std::mem::discriminant(&kind) =>
+            {
+                batch.count += count;
                 batch.reach = union(batch.reach, reach);
             }
             _ => self.batches.push(Batch {
-                kind: BatchKind::Shapes,
-                first: self.shapes.len() as u32 - 1,
-                count: 1,
+                kind,
+                first,
+                count,
                 reach,
             }),
         }

@@ -1,6 +1,6 @@
 # lorius-gfx
 
-2D drawing on the GPU, with the same result on every platform. It draws boxes, shadows, images and masks given a color. It knows nothing of windows, layout or text: glyphs come to it as masks, and what a control looks like is up to its user. It uses Metal on macOS and Direct3D 11 on Windows.
+2D drawing on the GPU, with the same result on every platform. It draws boxes, lines and curves, shadows, images and masks given a color. It knows nothing of windows, layout or text: glyphs come to it as masks, and what a control looks like is up to its user. It uses Metal on macOS and Direct3D 11 on Windows.
 
 ## Drawing
 
@@ -34,7 +34,7 @@ commands.commit_and_wait()?;
 
 ### Coordinates
 
-Rects are in points, y downward, and `Canvas::new` takes the physical pixels per point. Edges of boxes, images and clips move to the nearest pixel, so they are sharp at any scale. Radii, blurs and shadow offsets are not rounded.
+Rects are in points, y downward, and `Canvas::new` takes the physical pixels per point. Edges of boxes, images and clips move to the nearest pixel, so they are sharp at any scale. Radii, blurs, shadow offsets and paths are not rounded.
 
 ### Colors
 
@@ -51,6 +51,35 @@ Colors are sRGB-encoded and blend as encoded, as in browsers and design tools. T
 ### Thin lines
 
 A border, or a side of a box, thinner than a pixel is drawn a whole pixel wide, so it looks the same on all sides wherever it lies, and its alpha is multiplied by `width ^ n`, with the width in pixels. `n` goes from 1 for black to 0.7 for white by the color's lightness. In proportion (`n = 1`), light lines would come out too faint, because encoded colors do not add up as light does. For half a pixel, black gets 0.5 and white 0.62.
+
+A line of a path is drawn so too, wherever it lies between pixels.
+
+### Lines and curves
+
+```rust
+let line = Path::smooth(points);
+let below = line.clone().line_to(right).line_to(left).close();
+canvas.fill(&below.gradient_box(chart), shade);
+canvas.stroke(&line, &Stroke::width(2.0).cap(Cap::Round), blue);
+```
+
+A `Path` is made of `Path::from` a point with `line_to`, `quad_to`, `curve_to`, `arc_to` and `close`, or of these:
+
+| | |
+|---|---|
+| `Path::lines` | straight from each point to the next |
+| `Path::smooth` | a curve through points that go from left to right, as in a graph. It does not go above or below the two points it is between |
+| `Path::arc` | part of a circle, between two angles in degrees clockwise from upward |
+
+- `move_to` begins another line in the same path, and `with` adds those of another path.
+- `fill` colors what the lines go around. A line within another makes a hole if it goes the other way around, or whichever way with `even_odd`.
+- `stroke` colors the lines, as wide as its `Stroke` tells, with its `cap` at the ends, `join` at the corners, and `dashes`. A line that crosses itself does not show through there.
+- Gradients run over the box around the path, without the width of the line. With `gradient_box` they run over a box of one's own, so colors stay where they are as the path changes.
+- Paths are not moved to whole pixels: a curve would come out uneven, and move in steps. A box is the sharper choice for a line straight across or down.
+- `contains` tells whether filling a path covers a point, and `distance` how far a point is from its lines, to find what the pointer is on.
+- Where two edges of the same path share a pixel, as in the tip of a sharp corner of a thin line, it can come out up to that much stronger.
+
+The GPU finds how much of each pixel a path covers, from the edges in the same square of 16 pixels. What is outside the clips takes no time there. Many thousands of points close together take more: of a long recording, draw the highest and the lowest of what falls on each pixel.
 
 ### Shadows
 

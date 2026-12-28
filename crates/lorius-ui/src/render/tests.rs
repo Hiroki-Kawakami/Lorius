@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use lorius_gfx::{Alpha, Color, Point, Rect, Shape, TextureFormat};
+use lorius_gfx::{Alpha, Color, Path, Point, Rect, Shape, Stroke, TextureFormat};
 
 use crate::automation::{TestApp, open};
 use crate::platform::WindowId;
@@ -212,6 +212,33 @@ fn a_picture_that_was_refused_is_not_lost() {
     }
     test.app.platform().refuse_pictures(0);
     test.frames(2);
+}
+
+#[test]
+fn lines_and_curves_show_as_when_all_is_drawn() {
+    let mut test = show(|value, _| {
+        let curve = canvas(move |painter, size| {
+            let points = (0..6).map(|i| Point {
+                x: i as f32 * size.width / 5.0,
+                y: ((i * 7 + value * i) % 10) as f32 * size.height / 10.0,
+            });
+            let path = Path::smooth(points);
+            painter.fill(&path, RED.alpha(0.3));
+            painter.stroke(&path, &Stroke::width(2.0), BLUE);
+        });
+        let turned = curve.clone().size(40.0, 20.0);
+        column([
+            curve.size(80.0, 30.0).into_element(),
+            going(),
+            transformed(turned).rotate(30.0).scale(1.5).into_element(),
+        ])
+        .into_element()
+    });
+    test.frames(3);
+    for value in [1, 2, 0] {
+        test.set(value);
+        test.frames(2);
+    }
 }
 
 #[test]

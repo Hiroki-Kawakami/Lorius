@@ -3,8 +3,8 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-//! 2D drawing on the GPU: a [`Canvas`] lists shapes, shadows and images, and a [`Renderer`]
-//! draws it into a texture. The layer below it, for shaders of one's own, is [`gpu`].
+//! 2D drawing on the GPU: a [`Canvas`] lists shapes, paths, shadows and images, and a
+//! [`Renderer`] draws it into a texture. The layer below it, for shaders of one's own, is [`gpu`].
 
 #[cfg(not(any(target_os = "macos", windows)))]
 compile_error!("Lorius runs on macOS and Windows only");
@@ -17,9 +17,9 @@ pub mod gpu;
 pub mod os;
 
 pub use canvas::{
-    Alpha, Area, Border, Canvas, Chroma, ChromaSiting, Clip, Fill, Filter, ImageStyle, Layer,
-    LayerPlace, LayerStyle, LinearGradient, Position, Renderer, Shadow, Shape, Yuv, YuvMatrix,
-    YuvRange, YuvTextures,
+    Alpha, Area, Border, Canvas, Cap, Chroma, ChromaSiting, Clip, Fill, Filter, ImageStyle, Join,
+    Layer, LayerPlace, LayerStyle, LinearGradient, Path, Position, Renderer, Shadow, Shape, Stroke,
+    Yuv, YuvMatrix, YuvRange, YuvTextures,
 };
 pub use color::Color;
 pub use error::{Error, Result};

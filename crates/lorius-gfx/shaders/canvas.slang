@@ -83,11 +83,30 @@ struct Sprite
     float turn;
 };
 
+// A part of a path that is filled.
+struct Tile
+{
+    float4 rect;
+    float4 fill;
+    // The top left, from that of the box gradients run over.
+    float2 from;
+    uint fill_gradient;
+    uint clip;
+    uint first_edge;
+    uint edge_count;
+    // How often the path goes around the top left.
+    int winding;
+    uint is_even_odd;
+};
+
 [[vk::binding(0)]] ConstantBuffer<Target> target : register(b0);
 [[vk::binding(1)]] StructuredBuffer<Clip> clips : register(t1);
 [[vk::binding(2)]] StructuredBuffer<Shape> shapes : register(t2);
 [[vk::binding(3)]] StructuredBuffer<Gradient> gradients : register(t3);
 [[vk::binding(4)]] StructuredBuffer<Sprite> sprites : register(t4);
+[[vk::binding(5)]] StructuredBuffer<Tile> tiles : register(t5);
+// From one point to another, from the top left of the tile.
+[[vk::binding(6)]] StructuredBuffer<float4> edges : register(t6);
 [[vk::binding(8)]] Texture2D<float4> image : register(t8);
 [[vk::binding(9)]] Texture2D<float4> chroma : register(t9);
 [[vk::binding(10)]] Texture2D<float4> chroma_apart : register(t10);
@@ -242,6 +261,67 @@ float4 shape_fragment(ShapeVertex v) : SV_Target
         color = border + color * (1.0 - border.a);
     }
     return color * coverage(p, half_size, s.radii) * clipped;
+}
+
+[shader("vertex")]
+ShapeVertex tile_vertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint index = target.first + instance;
+    float4 rect = tiles[index].rect;
+    float2 local = float2(vertex & 1, vertex >> 1) * rect.zw;
+    ShapeVertex result;
+    result.position = on_target(rect.xy + local);
+    result.local = local;
+    result.index = index;
+    return result;
+}
+
+// The integral of saturate from 0 to x.
+float saturated_up_to(float x)
+{
+    float inside = saturate(x);
+    return 0.5 * inside * inside + max(x - 1.0, 0.0);
+}
+
+// How much of the pixel is right of the edge, whose ends are from the pixel's top left; below 0
+// for one that goes up.
+float right_of(float4 edge)
+{
+    float top = saturate(edge.y);
+    float height = saturate(edge.w) - top;
+    if (height == 0.0)
+    {
+        return 0.0;
+    }
+    float slope = (edge.z - edge.x) / (edge.w - edge.y);
+    float x = edge.x + (top - edge.y) * slope;
+    float across = height * slope;
+    // The difference of the integrals would be lost in rounding for one that is almost upright.
+    float left = abs(across) < 1e-2
+        ? saturate(x + 0.5 * across)
+        : (saturated_up_to(x + across) - saturated_up_to(x)) / across;
+    return height * (1.0 - left);
+}
+
+[shader("fragment")]
+float4 tile_fragment(ShapeVertex v) : SV_Target
+{
+    Tile tile = tiles[v.index];
+    float2 pixel = v.local - 0.5;
+    float winding = float(tile.winding);
+    for (uint i = 0; i < tile.edge_count; i++)
+    {
+        winding += right_of(edges[tile.first_edge + i] - pixel.xyxy);
+    }
+    float covered = tile.is_even_odd != 0
+        ? abs(winding - 2.0 * round(winding * 0.5))
+        : saturate(abs(winding));
+    float4 color = tile.fill;
+    if (tile.fill_gradient != NONE)
+    {
+        color = gradient_color(tile.fill_gradient, tile.from + v.local);
+    }
+    return color * covered * clip_coverage(v.position.xy, tile.clip);
 }
 
 struct SpriteVertex

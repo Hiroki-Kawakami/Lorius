@@ -7,8 +7,9 @@
 
 use std::ops::{Range, Sub};
 
-use super::instance::{Plain, bytes};
+use super::instance::{Plain, TileInstance, bytes};
 use super::pixels::{around_turned, intersection, union};
+use super::tiles::Edge;
 use super::{Area, Batch, BatchKind, Canvas, CurrentClip, NONE};
 use crate::{Chroma, YuvTextures};
 
@@ -22,6 +23,8 @@ pub struct Position {
     shapes: u32,
     gradients: u32,
     sprites: u32,
+    tiles: u32,
+    edges: u32,
     batches: u32,
 }
 
@@ -32,6 +35,8 @@ impl Position {
             shapes: both(self.shapes, other.shapes),
             gradients: both(self.gradients, other.gradients),
             sprites: both(self.sprites, other.sprites),
+            tiles: both(self.tiles, other.tiles),
+            edges: both(self.edges, other.edges),
             batches: both(self.batches, other.batches),
         }
     }
@@ -99,6 +104,8 @@ impl Canvas {
         empty(&mut self.shapes);
         empty(&mut self.gradients);
         empty(&mut self.sprites);
+        empty(&mut self.tiles);
+        empty(&mut self.edges);
         empty(&mut self.batches);
         self.clip = CurrentClip::default();
         self.outer = CurrentClip::default();
@@ -131,6 +138,8 @@ impl Canvas {
             shapes: self.shapes.len() as u32,
             gradients: self.gradients.len() as u32,
             sprites: self.sprites.len() as u32,
+            tiles: self.tiles.len() as u32,
+            edges: self.edges.len() as u32,
             batches: self.batches.len() as u32,
         }
     }
@@ -212,10 +221,21 @@ impl Canvas {
             s.clip = clip(s.clip);
             s
         }));
+        let edges = range(from.edges, part.end.edges);
+        self.edges.extend_from_slice(&other.edges[edges]);
+        let tiles = range(from.tiles, part.end.tiles);
+        self.tiles.extend(other.tiles[tiles].iter().map(|t| {
+            let mut t = *t;
+            t.clip = clip(t.clip);
+            t.fill_gradient = gradient(t.fill_gradient);
+            t.first_edge = t.first_edge - from.edges + to.edges;
+            t
+        }));
         let batches = range(from.batches, part.end.batches);
         for batch in &other.batches[batches] {
             let first = match batch.kind {
                 BatchKind::Shapes => batch.first - from.shapes + to.shapes,
+                BatchKind::Tiles => batch.first - from.tiles + to.tiles,
                 _ => batch.first - from.sprites + to.sprites,
             };
             self.batches.push(Batch {
@@ -263,12 +283,21 @@ impl Canvas {
             *to = *s;
             to.clip = clip(s.clip);
         }
+        let begin = at.edges as usize;
+        self.edges[begin..begin + part.edges.len()].copy_from_slice(&part.edges);
+        for (to, t) in self.tiles[at.tiles as usize..].iter_mut().zip(&part.tiles) {
+            *to = *t;
+            to.clip = clip(t.clip);
+            to.fill_gradient = gradient(t.fill_gradient);
+            to.first_edge = t.first_edge + at.edges;
+        }
         for (to, batch) in self.batches[at.batches as usize..]
             .iter_mut()
             .zip(&part.batches)
         {
             let first = match batch.kind {
                 BatchKind::Shapes => batch.first + at.shapes,
+                BatchKind::Tiles => batch.first + at.tiles,
                 _ => batch.first + at.sprites,
             };
             *to = Batch {
@@ -295,6 +324,7 @@ impl Canvas {
     pub(super) fn reach_of(&self, kind: &BatchKind, at: usize) -> [f32; 4] {
         let (rect, clip) = match kind {
             BatchKind::Shapes => (self.shapes[at].rect, self.shapes[at].clip),
+            BatchKind::Tiles => (self.tiles[at].rect, self.tiles[at].clip),
             _ => {
                 let sprite = &self.sprites[at];
                 (around_turned(sprite.rect, sprite.turn), sprite.clip)
@@ -304,6 +334,10 @@ impl Canvas {
             Some(bounds) => intersection(bounds, rect),
             None => rect,
         }
+    }
+
+    pub(super) fn edges_of(&self, tile: &TileInstance) -> &[Edge] {
+        &self.edges[range(tile.first_edge, tile.first_edge + tile.edge_count)]
     }
 
     fn same_gradient(&self, index: u32, before: &Canvas, other: u32) -> bool {
@@ -327,6 +361,18 @@ impl Canvas {
                     shape.clip = 0;
                     shape.fill_gradient = 0;
                     shape.border_gradient = 0;
+                }
+                return same && same_bytes(&a, &b);
+            }
+            (BatchKind::Tiles, BatchKind::Tiles) => {
+                let (mut a, mut b) = (self.tiles[at], before.tiles[from]);
+                let same = self.same_clip(a.clip, before, b.clip)
+                    && self.same_gradient(a.fill_gradient, before, b.fill_gradient)
+                    && self.edges_of(&a) == before.edges_of(&b);
+                for tile in [&mut a, &mut b] {
+                    tile.clip = 0;
+                    tile.fill_gradient = 0;
+                    tile.first_edge = 0;
                 }
                 return same && same_bytes(&a, &b);
             }
@@ -386,7 +432,10 @@ impl Canvas {
 
     /// Whether both draw the same, but for what textures hold.
     pub(super) fn is_like(&self, other: &Canvas) -> bool {
-        let count = |canvas: &Canvas| (canvas.shapes.len(), canvas.sprites.len());
+        let count = |canvas: &Canvas| {
+            let (shapes, tiles) = (canvas.shapes.len(), canvas.tiles.len());
+            (shapes, tiles, canvas.sprites.len())
+        };
         let mut both = items_of(&self.batches).zip(items_of(&other.batches));
         self.scale == other.scale
             && count(self) == count(other)

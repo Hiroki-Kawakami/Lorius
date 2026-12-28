@@ -41,6 +41,9 @@ unsafe impl Plain for ClipInstance {}
 unsafe impl Plain for ShapeInstance {}
 unsafe impl Plain for GradientInstance {}
 unsafe impl Plain for SpriteInstance {}
+unsafe impl Plain for TileInstance {}
+/// An edge of a tile.
+unsafe impl Plain for [f32; 4] {}
 
 pub(super) fn bytes<T: Plain>(items: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), size_of_val(items)) }
@@ -100,4 +103,18 @@ pub(super) struct SpriteInstance {
     pub(super) kind: u32,
     pub(super) level: f32,
     pub(super) turn: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct TileInstance {
+    pub(super) rect: [f32; 4],
+    pub(super) fill: [f32; 4],
+    pub(super) from: [f32; 2],
+    pub(super) fill_gradient: u32,
+    pub(super) clip: u32,
+    pub(super) first_edge: u32,
+    pub(super) edge_count: u32,
+    pub(super) winding: i32,
+    pub(super) is_even_odd: u32,
 }

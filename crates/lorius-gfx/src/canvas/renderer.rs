@@ -7,10 +7,11 @@ use std::sync::{Mutex, PoisonError};
 
 use super::instance::{
     ClipInstance, GradientInstance, Plain, SHAPE, ShapeInstance, SpriteInstance, TargetConstants,
-    bytes,
+    TileInstance, bytes,
 };
 use super::parts::empty;
 use super::pixels::{intersection, is_empty};
+use super::tiles::Edge;
 use super::{Area, BatchKind, Canvas, Chroma, Layer, NONE, premultiplied};
 use crate::gpu::{Buffer, Commands, Device, Pipeline, ShaderSource, Texture, TextureFormat};
 use crate::{Color, Result};
@@ -19,6 +20,8 @@ const CLIPS: usize = 1;
 const SHAPES: usize = 2;
 const GRADIENTS: usize = 3;
 const SPRITES: usize = 4;
+const TILES: usize = 5;
+const EDGES: usize = 6;
 const IMAGE: usize = 8;
 const CHROMA: usize = 9;
 const CHROMA_APART: usize = 10;
@@ -33,6 +36,11 @@ const SHADER: ShaderSource = ShaderSource::new()
         (
             "shape_fragment",
             include_str!("../generated/shape_fragment.hlsl"),
+        ),
+        ("tile_vertex", include_str!("../generated/tile_vertex.hlsl")),
+        (
+            "tile_fragment",
+            include_str!("../generated/tile_fragment.hlsl"),
         ),
         (
             "sprite_vertex",
@@ -54,6 +62,7 @@ pub struct Renderer {
     shapes: Pipeline,
     /// Puts boxes in the place of what is there.
     clearing: Pipeline,
+    tiles: Pipeline,
     sprites: Pipeline,
     yuv: Pipeline,
     /// Those not in use, for their room.
@@ -67,9 +76,13 @@ struct Pack {
     shapes: Vec<ShapeInstance>,
     gradients: Vec<GradientInstance>,
     sprites: Vec<SpriteInstance>,
+    tiles: Vec<TileInstance>,
+    edges: Vec<Edge>,
     draws: Vec<Draw>,
     /// Where each clip of the canvas went.
     moved: Vec<u32>,
+    /// The last gradient of the canvas and where it went: the tiles of a path share one.
+    last_gradient: Option<(u32, u32)>,
 }
 
 struct Draw {
@@ -93,6 +106,9 @@ impl Pack {
         empty(&mut self.shapes);
         empty(&mut self.gradients);
         empty(&mut self.sprites);
+        empty(&mut self.tiles);
+        empty(&mut self.edges);
+        self.last_gradient = None;
         empty(&mut self.draws);
         empty(&mut self.moved);
         self.moved.resize(canvas.clips.len(), NONE);
@@ -119,8 +135,15 @@ impl Pack {
         if index == NONE {
             return NONE;
         }
+        if let Some((last, new)) = self.last_gradient
+            && last == index
+        {
+            return new;
+        }
         self.gradients.push(canvas.gradients[index as usize]);
-        self.gradients.len() as u32 - 1
+        let new = self.gradients.len() as u32 - 1;
+        self.last_gradient = Some((index, new));
+        new
     }
 
     /// Adds what shows in `rect` of `canvas`, or all, moved by `by`.
@@ -145,6 +168,17 @@ impl Pack {
                         self.shapes.push(shape);
                         self.shapes.len() - 1
                     }
+                    BatchKind::Tiles => {
+                        let mut tile = canvas.tiles[at];
+                        let edges = canvas.edges_of(&tile);
+                        tile.first_edge = self.edges.len() as u32;
+                        self.edges.extend_from_slice(edges);
+                        shift(&mut tile.rect, by);
+                        tile.clip = self.clip(canvas, tile.clip, by);
+                        tile.fill_gradient = self.gradient(canvas, tile.fill_gradient);
+                        self.tiles.push(tile);
+                        self.tiles.len() - 1
+                    }
                     _ => {
                         let mut sprite = canvas.sprites[at];
                         shift(&mut sprite.rect, by);
@@ -166,6 +200,7 @@ impl Pack {
             let kinds = (&canvas.batches[before].kind, &canvas.batches[index].kind);
             let alike = match kinds {
                 (BatchKind::Shapes, BatchKind::Shapes) => true,
+                (BatchKind::Tiles, BatchKind::Tiles) => true,
                 (BatchKind::Sprites(a), BatchKind::Sprites(b)) => a.is_same(b),
                 _ => false,
             };
@@ -211,6 +246,7 @@ impl Renderer {
             device: device.clone(),
             shapes: device.pipeline(&SHADER, "shape_vertex", "shape_fragment")?,
             clearing: device.replacing_pipeline(&SHADER, "shape_vertex", "shape_fragment")?,
+            tiles: device.pipeline(&SHADER, "tile_vertex", "tile_fragment")?,
             sprites: device.pipeline(&SHADER, "sprite_vertex", "sprite_fragment")?,
             yuv: device.pipeline(&SHADER, "sprite_vertex", "yuv_fragment")?,
             packs: Mutex::default(),
@@ -316,12 +352,16 @@ impl Renderer {
         let shapes = self.buffer(&pack.shapes)?;
         let gradients = self.buffer(&pack.gradients)?;
         let sprites = self.buffer(&pack.sprites)?;
+        let tiles = self.buffer(&pack.tiles)?;
+        let edges = self.buffer(&pack.edges)?;
 
         let mut pass = commands.render_pass(target, clear)?;
         pass.set_buffer(CLIPS, &clips);
         pass.set_buffer(SHAPES, &shapes);
         pass.set_buffer(GRADIENTS, &gradients);
         pass.set_buffer(SPRITES, &sprites);
+        pass.set_buffer(TILES, &tiles);
+        pass.set_buffer(EDGES, &edges);
         for draw in &pack.draws {
             let index = match draw.what {
                 What::Within([x, y, width, height]) => {
@@ -334,6 +374,7 @@ impl Renderer {
             match index.map(|index| &canvas.batches[index].kind) {
                 None => pass.set_pipeline(&self.clearing),
                 Some(BatchKind::Shapes) => pass.set_pipeline(&self.shapes),
+                Some(BatchKind::Tiles) => pass.set_pipeline(&self.tiles),
                 Some(BatchKind::Sprites(texture)) => {
                     pass.set_pipeline(&self.sprites);
                     pass.set_texture(IMAGE, texture);

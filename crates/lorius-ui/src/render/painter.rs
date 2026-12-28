@@ -7,8 +7,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use lorius_gfx::{
-    Alpha, Border, Canvas, Color, Corners, Device, Filter, ImageStyle, Point, Rect, Shadow, Shape,
-    Size, Texture,
+    Alpha, Border, Canvas, Color, Corners, Device, Fill, Filter, ImageStyle, Path, Point, Rect,
+    Shadow, Shape, Size, Stroke, Texture,
 };
 
 use super::picture::Log;
@@ -84,6 +84,19 @@ impl Painter<'_> {
             }),
         };
         self.canvas.shape(self.moved(rect), &shape);
+    }
+
+    /// What the lines of `path` go around.
+    pub fn fill(&mut self, path: &Path, fill: impl Into<Fill>) {
+        let fill = fill.into().fade(self.opacity);
+        self.canvas.fill(&path.clone().moved(self.origin), fill);
+    }
+
+    /// The lines of `path`. Where they cross, what shines through is not drawn twice.
+    pub fn stroke(&mut self, path: &Path, stroke: &Stroke, fill: impl Into<Fill>) {
+        let fill = fill.into().fade(self.opacity);
+        let path = path.clone().moved(self.origin);
+        self.canvas.stroke(&path, stroke, fill);
     }
 
     /// The shadow a box casts on what is behind it, drawn under the box too.
@@ -285,7 +298,7 @@ impl Painter<'_> {
         }
     }
 
-    fn fill(&mut self, rect: Rect, color: Color) {
+    fn block(&mut self, rect: Rect, color: Color) {
         let shape = Shape {
             fill: color.into(),
             ..Shape::default()
@@ -300,7 +313,7 @@ impl Painter<'_> {
                 continue;
             };
             for mark in lines.marks(span.range.clone()) {
-                self.fill(mark.rect.moved(origin), color);
+                self.block(mark.rect.moved(origin), color);
             }
         }
     }
@@ -339,7 +352,7 @@ impl Painter<'_> {
             width: mark.rect.width,
             height: RULE,
         };
-        self.fill(rect, color);
+        self.block(rect, color);
     }
 
     /// `icon` as large as fits `rect`, in the middle of it.

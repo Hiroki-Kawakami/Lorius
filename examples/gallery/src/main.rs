@@ -10,7 +10,9 @@ use std::rc::Rc;
 use lorius::gesture::{
     GestureCx, GestureRecognizer, Input, PointerPhase, Response, Wants, WheelUse,
 };
-use lorius::gfx::{Alpha, Border, Color, Corners, LinearGradient, Point, Rect, Shape, Size};
+use lorius::gfx::{
+    Alpha, Border, Cap, Color, Corners, LinearGradient, Path, Point, Rect, Shape, Size, Stroke,
+};
 use lorius::*;
 
 const TITLE_BAR: f32 = 44.0;
@@ -372,6 +374,7 @@ impl Gallery {
                 .radius(6.0)
                 .border(1.0, colors.line)
                 .clip(),
+            canvas(move |painter, size| draw_graph(painter, size, colors)).height(96.0),
             heading("Gestures", colors),
             row([self.map(s, colors, cx), self.cube(s, colors, cx)]).gap(8.0),
             heading("Images", colors),
@@ -639,6 +642,41 @@ fn draw_wave(painter: &mut Painter, size: Size, colors: Colors) {
         };
         painter.shape(bar, &shape);
     }
+}
+
+/// A graph with a limit, and a gauge right of it.
+fn draw_graph(painter: &mut Painter, size: Size, colors: Colors) {
+    const HEIGHTS: [f32; 9] = [0.3, 0.55, 0.4, 0.8, 0.95, 0.5, 0.45, 0.7, 0.6];
+    let area = Rect::new(0.0, 0.0, size.width - size.height - 16.0, size.height);
+    let at = |x: f32, y: f32| Point {
+        x: area.width * x,
+        y: area.height * (1.0 - y),
+    };
+    let points = HEIGHTS.iter().enumerate();
+    let line = Path::smooth(points.map(|(i, &y)| at(i as f32 / 8.0, y)));
+    let below = line.clone().line_to(at(1.0, 0.0)).line_to(at(0.0, 0.0));
+    let shade = LinearGradient::new(
+        180.0,
+        &[
+            (0.0, colors.accent.alpha(0.5)),
+            (1.0, colors.accent.alpha(0.0)),
+        ],
+    );
+    painter.fill(&below.close().gradient_box(area), shade);
+    painter.stroke(&line, &Stroke::width(2.0), colors.accent);
+    let limit = Path::lines([at(0.0, 0.75), at(1.0, 0.75)]);
+    let dashes = Stroke::width(1.0).dashes([4.0, 3.0]);
+    painter.stroke(&limit, &dashes, colors.dim);
+
+    let radius = size.height / 2.0 - 6.0;
+    let center = Point {
+        x: size.width - size.height / 2.0,
+        y: size.height / 2.0,
+    };
+    let thick = Stroke::width(8.0).cap(Cap::Round);
+    let gauge = |to: f32| Path::arc(center, radius, -135.0, to);
+    painter.stroke(&gauge(135.0), &thick, colors.line);
+    painter.stroke(&gauge(50.0), &thick, colors.accent);
 }
 
 fn main() -> lorius::gfx::Result<()> {

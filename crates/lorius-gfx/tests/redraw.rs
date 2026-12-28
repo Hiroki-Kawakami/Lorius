@@ -6,8 +6,8 @@
 //! Drawing again only what changed, and from what was drawn before.
 
 use lorius_gfx::{
-    Area, Canvas, Color, Corners, Device, Layer, LayerStyle, LinearGradient, Point, Position, Rect,
-    Renderer, Shadow, Shape, Texture, TextureFormat,
+    Area, Canvas, Color, Corners, Device, Layer, LayerStyle, LinearGradient, Path, Point, Position,
+    Rect, Renderer, Shadow, Shape, Stroke, Texture, TextureFormat,
 };
 
 /// Large enough for what changes to take less than half.
@@ -49,6 +49,10 @@ fn scene(canvas: &mut Canvas, at: f32) {
         };
         canvas.shape(Rect::new(i as f32 * 8.3, 3.0, 12.0, 40.0), &shape);
     }
+    let path = Path::arc(Point { x: 20.0, y: 20.0 }, 14.0, 0.0, 270.0);
+    let shade = gradient.ends_within(at);
+    canvas.fill(&path, WHITE.alpha(0.2 + at / 100.0));
+    canvas.stroke(&path, &Stroke::width(3.0), shade);
     let shadow = Shadow {
         offset: Point { x: 1.0, y: 2.0 },
         blur: 5.0,
@@ -129,8 +133,38 @@ fn drawing_where_it_changed_is_as_drawing_all() {
 }
 
 #[test]
+fn a_line_that_changes_is_as_when_all_is_drawn() {
+    let gpu = Gpu::new();
+    let graph = |last: f32| {
+        of(|canvas| {
+            let heights = [30.0, 8.0, 22.0, 60.0, 41.0, 50.0, last];
+            let points = heights.iter().enumerate();
+            let points = points.map(|(i, &y)| Point {
+                x: i as f32 * 12.0,
+                y,
+            });
+            canvas.stroke(&Path::smooth(points), &Stroke::width(1.5), WHITE.alpha(0.5));
+        })
+    };
+    let target = target(&gpu);
+    let (mut before, mut end) = graph(50.0);
+    draw_in(&gpu, &Area::everything(), &target, DARK, &before);
+    for last in [20.0, 21.0, 70.0] {
+        let (now, now_end) = graph(last);
+        let mut area = Area::default();
+        now.add_changes(start()..now_end, &before, start()..end, &mut area);
+        assert!(!area.is_empty() && !area.is_everything());
+        draw_in(&gpu, &area, &target, DARK, &now);
+        assert!(target.read() == drawn(&gpu, DARK, &now), "at {last}");
+        (before, end) = (now, now_end);
+    }
+}
+
+#[test]
 fn what_is_drawn_the_same_changes_nothing() {
     let draw = |canvas: &mut Canvas| {
+        let line = Path::lines([Point { x: 2.0, y: 2.0 }, Point { x: 50.0, y: 31.0 }]);
+        canvas.stroke(&line, &Stroke::width(2.0), WHITE);
         let clip = Rect::new(1.0, 1.0, 20.0, 20.0);
         canvas.clip(clip, Corners::all(2.0), |canvas| {
             canvas.shape(Rect::new(3.0, 3.0, 9.0, 9.0), &filled(BLUE));
