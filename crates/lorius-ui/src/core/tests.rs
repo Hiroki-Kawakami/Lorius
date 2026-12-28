@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use lorius_gfx::{Point, Rect, Size};
+use lorius_gfx::{Color, Point, Rect, Size};
 
 use crate::core::tree::Tree;
 use crate::text::FixedShaper;
@@ -918,6 +918,58 @@ fn a_kept_element_moves_by_its_key() {
     assert_eq!(test.frame("none 1").y, 0.0);
     assert_eq!(test.frame("none 0").y, 12.0);
     assert_eq!(parts.map(|part| part.built()), [1, 1]);
+}
+
+#[test]
+fn parts_of_a_text_wrap_as_one() {
+    let test = Test::new(60.0, 100.0, |_, _| {
+        let parts = [span("ab"), span("cd ef").weight(700), span("gh")];
+        let style = TextStyle {
+            size: 10.0,
+            line_height: 12.0,
+            ..TextStyle::default()
+        };
+        column([text(rich_text(parts)).text_style(style).label("text")]).align(Align::Start)
+    });
+    // "abcd " is 40 points wide, and "efgh" 30.
+    let frame = test.frame("text");
+    assert_eq!((frame.width, frame.height), (30.0, 24.0));
+}
+
+#[test]
+fn only_other_fonts_lay_a_text_out_again() {
+    let mut test = Test::new(100.0, 100.0, |value, _| {
+        let part = span("cd");
+        let part = match value {
+            0 => part,
+            1 => part.foreground(Color::rgb(0xff0000)),
+            2 => part.background(Color::rgb(0xff0000)),
+            3 => part.underline(),
+            4 => part.strikethrough(),
+            _ => part.weight(700),
+        };
+        text(rich_text([span("ab"), part]))
+    });
+    for value in 1..=5 {
+        test.tree.paint_dirty = false;
+        test.state.set(value);
+        test.tree.rebuild_dirty();
+        let dirty = (test.tree.layout_dirty, test.tree.paint_dirty);
+        assert_eq!(dirty, (value == 5, true), "{value}");
+        test.settle();
+    }
+}
+
+#[test]
+fn colors_of_a_placeholder_do_not_lay_its_field_out_again() {
+    let mut test = Test::new(100.0, 100.0, |value, _| {
+        let part = span("cd").foreground(Color::rgb(value as u32));
+        text_input("").placeholder(rich_text([span("ab"), part]))
+    });
+    test.tree.paint_dirty = false;
+    test.state.set(1);
+    test.tree.rebuild_dirty();
+    assert!(!test.tree.layout_dirty && test.tree.paint_dirty);
 }
 
 #[test]

@@ -12,13 +12,20 @@ use lorius_gfx::{
 };
 
 use super::picture::Log;
+use crate::core::geometry::RectExt;
 use crate::core::style::{Icon, TextStyle};
 use crate::image::pixels::LONGEST;
 use crate::image::store::{Entry, Images, Showing, Textures};
 use crate::image::{Extent, Fit, Image, Placing, Surroundings};
 use crate::surface::{SurfaceFrame, SurfaceNode};
-use crate::text::lines::{LineAt, Lines, Setting};
+use crate::text::content::{Ink, IntoText, TextSpan};
+use crate::text::lines::{LineAt, Lines, Mark, Setting};
 use crate::text::{GlyphImage, TextSystem};
+
+/// How thick lines under and through text are.
+const RULE: f32 = 1.0;
+/// How far under the baseline a line under text is.
+const UNDERLINE: f32 = 2.0;
 
 /// How large to draw a picture for `rect` in physical pixels, in its shape: as large as that, but
 /// for the most a texture can be.
@@ -261,20 +268,78 @@ impl Painter<'_> {
     }
 
     /// Text in one line for each of its own, the first with its top left at `at`.
-    pub fn text(&mut self, text: &str, style: &TextStyle, at: Point, color: Color) {
-        let lines = Lines::lay(self.text, text, &Setting::new(style), None);
-        for line in lines.all() {
-            self.line(&line, at, color);
-        }
+    pub fn text(&mut self, text: impl IntoText, style: &TextStyle, at: Point, color: Color) {
+        let text = text.into_text();
+        let lines = Lines::of(self.text, &*text, &Setting::new(style));
+        let ink = Ink::of(&*text, color);
+        self.behind_text(&lines, at, ink);
+        self.lines(&lines, at, ink);
     }
 
     /// The size [`text`](Self::text) takes.
-    pub fn text_size(&mut self, text: &str, style: &TextStyle) -> Size {
-        let lines = Lines::lay(self.text, text, &Setting::new(style), None);
+    pub fn text_size(&mut self, text: impl IntoText, style: &TextStyle) -> Size {
+        let lines = Lines::of(self.text, &*text.into_text(), &Setting::new(style));
         Size {
             width: lines.width,
             height: lines.height,
         }
+    }
+
+    fn fill(&mut self, rect: Rect, color: Color) {
+        let shape = Shape {
+            fill: color.into(),
+            ..Shape::default()
+        };
+        self.shape(rect, &shape);
+    }
+
+    /// The backgrounds that parts of a text have of their own.
+    pub(super) fn behind_text(&mut self, lines: &Lines, origin: Point, ink: Ink) {
+        for span in ink.spans.iter().filter(|_| !ink.plain) {
+            let Some(color) = span.style.background else {
+                continue;
+            };
+            for mark in lines.marks(span.range.clone()) {
+                self.fill(mark.rect.moved(origin), color);
+            }
+        }
+    }
+
+    /// The letters of a text whose top left is at `origin`, with the lines under and through
+    /// them.
+    pub(super) fn lines(&mut self, lines: &Lines, origin: Point, ink: Ink) {
+        for line in lines.all() {
+            self.line(&line, origin, ink);
+        }
+        for TextSpan { range, style } in ink.spans {
+            if !style.underline && !style.strikethrough {
+                continue;
+            }
+            let color = ink.in_span(style);
+            for mark in lines.marks(range.clone()) {
+                if style.underline {
+                    self.rule(&mark, origin, UNDERLINE, color);
+                }
+                if style.strikethrough {
+                    self.rule(&mark, origin, -(mark.cap_height + RULE) / 2.0, color);
+                }
+            }
+        }
+    }
+
+    /// A line as wide as `mark`, `below` the baseline.
+    fn rule(&mut self, mark: &Mark, origin: Point, below: f32, color: Color) {
+        let scale = self.scale();
+        // On whole pixels, as the letters are.
+        let baseline = ((self.origin.y + origin.y + mark.baseline) * scale).round();
+        let top = baseline + (below * scale).round();
+        let rect = Rect {
+            x: origin.x + mark.rect.x,
+            y: top / scale - self.origin.y,
+            width: mark.rect.width,
+            height: RULE,
+        };
+        self.fill(rect, color);
     }
 
     /// `icon` as large as fits `rect`, in the middle of it.
@@ -313,9 +378,8 @@ impl Painter<'_> {
     }
 
     /// `line` of a text whose top left is at `origin`.
-    pub(super) fn line(&mut self, line: &LineAt, origin: Point, color: Color) {
+    pub(super) fn line(&mut self, line: &LineAt, origin: Point, ink: Ink) {
         let scale = self.scale();
-        let color = self.faded(color);
         let x = self.origin.x + origin.x;
         let baseline = ((self.origin.y + origin.y + line.baseline) * scale).round();
         for glyph in &line.shaped.glyphs {
@@ -328,6 +392,7 @@ impl Painter<'_> {
             };
             // On whole pixels, which the glyph was rasterized for.
             let top = baseline + (glyph.y * scale).round() + image.top;
+            let color = self.faded(ink.at(line.range.start + glyph.at));
             self.glyph(&image, image.left, top, color);
         }
     }

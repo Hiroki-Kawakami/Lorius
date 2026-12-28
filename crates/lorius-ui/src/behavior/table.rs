@@ -30,6 +30,7 @@ use crate::core::items::KeyedItems;
 use crate::core::state::{State, state};
 use crate::core::style::{Align, Direction, Justify, Look, PaintExt, Style};
 use crate::platform::Button;
+use crate::text::content::{IntoText, SharedText};
 
 /// How wide the part at the end of a heading is that takes hold of it, in points.
 const GRAB: f32 = 7.0;
@@ -78,9 +79,9 @@ pub struct Sort<C> {
 }
 
 /// What a heading of a [`table`] is to show.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Heading {
-    pub title: String,
+    pub title: SharedText,
     pub justify: Justify,
     /// Whether a press on it sorts by this column.
     pub is_sortable: bool,
@@ -88,10 +89,20 @@ pub struct Heading {
     pub sorted: Option<SortOrder>,
 }
 
+// Deriving it would move the title out.
+impl PartialEq for Heading {
+    fn eq(&self, other: &Self) -> bool {
+        *self.title == *other.title
+            && self.justify == other.justify
+            && self.is_sortable == other.is_sortable
+            && self.sorted == other.sorted
+    }
+}
+
 /// A column of a [`table`] of `T`, which `C` tells from the others.
 pub struct TableColumn<T, C> {
     id: C,
-    title: String,
+    title: SharedText,
     cell: CellBuilder<T>,
     width: f32,
     min: f32,
@@ -118,12 +129,12 @@ impl<T, C: Clone> Clone for TableColumn<T, C> {
 /// unless set. No two columns of a table have the same `id`.
 pub fn table_column<T: 'static, C, E: IntoElement>(
     id: C,
-    title: impl Into<String>,
+    title: impl IntoText,
     cell: impl Fn(&T, &mut ViewCx) -> E + 'static,
 ) -> TableColumn<T, C> {
     TableColumn {
         id,
-        title: title.into(),
+        title: title.into_text(),
         cell: Rc::new(move |of, cx| cell(of, cx).into_element()),
         width: 120.0,
         min: 32.0,
@@ -680,7 +691,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Table<T, K, C> {
         };
         let shown = match &self.heading {
             Some(build) => build(&heading, cx),
-            None => text(&column.title).max_lines(1).into_element(),
+            None => text(column.title.clone()).max_lines(1).into_element(),
         };
         let mut element = row([shown.shrink(1.0)])
             .align(Align::Center)
@@ -688,7 +699,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Table<T, K, C> {
             .justify(column.justify)
             .clip()
             .role("column-header")
-            .label(&column.title)
+            .label(column.title.as_str())
             .state_source()
             .key(&column.id);
         if let Some(order) = sorted {
@@ -726,7 +737,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Table<T, K, C> {
             })
             .key(("handle", &self.columns[column].id))
             .role("splitter")
-            .label(&self.columns[column].title)
+            .label(self.columns[column].title.as_str())
             .state_source()
             .cursor(Cursor::ResizeColumn)
             .drag_along(Direction::Row)
@@ -793,7 +804,7 @@ impl<T: 'static, C: Clone + Eq + 'static> Mover<T, C> {
         let item_of = |(at, state): (usize, &ColumnState<C>)| {
             let column = self.columns.iter().find(|c| c.id == state.id)?;
             let mover = self.clone();
-            let item = item(&column.title)
+            let item = item(column.title.clone())
                 .checked(!state.hidden)
                 .disabled(!state.hidden && shown == 1)
                 .on_choose(move |cx| {

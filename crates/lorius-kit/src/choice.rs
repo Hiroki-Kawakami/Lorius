@@ -7,24 +7,35 @@
 
 use std::rc::Rc;
 
-use lorius_ui::{Choose, EventCx, Icon};
+use lorius_ui::{Choose, EventCx, Icon, IntoText, SharedText};
 
 /// One of the choices of a [`radio_group`](crate::radio_group), a
 /// [`segmented`](crate::segmented) or a [`select`](crate::select).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Choice<T> {
     pub(crate) value: T,
-    pub(crate) text: String,
+    pub(crate) text: SharedText,
     pub(crate) name: Option<String>,
     pub(crate) icon: Option<Icon>,
     pub(crate) disabled: bool,
 }
 
+// Deriving it would move the text out.
+impl<T: PartialEq> PartialEq for Choice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+            && *self.text == *other.text
+            && self.name == other.name
+            && self.icon == other.icon
+            && self.disabled == other.disabled
+    }
+}
+
 /// The choice of `value`, saying `text`.
-pub fn choice<T>(value: T, text: impl Into<String>) -> Choice<T> {
+pub fn choice<T>(value: T, text: impl IntoText) -> Choice<T> {
     Choice {
         value,
-        text: text.into(),
+        text: text.into_text(),
         name: None,
         icon: None,
         disabled: false,
@@ -50,7 +61,7 @@ impl<T> Choice<T> {
     }
 
     pub(crate) fn called(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.text)
+        self.name.as_deref().unwrap_or(self.text.as_str())
     }
 }
 

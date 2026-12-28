@@ -7,6 +7,7 @@
 
 mod atlas;
 pub(crate) mod cluster;
+pub(crate) mod content;
 pub(crate) mod lines;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -14,6 +15,7 @@ mod system;
 #[cfg(windows)]
 mod windows;
 
+use content::FontRun;
 use lorius_gfx::{Point, Rect, Texture};
 #[cfg(target_os = "macos")]
 use macos::SystemFonts;
@@ -36,6 +38,8 @@ pub(crate) struct ShapedGlyph {
     /// From the start of the line on its baseline, y downward.
     pub(crate) x: f32,
     pub(crate) y: f32,
+    /// The byte offset in the text of what it shows, or of the first of it.
+    pub(crate) at: usize,
 }
 
 /// One line of text, in points.
@@ -72,12 +76,56 @@ impl ShapedText {
     }
 }
 
+/// The fonts of a text: that of `style`, but for `runs`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InFonts<'a> {
+    pub(crate) style: &'a TextStyle,
+    pub(crate) runs: &'a [FontRun],
+}
+
+impl<'a> From<&'a TextStyle> for InFonts<'a> {
+    fn from(style: &'a TextStyle) -> Self {
+        Self { style, runs: &[] }
+    }
+}
+
 pub(crate) trait Shaper {
-    fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText;
+    fn shape(&mut self, text: &str, fonts: InFonts) -> ShapedText;
 
     /// Where the lines of `text`, which has no line breaks of its own, end so that each fits
     /// `width`: byte offsets, the last being the end of the text, of at most `limit` lines.
-    fn breaks(&mut self, text: &str, style: &TextStyle, width: f32, limit: usize) -> Vec<usize>;
+    fn breaks(&mut self, text: &str, fonts: InFonts, width: f32, limit: usize) -> Vec<usize>;
+}
+
+/// Finds the byte offsets of those in UTF-16, asked for in any order.
+struct Offsets(Option<Vec<usize>>);
+
+impl Offsets {
+    fn new(text: &str) -> Self {
+        let from_units = || {
+            let units = text
+                .char_indices()
+                .flat_map(|(at, c)| std::iter::repeat_n(at, c.len_utf16()));
+            units.chain([text.len()]).collect()
+        };
+        Self((!text.is_ascii()).then(from_units))
+    }
+
+    fn byte(&self, utf16: usize) -> usize {
+        match &self.0 {
+            Some(offsets) => offsets[utf16.min(offsets.len() - 1)],
+            None => utf16,
+        }
+    }
+}
+
+/// `run` of `text` in UTF-16: its start and its length.
+fn utf16_range(text: &str, run: &FontRun) -> (usize, usize) {
+    let units = |part: &str| part.encode_utf16().count();
+    (
+        units(&text[..run.range.start]),
+        units(&text[run.range.clone()]),
+    )
 }
 
 /// What a system does with its fonts.
@@ -113,35 +161,57 @@ pub(crate) struct GlyphImage {
     pub(crate) colored: bool,
 }
 
-/// Shapes every character half as wide as the text is high.
+/// Shapes every character half as wide as the text is high, and those of a bold run as wide as
+/// that.
 #[cfg(test)]
 pub(crate) struct FixedShaper;
 
 #[cfg(test)]
 impl Shaper for FixedShaper {
-    fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText {
-        let advance = style.size / 2.0;
-        let boundaries = cluster::boundaries(text);
-        let carets: Vec<_> = boundaries
-            .into_iter()
-            .enumerate()
-            .map(|(i, at)| (at, i as f32 * advance))
-            .collect();
+    fn shape(&mut self, text: &str, InFonts { style, runs }: InFonts) -> ShapedText {
+        let advance = |at: usize| {
+            let run = runs.iter().find(|run| run.range.contains(&at));
+            match run.is_some_and(|run| run.style(style).weight >= 700) {
+                true => style.size,
+                false => style.size / 2.0,
+            }
+        };
+        let (mut x, mut before) = (0.0, None);
+        let mut glyphs = Vec::new();
+        let carets = cluster::boundaries(text).into_iter().map(|at| {
+            if let Some(before) = before.replace(at) {
+                glyphs.push(ShapedGlyph {
+                    font: FontId(0),
+                    glyph: 0,
+                    x,
+                    y: 0.0,
+                    at: before,
+                });
+                x += advance(before);
+            }
+            (at, x)
+        });
+        let carets: Vec<_> = carets.collect();
         ShapedText {
-            width: carets.last().map_or(0.0, |(_, x)| *x),
+            width: x,
             ascent: style.size * 0.75,
             descent: style.size * 0.25,
             cap_height: style.size * 0.7,
-            glyphs: Vec::new(),
+            glyphs,
             carets,
         }
     }
 
-    fn breaks(&mut self, text: &str, style: &TextStyle, width: f32, limit: usize) -> Vec<usize> {
+    fn breaks(&mut self, text: &str, fonts: InFonts, width: f32, limit: usize) -> Vec<usize> {
         let mut ends = Vec::new();
         let mut start = 0;
         while start < text.len() && ends.len() < limit {
-            let carets = self.shape(&text[start..], style).carets;
+            let runs = content::runs_in(fonts.runs, &(start..text.len()));
+            let rest = InFonts {
+                runs: &runs,
+                ..fonts
+            };
+            let carets = self.shape(&text[start..], rest).carets;
             let fits = carets.iter().rfind(|(_, x)| *x <= width);
             let fits = start + fits.map_or(0, |(at, _)| *at).max(carets[1].0);
             let end = match text[start..fits].rfind(' ') {

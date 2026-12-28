@@ -6,17 +6,18 @@
 use std::rc::Rc;
 
 use lorius_ui::{
-    Built, Common, EventCx, Interact, Interaction, Look, OpenExt, Paint, PaintExt,
-    TextArea as Input, ViewCx, Widget, text_area as input,
+    Built, Common, EventCx, Interact, Interaction, IntoText, Look, OpenExt, Paint, PaintExt,
+    SharedText, TextArea as Input, ViewCx, Widget, text_area as input,
 };
 
 use crate::made::{Part, made};
-use crate::text_field::{edit_menu, field};
+use crate::text_field::{edit_menu, field, placeholder};
 use crate::theme::theme;
 
 #[derive(Clone)]
 pub struct TextArea {
     input: Rc<Input>,
+    placeholder: Option<SharedText>,
     look: Look,
     invalid: bool,
 }
@@ -28,6 +29,7 @@ pub struct TextArea {
 pub fn text_area(value: impl Into<String>) -> Rc<TextArea> {
     Rc::new(TextArea {
         input: input(value).min_lines(3).context_menu(edit_menu),
+        placeholder: None,
         look: Look::default(),
         invalid: false,
     })
@@ -35,8 +37,9 @@ pub fn text_area(value: impl Into<String>) -> Rc<TextArea> {
 
 impl TextArea {
     /// Shown while the field is empty.
-    pub fn placeholder(self: Rc<Self>, text: impl Into<String>) -> Rc<Self> {
-        self.change(|input| input.placeholder(text))
+    pub fn placeholder(mut self: Rc<Self>, text: impl IntoText) -> Rc<Self> {
+        Rc::make_mut(&mut self).placeholder = Some(text.into_text());
+        self
     }
 
     /// Is at least as high as that many lines; three unless this says so. With one, it is as
@@ -116,9 +119,12 @@ impl Widget for TextArea {
             }
             look
         });
-        Rc::clone(&self.input)
-            .style(look)
-            .look(self.look.clone())
-            .into()
+        let mut input = Rc::clone(&self.input);
+        if let Some(text) = &self.placeholder {
+            let on = Rc::make_mut(&mut input).interaction_mut();
+            let text = placeholder(text, on);
+            input = input.placeholder(text);
+        }
+        input.style(look).look(self.look.clone()).into()
     }
 }

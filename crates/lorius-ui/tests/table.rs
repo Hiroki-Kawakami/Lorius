@@ -71,7 +71,7 @@ impl Component for Page {
                     row([])
                         .height(20.0)
                         .role("line")
-                        .label(&item.text)
+                        .label(item.text.as_str())
                         .value(&checked)
                         .disabled(item.disabled)
                         .on_press(move |cx| item.choose(cx))

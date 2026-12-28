@@ -73,6 +73,8 @@ What can be set on any element works on all of them too, with the same methods: 
 
 Text fields, a slider and a meter need a width, or `grow`, where nothing stretches them.
 
+The words that parts show can be a [`rich_text`](ui.md#text-with-parts-that-look-different) as well as a string: `button(rich_text([span("Delete "), span("main.rs").weight(600)]))`. Its colors go before those the part has for its text, but not while the part is disabled.
+
 A part never changes its value by itself: it tells the new one to `on_change`, and shows what the view gives it next.
 
 `radio_group`, `segmented` and `select` take the same choices, each with a value of the app's own:

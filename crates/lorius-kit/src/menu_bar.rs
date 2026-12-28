@@ -68,6 +68,7 @@ impl Widget for MenuBar {
 pub(crate) fn title(item: &MenuItem, theme: &Rc<Theme>) -> Rc<Flex> {
     row([text(item.text.clone())
         .max_lines(1)
+        .without_colors(item.disabled)
         .access_key(item.access_key)])
     .style(item_look(theme))
 }

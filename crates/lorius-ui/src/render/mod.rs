@@ -30,6 +30,7 @@ use crate::core::style::{Condition, Direction, Visual};
 use crate::core::tree::{ImageNode, NodeKind, Picked, Tree};
 use crate::platform::Appearance;
 use crate::text::TextSystem;
+use crate::text::content::Ink;
 use crate::text::lines::Lines;
 
 const SELECTION: Color = Color::rgb(0x3d7eff).alpha(0.35);
@@ -516,19 +517,20 @@ fn draw_content(
             let Some((lines, origin)) = node.lines() else {
                 return;
             };
+            let ink = text.ink(foreground);
+            painter.behind_text(lines, origin, ink);
             let selection = tree.text_selection.as_ref();
             if let Some(selected) = selection.and_then(|s| s.range_in(index)) {
                 for rect in lines.selection(selected) {
                     fill(painter, rect.moved(origin), from.selection);
                 }
             }
-            for line in lines.all() {
-                painter.line(&line, origin, foreground);
-            }
+            painter.lines(lines, origin, ink);
             if let Some(key) = text.access_key.clone()
                 && tree.shows_access_keys()
             {
-                underline(lines, key, origin, foreground, painter);
+                let color = ink.at(key.start);
+                underline(lines, key, origin, color, painter);
             }
         }
         &NodeKind::Icon(icon) => painter.icon(icon, view, foreground),
@@ -645,13 +647,13 @@ fn draw_field(
             let color = visual
                 .placeholder
                 .unwrap_or(foreground.alpha(foreground.a * PLACEHOLDER));
-            for line in placeholder.between(top, bottom) {
-                painter.line(&line, origin, color);
-            }
+            let ink = Ink::of(&*field.placeholder, color);
+            painter.behind_text(placeholder, origin, ink);
+            painter.lines(placeholder, origin, ink);
         }
     } else {
         for line in lines.between(top, bottom) {
-            painter.line(&line, origin, foreground);
+            painter.line(&line, origin, Ink::new(foreground));
         }
     }
     if let Some(marked) = edit.marked() {

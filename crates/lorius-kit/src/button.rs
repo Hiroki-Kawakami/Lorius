@@ -8,8 +8,8 @@ use std::rc::Rc;
 use lorius_gfx::{Color, Point};
 use lorius_ui::{
     Align, Appearance, Built, Common, Condition, Element, Icon, Interact, InteractExt, Interaction,
-    Justify, Look, Paint, PaintExt, Style, TextStyle, ViewCx, Visual, Widget, icon, row, style,
-    text,
+    IntoText, Justify, Look, Paint, PaintExt, SharedText, Style, TextStyle, ViewCx, Visual, Widget,
+    icon, row, style, text,
 };
 
 use crate::made::{Part, made};
@@ -30,7 +30,7 @@ pub struct Button {
     common: Common,
     look: Look,
     interaction: Interaction,
-    label: String,
+    label: SharedText,
     icon: Option<Icon>,
     kind: Kind,
     grouped: bool,
@@ -40,12 +40,12 @@ pub struct Button {
 /// nothing is a square for an [`icon`](Button::icon), and needs a
 /// [`label`](lorius_ui::ElementExt::label). While [`selected`](lorius_ui::InteractExt::selected),
 /// it shows that what it stands for is on.
-pub fn button(label: impl Into<String>) -> Rc<Button> {
+pub fn button(label: impl IntoText) -> Rc<Button> {
     Rc::new(Button {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
-        label: label.into(),
+        label: label.into_text(),
         icon: None,
         kind: Kind::Plain,
         grouped: false,
@@ -106,8 +106,10 @@ impl Widget for Button {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let (kind, grouped, bare) = (self.kind, self.grouped, self.label.is_empty());
-        let selected = self.interaction.condition().contains(Condition::SELECTED);
+        let bare = self.label.as_str().is_empty();
+        let (kind, grouped) = (self.kind, self.grouped);
+        let condition = self.interaction.condition();
+        let selected = condition.contains(Condition::SELECTED);
         let part = Part::Button {
             kind,
             grouped,
@@ -127,7 +129,8 @@ impl Widget for Button {
             shown.push(icon(of));
         }
         if !bare {
-            shown.push(text(&self.label).max_lines(1));
+            let label = text(self.label.clone()).max_lines(1);
+            shown.push(label.without_colors(condition.contains(Condition::DISABLED)));
         }
         let mut element = row([]).children(shown).style(look).look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();

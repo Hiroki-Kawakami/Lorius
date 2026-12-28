@@ -154,7 +154,7 @@ impl Tree {
                 });
                 entries.push(MenuEntry {
                     id,
-                    text: item.text.clone(),
+                    text: item.text.as_str().to_owned(),
                     separator: item.separator,
                     shortcut,
                     bound,

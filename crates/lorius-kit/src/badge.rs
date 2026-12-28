@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use lorius_gfx::Color;
 use lorius_ui::{
-    Align, Built, Common, Look, Paint, PaintExt, Style, TextStyle, ViewCx, Widget, row, style, text,
+    Align, Built, Common, IntoText, Look, Paint, PaintExt, SharedText, Style, TextStyle, ViewCx,
+    Widget, row, style, text,
 };
 
 use crate::made::{Part, made};
@@ -25,16 +26,16 @@ pub(crate) enum Kind {
 pub struct Badge {
     common: Common,
     look: Look,
-    text: String,
+    text: SharedText,
     kind: Kind,
 }
 
 /// A word or a number that marks what it is beside.
-pub fn badge(text: impl Into<String>) -> Rc<Badge> {
+pub fn badge(text: impl IntoText) -> Rc<Badge> {
     Rc::new(Badge {
         common: Common::default(),
         look: Look::default(),
-        text: text.into(),
+        text: text.into_text(),
         kind: Kind::Plain,
     })
 }
@@ -78,7 +79,7 @@ impl Widget for Badge {
         let look = made(&theme(cx), Part::Badge(self.kind), |theme| {
             whole(theme, self.kind)
         });
-        row([text(&self.text).max_lines(1)])
+        row([text(self.text.clone()).max_lines(1)])
             .style(look)
             .look(self.look.clone())
             .into()

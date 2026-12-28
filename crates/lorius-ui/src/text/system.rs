@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use lorius_gfx::{Device, Point, Rect, Texture, TextureFormat};
 
 use super::atlas::{Atlas, Frames, RowUse, Tile};
-use super::{Bitmap, FontId, Fonts, GlyphImage, ShapedText, Shaper, SystemFonts};
+use super::{Bitmap, FontId, Fonts, GlyphImage, InFonts, ShapedText, Shaper, SystemFonts};
 use crate::core::style::{Family, Icon, TextStyle};
 
 const COVERAGE_PAGE: u32 = 2048;
@@ -160,7 +160,7 @@ fn find_icon(fonts: &mut SystemFonts, icon: Icon, side: f32, scale: f32) -> Opti
         size: side / scale,
         ..TextStyle::default()
     };
-    let shaped = fonts.shape(icon.character.encode_utf8(&mut [0; 4]), &style);
+    let shaped = fonts.shape(icon.character.encode_utf8(&mut [0; 4]), (&style).into());
     let glyph = shaped.glyphs.first()?;
     Some(IconGlyph {
         font: glyph.font,
@@ -391,19 +391,23 @@ impl TextSystem {
 }
 
 impl Shaper for TextSystem {
-    fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText {
-        self.fonts.shape(text, style)
+    fn shape(&mut self, text: &str, fonts: InFonts) -> ShapedText {
+        self.fonts.shape(text, fonts)
     }
 
-    fn breaks(&mut self, text: &str, style: &TextStyle, width: f32, limit: usize) -> Vec<usize> {
-        self.fonts.breaks(text, style, width, limit)
+    fn breaks(&mut self, text: &str, fonts: InFonts, width: f32, limit: usize) -> Vec<usize> {
+        self.fonts.breaks(text, fonts, width, limit)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use lorius_gfx::Color;
+
     use super::*;
     use crate::core::style::Family;
+    use crate::text::ShapedGlyph;
+    use crate::text::content::{Span, TextContent, rich_text, span};
     use crate::text::lines::{Lines, Setting};
 
     #[test]
@@ -420,7 +424,7 @@ mod tests {
             family: Family::Named("No Such Family"),
             ..TextStyle::default()
         };
-        assert!(TextSystem::new().shape("Text", &style).width > 0.0);
+        assert!(TextSystem::new().shape("Text", (&style).into()).width > 0.0);
     }
 
     #[test]
@@ -430,8 +434,44 @@ mod tests {
             weight: 700,
             ..TextStyle::default()
         };
-        let regular = text.shape("Divertimento", &TextStyle::default());
-        assert!(text.shape("Divertimento", &bold).width > regular.width);
+        let regular = text.shape("Divertimento", (&TextStyle::default()).into());
+        assert!(text.shape("Divertimento", (&bold).into()).width > regular.width);
+    }
+
+    /// The width of `content` and the glyphs in it, laid out in one line.
+    fn laid(text: &mut TextSystem, content: &dyn TextContent) -> (f32, Vec<ShapedGlyph>) {
+        let lines = Lines::of(text, content, &Setting::new(&TextStyle::default()));
+        let line = lines.all().next().unwrap();
+        (lines.width, line.shaped.glyphs.clone())
+    }
+
+    #[test]
+    fn parts_of_a_text_have_fonts_of_their_own() {
+        let mut text = TextSystem::new();
+        let (plain, regular) = laid(&mut text, &"日本 if mm".to_owned());
+        let parts = |second: Span| rich_text([span("日本 "), second, span("mm")]);
+        let bold = parts(span("if ").weight(700));
+        let (wide, glyphs) = laid(&mut text, &bold);
+        assert!(wide > plain);
+        let changed: Vec<_> = glyphs
+            .iter()
+            .zip(&regular)
+            .filter(|(now, was)| now.font != was.font)
+            .map(|(now, _)| now.at)
+            .collect();
+        assert_eq!(changed, [7, 8, 9]);
+        let mono = parts(span("if ").family(Family::SystemMono));
+        assert!(laid(&mut text, &mono).0 > plain);
+        let colored = parts(span("if ").foreground(Color::rgb(0xff0000)));
+        assert_eq!(laid(&mut text, &colored).0, plain);
+    }
+
+    #[test]
+    fn glyphs_tell_what_they_show() {
+        let mut text = TextSystem::new();
+        let shaped = text.shape("aあ🍎b", (&TextStyle::default()).into());
+        let at: Vec<_> = shaped.glyphs.iter().map(|glyph| glyph.at).collect();
+        assert_eq!(at, [0, 1, 4, 8]);
     }
 
     #[test]
@@ -441,14 +481,14 @@ mod tests {
             letter_spacing: 1.0,
             ..TextStyle::default()
         };
-        let plain = text.shape("AVATAR", &TextStyle::default()).width;
-        let added = text.shape("AVATAR", &spaced).width - plain;
+        let plain = text.shape("AVATAR", (&TextStyle::default()).into()).width;
+        let added = text.shape("AVATAR", (&spaced).into()).width - plain;
         assert!((added - 6.0).abs() < 0.01, "{added}");
     }
 
     #[test]
     fn carets_do_not_go_inside_characters() {
-        let shaped = TextSystem::new().shape("a👨‍👩‍👧か\u{3099}", &TextStyle::default());
+        let shaped = TextSystem::new().shape("a👨‍👩‍👧か\u{3099}", (&TextStyle::default()).into());
         assert_eq!(shaped.carets.len(), 4);
         assert!(shaped.carets.is_sorted_by(|a, b| a.1 < b.1));
     }
@@ -458,7 +498,7 @@ mod tests {
         let mut system = TextSystem::new();
         let style = TextStyle::default();
         let text = "日本語の文章は単語の間でなくても折り返す。Words do not. 👨‍👩‍👧";
-        let ends = system.breaks(text, &style, 90.0, usize::MAX);
+        let ends = system.breaks(text, (&style).into(), 90.0, usize::MAX);
         assert_eq!(ends.last(), Some(&text.len()));
         let setting = Setting {
             width: Some(90.0),
@@ -481,7 +521,7 @@ mod tests {
         let device = Device::new().unwrap();
         let mut text = TextSystem::new();
         let _done = text.begin_frame();
-        let shaped = text.shape("a🍎", &TextStyle::default());
+        let shaped = text.shape("a🍎", (&TextStyle::default()).into());
         let images: Vec<GlyphImage> = shaped
             .glyphs
             .iter()
@@ -505,7 +545,7 @@ mod tests {
         let device = Device::new().unwrap();
         let mut text = TextSystem::new();
         let _done = text.begin_frame();
-        let shaped = text.shape("l", &TextStyle::default());
+        let shaped = text.shape("l", (&TextStyle::default()).into());
         let glyph = shaped.glyphs[0];
         // The middle of what is covered, from the pen's whole pixel.
         let mut middle = |x: f32| {

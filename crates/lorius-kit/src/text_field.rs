@@ -8,8 +8,8 @@ use std::rc::Rc;
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
     Align, Built, Common, Condition, Element, ElementExt, EventCx, Flyout, Interact, Interaction,
-    Look, MenuItem, OpenExt, Paint, PaintExt, Style, TextInput, ViewCx, Widget, action, item, row,
-    separator, style, text_input,
+    IntoText, Look, MenuItem, OpenExt, Paint, PaintExt, SharedText, Style, TextContent, TextInput,
+    TextSpan, ViewCx, Widget, action, item, row, separator, style, text_input,
 };
 
 use crate::made::{Part, made};
@@ -19,6 +19,7 @@ use crate::theme::{Theme, control, fainter, rim, theme};
 #[derive(Clone)]
 pub struct TextField {
     input: Rc<TextInput>,
+    placeholder: Option<SharedText>,
     look: Look,
     leading: Option<Element>,
     trailing: Option<Element>,
@@ -31,6 +32,7 @@ pub struct TextField {
 pub fn text_field(value: impl Into<String>) -> Rc<TextField> {
     Rc::new(TextField {
         input: text_input(value).context_menu(edit_menu),
+        placeholder: None,
         look: Look::default(),
         leading: None,
         trailing: None,
@@ -40,8 +42,9 @@ pub fn text_field(value: impl Into<String>) -> Rc<TextField> {
 
 impl TextField {
     /// Shown while the field is empty.
-    pub fn placeholder(self: Rc<Self>, text: impl Into<String>) -> Rc<Self> {
-        self.change(|input| input.placeholder(text))
+    pub fn placeholder(mut self: Rc<Self>, text: impl IntoText) -> Rc<Self> {
+        Rc::make_mut(&mut self).placeholder = Some(text.into_text());
+        self
     }
 
     /// Runs with the whole text after each edit by the user, but not while an input method
@@ -116,6 +119,11 @@ impl Widget for TextField {
                 .foreground(theme.colors.ink_faint)
         };
         let mut input = Rc::clone(&self.input);
+        if let Some(text) = &self.placeholder {
+            let on = Rc::make_mut(&mut input).interaction_mut();
+            let text = placeholder(text, on);
+            input = input.placeholder(text);
+        }
         if let Some(element) = &self.leading {
             input = input.leading(faint(Rc::clone(element)));
         }
@@ -128,6 +136,35 @@ impl Widget for TextField {
         });
         input.style(look).look(self.look.clone()).into()
     }
+}
+
+/// A text whose parts have no colors of their own.
+struct Colorless {
+    text: SharedText,
+    spans: Vec<TextSpan>,
+}
+
+impl TextContent for Colorless {
+    fn as_str(&self) -> &str {
+        self.text.as_str()
+    }
+
+    fn spans(&self) -> &[TextSpan] {
+        &self.spans
+    }
+}
+
+/// `text` as the placeholder of a field with `interaction` shows it.
+pub(crate) fn placeholder(text: &SharedText, interaction: &Interaction) -> SharedText {
+    if !interaction.condition().contains(Condition::DISABLED) || text.spans().is_empty() {
+        return text.clone();
+    }
+    let mut spans = text.spans().to_vec();
+    for span in &mut spans {
+        (span.style.foreground, span.style.background) = (None, None);
+    }
+    let text = text.clone();
+    Colorless { text, spans }.into_text()
 }
 
 pub(crate) fn edit_menu(cx: &mut ViewCx) -> Flyout {

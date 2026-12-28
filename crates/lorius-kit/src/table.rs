@@ -233,7 +233,7 @@ fn title_of(heading: &Heading, dress: &Dress, arrows: [Icon; 2]) -> Element {
     if heading.is_sortable {
         look = look.style(dress.sortable.clone());
     }
-    let title: Element = text(&heading.title).max_lines(1).shrink(1.0);
+    let title: Element = text(heading.title.clone()).max_lines(1).shrink(1.0);
     let arrow = heading.sorted.map(|order| -> Element {
         let [ascending, descending] = arrows;
         icon(match order {

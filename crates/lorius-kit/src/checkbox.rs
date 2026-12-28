@@ -8,8 +8,8 @@ use std::rc::Rc;
 use lorius_gfx::Color;
 use lorius_ui::{
     Align, Appear, Built, Common, Condition, Element, ElementExt, EventCx, Flex, Icon, Interact,
-    InteractExt, Interaction, Justify, Look, Paint, PaintExt, Style, Toggle, ToggleExt, ViewCx,
-    Widget, appear, icon, row, style, text,
+    InteractExt, Interaction, IntoText, Justify, Look, Paint, PaintExt, SharedText, Style, Toggle,
+    ToggleExt, ViewCx, Widget, appear, icon, row, style, text,
 };
 
 use crate::made::{Part, made};
@@ -25,7 +25,7 @@ pub struct Checkbox {
     common: Common,
     look: Look,
     interaction: Interaction,
-    text: String,
+    text: SharedText,
     checked: bool,
     mixed: bool,
     on_change: Option<ToggleHandler>,
@@ -34,12 +34,12 @@ pub struct Checkbox {
 /// A box to check, with `text` beside it, which can be pressed too. The view keeps `checked` up
 /// to date from [`on_change`](Checkbox::on_change). Without text, it needs a
 /// [`label`](lorius_ui::ElementExt::label).
-pub fn checkbox(text: impl Into<String>, checked: bool) -> Rc<Checkbox> {
+pub fn checkbox(text: impl IntoText, checked: bool) -> Rc<Checkbox> {
     Rc::new(Checkbox {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
-        text: text.into(),
+        text: text.into_text(),
         checked,
         mixed: false,
         on_change: None,
@@ -110,8 +110,9 @@ impl Widget for Checkbox {
         let line = made(&theme, Part::Checkbox, |theme| {
             line(theme).style(theme.checkbox.whole.clone())
         });
-        let mut element =
-            beside(line, square_with(square, mark), None, &self.text).look(self.look.clone());
+        let disabled = self.interaction.condition().contains(Condition::DISABLED);
+        let square = square_with(square, mark);
+        let mut element = beside(line, square, None, &self.text, disabled).look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         if mixed {
             element = element.value("mixed");
@@ -145,12 +146,19 @@ pub(crate) fn ticking(theme: &Theme) -> Appear {
     appear(theme.motion.color, |f| f.opacity(0.0))
 }
 
-/// `square` with an icon and text after it, if there are any.
-pub(crate) fn beside(look: Style, square: Element, shown: Option<Icon>, says: &str) -> Rc<Flex> {
+/// `square` with an icon and text after it, if there are any. The text shows whether it is
+/// `disabled`.
+pub(crate) fn beside(
+    look: Style,
+    square: Element,
+    shown: Option<Icon>,
+    says: &SharedText,
+    disabled: bool,
+) -> Rc<Flex> {
     let mut children = vec![square];
     children.extend(shown.map(|shown| -> Element { icon(shown) }));
-    if !says.is_empty() {
-        children.push(text(says));
+    if !says.as_str().is_empty() {
+        children.push(text(says.clone()).without_colors(disabled));
     }
     row([]).children(children).style(look)
 }

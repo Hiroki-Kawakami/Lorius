@@ -6,8 +6,9 @@
 use std::rc::Rc;
 
 use lorius_ui::{
-    Align, Built, Common, Element, ElementExt, EventCx, Focusable, Interact, InteractExt,
-    Interaction, Look, OpenExt, Paint, PaintExt, PressExt, ViewCx, Widget, icon, row, text,
+    Align, Built, Common, Condition, Element, ElementExt, EventCx, Focusable, Interact,
+    InteractExt, Interaction, IntoText, Look, OpenExt, Paint, PaintExt, PressExt, SharedText,
+    ViewCx, Widget, icon, row, text,
 };
 
 use crate::button::plain;
@@ -22,7 +23,7 @@ pub struct Select<T> {
     look: Look,
     interaction: Interaction,
     choices: Choices<T>,
-    placeholder: String,
+    placeholder: SharedText,
 }
 
 /// Shows which of `choices` is `chosen`, and all of them when pressed. The view keeps it up to
@@ -37,7 +38,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
         look: Look::default(),
         interaction: Interaction::default(),
         choices: Choices::new(chosen, choices),
-        placeholder: String::new(),
+        placeholder: "".into_text(),
     })
 }
 
@@ -49,8 +50,8 @@ impl<T: Clone> Select<T> {
     }
 
     /// Shown while what is chosen is the value of none.
-    pub fn placeholder(mut self: Rc<Self>, text: impl Into<String>) -> Rc<Self> {
-        Rc::make_mut(&mut self).placeholder = text.into();
+    pub fn placeholder(mut self: Rc<Self>, text: impl IntoText) -> Rc<Self> {
+        Rc::make_mut(&mut self).placeholder = text.into_text();
         self
     }
 }
@@ -81,15 +82,16 @@ impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
         let (at, tell) = (self.choices.choose().chosen, self.choices.teller());
         let choices = self.choices.all.clone();
         let mut shown: Vec<Element> = Vec::new();
+        let disabled = self.interaction.condition().contains(Condition::DISABLED);
         let mut value = "";
-        if let Some(chosen) = at.map(|at| &choices[at]) {
+        let says = if let Some(chosen) = at.map(|at| &choices[at]) {
             value = chosen.called();
             shown.extend(chosen.icon.map(|shown| -> Element { icon(shown) }));
-            shown.push(text(&chosen.text).max_lines(1).grow(1.0));
+            text(chosen.text.clone())
         } else {
-            let faint = text(&self.placeholder).foreground(theme.colors.ink_faint);
-            shown.push(faint.max_lines(1).grow(1.0));
-        }
+            text(self.placeholder.clone()).foreground(theme.colors.ink_faint)
+        };
+        shown.push(says.without_colors(disabled).max_lines(1).grow(1.0));
         shown.push(icon(theme.icons.open));
         let look = made(&theme, Part::Select, |theme| {
             control()
@@ -113,7 +115,8 @@ impl<T: Clone + PartialEq + 'static> Widget for Select<T> {
                     let chosen = at == Some(i);
                     let mut shown = vec![check(chosen, &theme)];
                     shown.extend(choice.icon.map(|shown| -> Element { icon(shown) }));
-                    shown.push(text(&choice.text).max_lines(1).grow(1.0));
+                    let says = text(choice.text.clone()).without_colors(choice.disabled);
+                    shown.push(says.max_lines(1).grow(1.0));
                     let tell = tell.clone();
                     line(shown, &theme)
                         .role("option")

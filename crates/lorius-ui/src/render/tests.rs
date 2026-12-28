@@ -302,6 +302,95 @@ fn a_table_shows_as_when_all_is_drawn() {
     assert!(test.taken() > 6, "{}", test.taken());
 }
 
+/// The first and the last column and row of the window's top left, in points, that have a pixel
+/// which is `like` that.
+fn bounds(test: &mut Test, like: impl Fn([u8; 4]) -> bool) -> Option<[usize; 4]> {
+    let at = std::array::from_fn::<_, { 120 * 40 }, _>(|i| {
+        ((i % 120) as f32 + 0.5, (i / 120) as f32 + 0.5)
+    });
+    let colors = test.app.colors(at);
+    let found = (0..colors.len()).filter(|&i| like(colors[i]));
+    found.fold(None, |bounds, i| {
+        let (x, y) = (i % 120, i / 120);
+        let [left, right, top, bottom] = bounds.unwrap_or([x, x, y, y]);
+        Some([left.min(x), right.max(x), top.min(y), bottom.max(y)])
+    })
+}
+
+fn is_red([b, g, r, _]: [u8; 4]) -> bool {
+    r > 150 && g < 90 && b < 90
+}
+
+fn is_blue([b, g, r, _]: [u8; 4]) -> bool {
+    b > 200 && g < 90 && r < 90
+}
+
+#[test]
+fn parts_of_a_text_look_as_they_say() {
+    let part = |value| match value {
+        0 => span("HHH"),
+        1 => span("HHH").foreground(RED),
+        2 => span("HHH").background(BLUE),
+        3 => span("HHH").foreground(RED).underline(),
+        4 => span("   ").foreground(RED).strikethrough(),
+        _ => span("HHH").foreground(RED).background(BLUE).underline(),
+    };
+    let mut test = show(move |value, _| {
+        let shown = text(rich_text([span("HHH"), part(value), span("HHH")]));
+        column([shown.without_colors(value == 6).text_style(TextStyle {
+            family: Family::SystemMono,
+            size: 20.0,
+            line_height: 30.0,
+            ..TextStyle::default()
+        })])
+        .align(Align::Start)
+        .into_element()
+    });
+    assert_eq!(bounds(&mut test, is_red), None);
+
+    test.set(1);
+    let [left, right, top, bottom] = bounds(&mut test, is_red).unwrap();
+    assert!(left >= 34 && right <= 76, "{left} {right}");
+
+    test.set(2);
+    let [from, to, first, last] = bounds(&mut test, is_blue).unwrap();
+    assert!(from <= left && right <= to, "{from} {to}");
+    assert_eq!((first, last), (0, 29));
+
+    test.set(3);
+    let under = bounds(&mut test, is_red).unwrap()[3];
+    assert!(under > bottom && under < 30, "{under}");
+
+    test.set(4);
+    let through = bounds(&mut test, is_red).unwrap();
+    assert!(top + 3 < through[2] && through[3] + 3 < bottom);
+    assert!(through[3] - through[2] <= 1);
+
+    test.set(6);
+    assert_eq!(bounds(&mut test, is_red), None);
+    assert_eq!(bounds(&mut test, is_blue), None);
+}
+
+#[test]
+fn what_is_selected_shows_over_the_background_of_a_part() {
+    let mut test = show(|value, _| {
+        let part = span("HHH").background(RED);
+        let shown = text(rich_text([part])).selectable();
+        let shown = if value == 1 {
+            shown.selection(BLUE)
+        } else {
+            shown
+        };
+        column([shown]).align(Align::Start).into_element()
+    });
+    test.set(1);
+    assert!(bounds(&mut test, is_red).is_some());
+    test.app.key("mod-a");
+    assert_eq!(test.app.selected_text(), "HHH");
+    assert_eq!(bounds(&mut test, is_red), None);
+    assert!(bounds(&mut test, is_blue).is_some());
+}
+
 #[test]
 fn a_surface_shows_anew_where_it_is() {
     let sender = surface_sender();

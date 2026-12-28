@@ -65,7 +65,7 @@ fn main() -> lorius::gfx::Result<()> {
 | | |
 |---|---|
 | `row`, `column`, `spacer` | children in a line |
-| `text` | wraps; `max_lines` ends it with "…" |
+| `text` | wraps; `max_lines` ends it with "…". [Parts of it](#text-with-parts-that-look-different) can look different |
 | `text_input` | a line of text to edit |
 | `text_area` | many lines of text to edit |
 | `icon` | an `Icon`: a character of a font made of pictures, in the color of text. It is a square a little larger than the text, unless a size is set |
@@ -109,6 +109,42 @@ With `state_source` and `inherit_state`, a part follows the condition of what it
 `clip` keeps what an element holds inside its border and rounded corners.
 
 `Flex::mark` lays an element over one of the children of a row or column, such as the line under the one chosen.
+
+### Text with parts that look different
+
+`rich_text` joins pieces into one text. It is a value, not an element, and goes wherever a string does that an element shows:
+
+```rust
+let question = rich_text([
+    span("Delete "),
+    span(&file.name).family(Family::SystemMono).weight(600),
+    span("?"),
+]);
+text(question.clone()).max_lines(1)
+item(question)
+```
+
+- A `span` can have a `foreground`, a `background`, a `weight`, a `family`, an `underline` and a `strikethrough`. What it does not set is as in the rest of the text, also while that changes, such as under the pointer. The size is the same in all of a text.
+- It is one text: it wraps as a whole, is selected and copied as one, and names what it is in without its looks. An "…" looks as what is before it.
+- A `background` is as high as the line, behind the color of what is selected.
+- Other colors and lines only draw the text again; another weight or family lays it out again.
+- `Text::without_colors` leaves out the colors of the parts, for a text that shows that it is disabled.
+
+Elements take such text as `impl IntoText` and hold it as `SharedText`, of which clones are cheap. That is any `TextContent`: a string, a `RichText`, or a type of the app that implements it to tell its own string and spans:
+
+```rust
+impl TextContent for LogLine {
+    fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    fn spans(&self) -> &[TextSpan] {
+        &self.spans
+    }
+}
+```
+
+What is edited in a field, a `label`, a `value` and what the system draws, such as the titles of windows, are plain strings. A menu bar that the system shows leaves out the looks.
 
 ### Motion
 

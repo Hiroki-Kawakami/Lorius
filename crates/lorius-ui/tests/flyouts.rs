@@ -71,7 +71,7 @@ impl Component for Page {
 fn line(item: MenuItem) -> Element {
     let shown = row([text(&item.text)])
         .role("menu-item")
-        .label(&item.text)
+        .label(item.text.as_str())
         .disabled(item.disabled)
         .size(100.0, 20.0);
     if item.submenu.is_empty() {

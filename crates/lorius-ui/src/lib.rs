@@ -89,3 +89,6 @@ pub use render::Painter;
 #[cfg(all(feature = "media-interposer", any(target_os = "macos", windows)))]
 pub use surface::flow::{FlowSource, flow_source};
 pub use surface::{SurfaceCx, SurfaceFrame, SurfaceSender, SurfaceSource, surface_sender};
+pub use text::content::{
+    IntoText, RichText, SharedText, Span, SpanStyle, TextContent, TextSpan, rich_text, span,
+};

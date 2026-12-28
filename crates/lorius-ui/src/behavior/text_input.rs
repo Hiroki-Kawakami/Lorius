@@ -9,6 +9,7 @@ use crate::behavior::field::FieldSpec;
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{Built, Common, Element, Interaction, Kind, Widget, impl_widget};
 use crate::core::style::Look;
+use crate::text::content::IntoText;
 
 #[derive(Clone)]
 pub struct TextInput {
@@ -40,8 +41,8 @@ pub fn text_input(value: impl Into<String>) -> Rc<TextInput> {
 
 impl TextInput {
     /// Shown while the field is empty.
-    pub fn placeholder(mut self: Rc<Self>, text: impl Into<String>) -> Rc<Self> {
-        Rc::make_mut(&mut self).spec.placeholder = text.into();
+    pub fn placeholder(mut self: Rc<Self>, text: impl IntoText) -> Rc<Self> {
+        Rc::make_mut(&mut self).spec.placeholder = Some(text.into_text());
         self
     }
 

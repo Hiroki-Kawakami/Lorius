@@ -154,10 +154,10 @@ impl Tree {
         };
         let mut value = node.value.as_deref().map(str::to_owned);
         let own = match &node.kind {
-            NodeKind::Text(text) => Some(text.text.clone()),
+            NodeKind::Text(text) => Some(text.text.as_str().to_owned()),
             NodeKind::Field(field) => {
                 value = value.or_else(|| Some(field.edit.shown().to_string()));
-                Some(field.placeholder.to_string())
+                Some(field.placeholder.as_str().to_owned())
             }
             _ => None,
         };
@@ -203,7 +203,7 @@ impl Tree {
                         .map(|on| if on { "checked" } else { "unchecked" });
                     Item {
                         role: "menu-item".into(),
-                        name: item.text.clone(),
+                        name: item.text.as_str().to_owned(),
                         value: value.map(str::to_owned),
                         states: if item.disabled {
                             vec!["disabled"]

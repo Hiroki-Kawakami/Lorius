@@ -25,6 +25,7 @@ use crate::core::keymap::Action;
 use crate::core::menus::{OpenMenuBar, ShownWhile};
 use crate::core::style::{Align, Look, PaintExt};
 use crate::lorius_strings as strings;
+use crate::text::content::IntoText;
 
 /// The menus of a menu bar: [`standard_menus`], or an array of [`item`]s, each with a
 /// [`submenu`](MenuItem::submenu). One with nothing in it is left out.
@@ -184,7 +185,7 @@ enum Shows {
     Never,
 }
 
-fn slot(text: impl Into<String>, action: impl Action) -> Slot {
+fn slot(text: impl IntoText, action: impl Action) -> Slot {
     Slot {
         item: item(text).sends(action),
         shows: Shows::Always,
@@ -584,7 +585,7 @@ impl Widget for WindowMenuBar {
                 .disabled(item.disabled)
                 .access_key(item.access_key)
                 .key_context("MenuBar")
-                .key(&item.text)
+                .key(item.text.as_str())
         });
         let unused = unused.map(|parts| {
             let mut whole = row(parts).align(Align::Center).grow(1.0).basis(0.0).key(0);
@@ -619,13 +620,13 @@ mod tests {
         let menus = BarMenus::from(menus).make(outside, "App");
         let words = |item: &MenuItem| match item.separator {
             true => "-".to_owned(),
-            false => item.text.clone(),
+            false => item.text.as_str().to_owned(),
         };
         menus
             .iter()
             .map(|menu| {
                 let items: Vec<String> = menu.submenu.iter().map(words).collect();
-                (menu.text.clone(), items.join(", "))
+                (menu.text.as_str().to_owned(), items.join(", "))
             })
             .collect()
     }

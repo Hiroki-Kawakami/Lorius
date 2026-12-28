@@ -8,9 +8,9 @@ use std::rc::Rc;
 use lorius_gfx::{Rect, Size};
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
-    Align, Arrange, BarMenus, Built, Children, Common, Element, ElementExt, Insets, Justify, Look,
-    Paint, PaintExt, TextStyle, ViewCx, Widget, arranged, icon, row, system_menu_bar, text,
-    window_menu_bar,
+    Align, Arrange, BarMenus, Built, Children, Common, Element, ElementExt, Insets, IntoText,
+    Justify, Look, Paint, PaintExt, SharedText, TextStyle, ViewCx, Widget, arranged, icon, row,
+    system_menu_bar, text, window_menu_bar,
 };
 
 use crate::menu::menu;
@@ -27,7 +27,7 @@ const GAP: f32 = 8.0;
 pub struct TitleBar {
     common: Common,
     look: Look,
-    title: String,
+    title: SharedText,
     menus: Option<BarMenus>,
     leading: Vec<Element>,
     trailing: Vec<Element>,
@@ -37,11 +37,11 @@ pub struct TitleBar {
 /// [`hidden_title_bar`](lorius_ui::NewWindow::hidden_title_bar), at the top of its view.
 /// It is as high as said there, and dragging it moves the window. It has no background of its
 /// own, but needs one in full screen; see [`lorius_ui::title_bar`].
-pub fn title_bar(title: impl Into<String>) -> Rc<TitleBar> {
+pub fn title_bar(title: impl IntoText) -> Rc<TitleBar> {
     Rc::new(TitleBar {
         common: Common::default(),
         look: Look::default(),
-        title: title.into(),
+        title: title.into_text(),
         menus: None,
         leading: Vec::new(),
         trailing: Vec::new(),

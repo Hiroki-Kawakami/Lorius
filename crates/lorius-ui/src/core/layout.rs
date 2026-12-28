@@ -433,7 +433,7 @@ impl<'p> Pass<'p> {
         let natural = match text.laid.first() {
             Some((None, natural)) => Rc::clone(natural),
             _ => {
-                let natural = Rc::new(Lines::lay(self.shaper, &text.text, &setting, None));
+                let natural = Rc::new(Lines::of(self.shaper, &*text.text, &setting));
                 text.laid.insert(0, (None, Rc::clone(&natural)));
                 natural
             }
@@ -448,7 +448,7 @@ impl<'p> Pass<'p> {
             width: Some(width),
             ..setting
         };
-        let wrapped = Rc::new(Lines::lay(self.shaper, &text.text, &setting, None));
+        let wrapped = Rc::new(Lines::of(self.shaper, &*text.text, &setting));
         // Resizing asks for a new width each time.
         text.laid.truncate(4);
         text.laid.push((Some(width), Rc::clone(&wrapped)));

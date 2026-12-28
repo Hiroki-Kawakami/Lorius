@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use lorius_gfx::Rect;
+use lorius_gfx::{Color, Rect};
 use lorius_kit::{
     Theme, TooltipExt, actions, alert, badge, button, button_group, checkbox, choice, copy_menu,
     dialog, divider, float, heading, icons, list_row, load_fonts, menu, menu_bar, meter,
@@ -1468,6 +1468,57 @@ fn a_part_does_not_go_on_from_one_of_another_type() {
     assert!(picture(&mut app) != first, "it slides");
     shown.set(Shows::Segmented);
     assert_eq!(app.count("focused"), 0);
+}
+
+/// Parts that show `name`, on or off.
+struct Named {
+    name: SharedText,
+    disabled: bool,
+}
+
+impl Component for Named {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), _: &mut ViewCx) -> Element {
+        let (name, disabled) = (&self.name, self.disabled);
+        let choices = || [choice(0, name), choice(1, "Other")];
+        let parts: [Element; 9] = [
+            button(name).on_press(|_| {}).disabled(disabled),
+            checkbox(name, true).disabled(disabled),
+            radio_group(0, choices()).disabled(disabled),
+            segmented(0, choices()).disabled(disabled),
+            select(0, choices()).disabled(disabled),
+            select(2, choices()).placeholder(name).disabled(disabled),
+            tabs(0, [tab(0, name).disabled(disabled)]).into_element(),
+            text_field("").placeholder(name).disabled(disabled),
+            text_area("").placeholder(name).disabled(disabled),
+        ];
+        column(parts).align(Align::Start).gap(4.0).padding(8.0)
+    }
+}
+
+#[test]
+fn parts_of_a_name_lose_their_colors_where_it_is_disabled() {
+    let picture = |of: lorius_ui::Span, disabled, file: &str| {
+        let name = rich_text([span("Delete "), of]).into_text();
+        let mut app = open(Named { name, disabled }, 240.0, 420.0);
+        assert_eq!(app.count("button 'Delete it'"), 1);
+        assert_eq!(app.count("text-input 'Delete it'"), 1);
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(file);
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let colored = || {
+        let red = Color::rgb(0xff0000);
+        span("it").foreground(red).background(red.alpha(0.2))
+    };
+    let on = picture(colored(), false, "named-colored.png");
+    assert!(on != picture(span("it"), false, "named.png"));
+    let off = picture(span("it"), true, "named-off.png");
+    assert!(off == picture(colored(), true, "named-colored-off.png"));
+    assert!(off != picture(colored().underline(), true, "named-underlined-off.png"));
 }
 
 struct Plain;

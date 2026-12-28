@@ -102,10 +102,11 @@ impl<T: Clone + PartialEq + 'static> Widget for RadioGroup<T> {
             let circle = square_with(circle.clone(), dot);
             let name = choice.called().to_owned();
             let tell = tell.clone();
-            let mut item = beside(line.clone(), circle, choice.icon, &choice.text)
+            let disabled = disabled || choice.disabled;
+            let mut item = beside(line.clone(), circle, choice.icon, &choice.text, disabled)
                 .role("radio")
                 .selected(chosen)
-                .disabled(disabled || choice.disabled)
+                .disabled(disabled)
                 .state_source()
                 .on_click(move |click, cx| {
                     if click.button == Button::Primary {

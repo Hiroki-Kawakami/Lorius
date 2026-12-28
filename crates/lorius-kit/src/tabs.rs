@@ -10,9 +10,9 @@ use lorius_gfx::Color;
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
     Align, Animated, Built, Button, Common, Condition, Edges, Element, ElementExt, EventCx, Icon,
-    Insets, Interact, InteractExt, Interaction, Justify, Look, Paint, PaintExt, PointerKind, Style,
-    TextStyle, ViewCx, Visual, Widget, column, icon, row, strip_tab, style, tab_strip, text,
-    transition,
+    Insets, Interact, InteractExt, Interaction, IntoText, Justify, Look, Paint, PaintExt,
+    PointerKind, SharedText, Style, TextStyle, ViewCx, Visual, Widget, column, icon, row,
+    strip_tab, style, tab_strip, text, transition,
 };
 
 use crate::made::{Part, made};
@@ -178,7 +178,7 @@ pub struct Tab<K> {
     look: Look,
     interaction: Interaction,
     id: K,
-    name: String,
+    name: SharedText,
     icon: Option<Icon>,
     unsaved: Option<bool>,
     on_close: Option<Handler>,
@@ -190,13 +190,13 @@ pub struct Tab<K> {
 /// One of the [`tabs`], which stands for `id` and says `name`. It is as wide as what is in it, up
 /// to 176 points unless [`max_width`](ElementExt::max_width) says otherwise. With a
 /// [`min_width`](ElementExt::min_width), it shrinks to that before the tabs scroll.
-pub fn tab<K>(id: K, name: impl Into<String>) -> Rc<Tab<K>> {
+pub fn tab<K>(id: K, name: impl IntoText) -> Rc<Tab<K>> {
     Rc::new(Tab {
         common: Common::default(),
         look: Look::default(),
         interaction: Interaction::default(),
         id,
-        name: name.into(),
+        name: name.into_text(),
         icon: None,
         unsaved: None,
         on_close: None,
@@ -272,8 +272,10 @@ impl<K: Clone + 'static> Widget for Tab<K> {
 
         let mut shown: Vec<Element> = Vec::new();
         shown.extend(self.icon.map(|shown| -> Element { icon(shown) }));
-        if !self.name.is_empty() {
-            let name = text(&self.name).max_lines(1).shrink(1.0);
+        let is_disabled = condition.contains(Condition::DISABLED);
+        if !self.name.as_str().is_empty() {
+            let name = text(self.name.clone()).without_colors(is_disabled);
+            let name = name.max_lines(1).shrink(1.0);
             shown.push(if marked { name.grow(1.0) } else { name });
         }
         let content = row([])
@@ -294,7 +296,7 @@ impl<K: Clone + 'static> Widget for Tab<K> {
             layers.push(centered(part(dress.unsaved.clone()), at));
         }
         let on_close = self.on_close.clone();
-        if let Some(close) = on_close.filter(|_| !condition.contains(Condition::DISABLED)) {
+        if let Some(close) = on_close.filter(|_| !is_disabled) {
             let choose = self.choose.clone().filter(|_| !is_selected);
             let at = Edges {
                 left: None,
@@ -321,7 +323,7 @@ impl<K: Clone + 'static> Widget for Tab<K> {
         element = element.style(look).look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
         element
-            .label(&self.name)
+            .label(self.name.as_str())
             .state_source()
             .inherit_state(Condition::FOCUS_VISIBLE)
             .into()

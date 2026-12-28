@@ -14,11 +14,12 @@ use crate::core::flyout::Flyout;
 use crate::core::keymap::{Action, AnyAction, Keystroke};
 use crate::core::style::Icon;
 use crate::platform::Key;
+use crate::text::content::{IntoText, SharedText};
 
 /// A line of a menu, for what shows menus to show as it does. See [`item`] and [`separator`].
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct MenuItem {
-    pub text: String,
+    pub text: SharedText,
     pub icon: Option<Icon>,
     /// The one given. [`ViewCx::shortcut`](crate::ViewCx::shortcut) finds what to show.
     pub shortcut: Option<Shortcut>,
@@ -46,10 +47,20 @@ pub(crate) enum FilledMenu {
 }
 
 /// Something to choose in a menu, saying `text`.
-pub fn item(text: impl Into<String>) -> MenuItem {
+pub fn item(text: impl IntoText) -> MenuItem {
     MenuItem {
-        text: text.into(),
-        ..MenuItem::default()
+        text: text.into_text(),
+        icon: None,
+        shortcut: None,
+        access_key: None,
+        checked: None,
+        danger: false,
+        disabled: false,
+        separator: false,
+        submenu: Vec::new(),
+        on_choose: None,
+        action: None,
+        filled: None,
     }
 }
 
@@ -58,6 +69,12 @@ pub fn separator() -> MenuItem {
     MenuItem {
         separator: true,
         ..MenuItem::default()
+    }
+}
+
+impl Default for MenuItem {
+    fn default() -> Self {
+        item("")
     }
 }
 

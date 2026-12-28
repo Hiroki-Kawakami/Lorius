@@ -20,8 +20,8 @@ use objc2_app_kit::{
     NSFont, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
 };
 use objc2_core_foundation::{
-    CFAttributedString, CFData, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType,
-    CGPoint, CGRect,
+    CFAttributedString, CFData, CFDictionary, CFMutableAttributedString, CFNumber, CFRange,
+    CFRetained, CFString, CFType, CGPoint, CGRect,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB,
@@ -32,7 +32,9 @@ use objc2_core_text::{
     kCTTrackingAttributeName,
 };
 
-use super::{Bitmap, FontId, Fonts, ShapedGlyph, ShapedText, Shaper, cluster};
+use super::{
+    Bitmap, FontId, Fonts, InFonts, Offsets, ShapedGlyph, ShapedText, Shaper, cluster, utf16_range,
+};
 use crate::core::style::{Family, TextStyle};
 
 /// The weight axis of variable fonts, `wght`.
@@ -119,7 +121,7 @@ impl SystemFonts {
     fn attributed(
         &mut self,
         text: &str,
-        style: &TextStyle,
+        InFonts { style, runs }: InFonts,
     ) -> Option<CFRetained<CFAttributedString>> {
         let font = self.base_font(style);
         // A kern attribute, even of 0, turns off the spacing the font has for its size.
@@ -128,7 +130,30 @@ impl SystemFonts {
         let values: [&CFType; 2] = [&font, &tracking];
         let attributes = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
         let string = CFString::from_str(text);
-        unsafe { CFAttributedString::new(None, Some(&string), Some(attributes.as_opaque())) }
+        let whole =
+            unsafe { CFAttributedString::new(None, Some(&string), Some(attributes.as_opaque())) }?;
+        if runs.is_empty() {
+            return Some(whole);
+        }
+        let changed = CFMutableAttributedString::new_copy(None, 0, Some(&whole))?;
+        for run in runs {
+            let font = self.base_font(&run.style(style));
+            let (location, length) = utf16_range(text, run);
+            let range = CFRange {
+                location: location as isize,
+                length: length as isize,
+            };
+            let font: &CFType = &font;
+            unsafe {
+                CFMutableAttributedString::set_attribute(
+                    Some(&changed),
+                    range,
+                    Some(kCTFontAttributeName),
+                    Some(font),
+                );
+            }
+        }
+        Some(CFRetained::from(&**changed))
     }
 }
 
@@ -285,13 +310,13 @@ impl Fonts for SystemFonts {
 }
 
 impl Shaper for SystemFonts {
-    fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText {
-        let font = self.base_font(style);
+    fn shape(&mut self, text: &str, fonts: InFonts) -> ShapedText {
+        let font = self.base_font(fonts.style);
         let cap_height = unsafe { font.cap_height() } as f32;
         let attributed = if text.is_empty() {
             None
         } else {
-            self.attributed(text, style)
+            self.attributed(text, fonts)
         };
         let Some(attributed) = attributed else {
             return ShapedText {
@@ -307,6 +332,7 @@ impl Shaper for SystemFonts {
         let width = unsafe { line.typographic_bounds(&mut ascent, &mut descent, &mut leading) };
         let runs = unsafe { line.glyph_runs() };
         let mut glyphs = Vec::new();
+        let offsets = Offsets::new(text);
         for i in 0..runs.count() {
             let run = unsafe { &*(runs.value_at_index(i) as *const CTRun) };
             let attributes = unsafe { run.attributes() };
@@ -320,16 +346,19 @@ impl Shaper for SystemFonts {
             let count = unsafe { run.glyph_count() } as usize;
             let mut run_glyphs = vec![0u16; count];
             let mut positions = vec![CGPoint::default(); count];
+            let mut units = vec![0isize; count];
             unsafe {
                 run.glyphs(ALL, NonNull::new(run_glyphs.as_mut_ptr()).expect("vec"));
                 run.positions(ALL, NonNull::new(positions.as_mut_ptr()).expect("vec"));
+                run.string_indices(ALL, NonNull::new(units.as_mut_ptr()).expect("vec"));
             }
-            let placed = run_glyphs.into_iter().zip(positions);
-            glyphs.extend(placed.map(|(glyph, position)| ShapedGlyph {
+            let placed = run_glyphs.into_iter().zip(positions).zip(units);
+            glyphs.extend(placed.map(|((glyph, position), unit)| ShapedGlyph {
                 font: id,
                 glyph,
                 x: position.x as f32,
                 y: -position.y as f32,
+                at: offsets.byte(unit as usize),
             }));
         }
         ShapedText {
@@ -342,8 +371,8 @@ impl Shaper for SystemFonts {
         }
     }
 
-    fn breaks(&mut self, text: &str, style: &TextStyle, width: f32, limit: usize) -> Vec<usize> {
-        let Some(attributed) = self.attributed(text, style) else {
+    fn breaks(&mut self, text: &str, fonts: InFonts, width: f32, limit: usize) -> Vec<usize> {
+        let Some(attributed) = self.attributed(text, fonts) else {
             return vec![text.len()];
         };
         let typesetter = unsafe { CTTypesetter::with_attributed_string(&attributed) };
@@ -381,7 +410,8 @@ mod tests {
             "abc שלום def",
         ];
         for text in texts {
-            let attributed = fonts.attributed(text, &TextStyle::default()).unwrap();
+            let attributed = fonts.attributed(text, (&TextStyle::default()).into());
+            let attributed = attributed.unwrap();
             let line = unsafe { CTLine::with_attributed_string(&attributed) };
             let each = carets(&line, text, false);
             let taken = carets(&line, text, !turns(&line));

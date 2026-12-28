@@ -41,6 +41,7 @@ use crate::core::transform::Transform;
 use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
 use crate::surface::SurfaceSource;
+use crate::text::content::{IntoText, RichText, SharedText};
 
 /// What a view places. It only says what is to be there, so it can be kept and placed again, in
 /// several places too, each with a state of its own. Clones are cheap, and setting something on
@@ -228,7 +229,9 @@ pub(crate) enum Kind {
         mark: Option<(usize, Element)>,
     },
     Text {
-        text: String,
+        text: SharedText,
+        /// Parts have no colors of their own.
+        plain: bool,
         max_lines: Option<usize>,
         trim: bool,
         access_key: Option<Range<usize>>,
@@ -664,7 +667,8 @@ pub struct Text {
     common: Common,
     look: Look,
     interaction: Interaction,
-    text: String,
+    text: SharedText,
+    plain: bool,
     max_lines: Option<usize>,
     trim: bool,
     access_key: Option<char>,
@@ -672,8 +676,9 @@ pub struct Text {
 
 impl_widget!(Text);
 
-/// Text, wrapped into lines where it lacks room.
-pub fn text(text: impl Into<String>) -> Rc<Text> {
+/// Text, wrapped into lines where it lacks room. With a [`rich_text`](crate::rich_text), parts
+/// of it look different.
+pub fn text(text: impl IntoText) -> Rc<Text> {
     Rc::new(Text {
         common: Common {
             layout: Layout {
@@ -684,7 +689,8 @@ pub fn text(text: impl Into<String>) -> Rc<Text> {
         },
         look: Look::default(),
         interaction: Interaction::default(),
-        text: text.into(),
+        text: text.into_text(),
+        plain: false,
         max_lines: None,
         trim: false,
         access_key: None,
@@ -692,6 +698,13 @@ pub fn text(text: impl Into<String>) -> Rc<Text> {
 }
 
 impl Text {
+    /// Whether to leave out the colors that parts of the text have of their own, such as where
+    /// it shows that it is disabled.
+    pub fn without_colors(mut self: Rc<Self>, without: bool) -> Rc<Self> {
+        Rc::make_mut(&mut self).plain = without;
+        self
+    }
+
     /// Shows at most `lines` lines, the last ending with "…" where the text goes on.
     pub fn max_lines(mut self: Rc<Self>, lines: usize) -> Rc<Self> {
         Rc::make_mut(&mut self).max_lines = Some(lines.max(1));
@@ -715,7 +728,8 @@ impl Text {
 }
 
 /// Where `key` is in `text`, preferably at the start of a word, with it added if it is not there.
-fn mark_access_key(text: &mut String, key: char) -> Range<usize> {
+fn mark_access_key(content: &mut SharedText, key: char) -> Range<usize> {
+    let text = content.as_str();
     let is_key = |c: char| c.to_lowercase().eq(key.to_lowercase());
     let mut found: Option<Range<usize>> = None;
     let mut in_word = false;
@@ -728,12 +742,13 @@ fn mark_access_key(text: &mut String, key: char) -> Range<usize> {
         }
         in_word = c.is_alphanumeric();
     }
-    found.unwrap_or_else(|| {
-        let shown: String = key.to_uppercase().collect();
-        let at = text.trim_end_matches(['…', '.']).len();
-        text.insert_str(at, &format!("({shown})"));
-        at + 1..at + 1 + shown.len()
-    })
+    if let Some(found) = found {
+        return found;
+    }
+    let shown: String = key.to_uppercase().collect();
+    let at = text.trim_end_matches(['…', '.']).len();
+    *content = RichText::with_added(&**content, at, &format!("({shown})")).into_text();
+    at + 1..at + 1 + shown.len()
 }
 
 impl Widget for Text {
@@ -746,11 +761,12 @@ impl Widget for Text {
     }
 
     fn build(&self, cx: &mut ViewCx) -> Built {
-        let mut text = self.text.clone();
+        let mut text = Rc::clone(&self.text);
         let key = self.access_key.filter(|_| cx.tree.has_access_keys());
         let access_key = key.map(|key| mark_access_key(&mut text, key));
         let kind = Kind::Text {
             text,
+            plain: self.plain,
             max_lines: self.max_lines,
             trim: self.trim,
             access_key,

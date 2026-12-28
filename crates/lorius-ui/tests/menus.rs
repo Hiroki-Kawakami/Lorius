@@ -81,7 +81,7 @@ fn line(item: MenuItem) -> Element {
     }
     let shown = row([text(&item.text).access_key(item.access_key)])
         .role("menu-item")
-        .label(&item.text)
+        .label(item.text.as_str())
         .access_key(item.access_key)
         .disabled(item.disabled)
         .size(140.0, 20.0);

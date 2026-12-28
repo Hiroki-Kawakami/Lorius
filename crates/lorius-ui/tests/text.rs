@@ -317,6 +317,48 @@ fn all_that_can_be_selected_is_copied_as_it_is_laid_out() {
     assert_eq!(app.selected_text(), "");
 }
 
+/// A text of the app's own, of which the first word is bold.
+struct Titled(String);
+
+impl TextContent for Titled {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn spans(&self) -> &[TextSpan] {
+        const BOLD: &[TextSpan] = &[TextSpan {
+            range: 0..5,
+            style: SpanStyle {
+                foreground: None,
+                background: None,
+                weight: Some(700),
+                family: None,
+                underline: false,
+                strikethrough: false,
+            },
+        }];
+        BOLD
+    }
+}
+
+#[test]
+fn a_text_of_many_parts_is_one() {
+    let mut app = show("", |_, _| {
+        let parts = [span("Delete ma"), span("in").weight(600), span(".rs?")];
+        column([
+            text(rich_text(parts)).selectable(),
+            text(Titled("Title of it".into())).selectable(),
+        ])
+        .align(Align::Start)
+    });
+    assert_eq!(app.count("text 'Delete main.rs?'"), 1);
+    app.key("mod-a");
+    app.key("mod-c");
+    assert_eq!(app.clipboard().unwrap(), "Delete main.rs?\nTitle of it");
+    app.find("text 'Delete main.rs?'").double_click();
+    assert_eq!(app.selected_text(), "main");
+}
+
 #[test]
 fn a_field_takes_the_keys_first_and_the_selection_away() {
     let mut app = texts();

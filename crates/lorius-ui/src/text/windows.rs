@@ -17,7 +17,9 @@ use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{BOOL, HSTRING, IUnknown, Interface, Ref, Result, implement};
 
-use super::{Bitmap, FontId, Fonts, ShapedGlyph, ShapedText, Shaper, cluster};
+use super::{
+    Bitmap, FontId, Fonts, InFonts, Offsets, ShapedGlyph, ShapedText, Shaper, cluster, utf16_range,
+};
 use crate::core::style::{Family, TextStyle};
 
 /// In the order to look for.
@@ -106,6 +108,13 @@ fn hundredths(value: f32) -> u32 {
     (value * 100.0).round() as u32
 }
 
+fn weight_axis(style: &TextStyle) -> DWRITE_FONT_AXIS_VALUE {
+    DWRITE_FONT_AXIS_VALUE {
+        axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+        value: f32::from(style.weight),
+    }
+}
+
 impl SystemFonts {
     pub(super) fn new() -> Self {
         let factories = Factories::new().expect("DirectWrite is part of the system");
@@ -122,17 +131,14 @@ impl SystemFonts {
         }
     }
 
-    fn format(&mut self, style: &TextStyle) -> Result<IDWriteTextFormat3> {
-        let key = (style.family, hundredths(style.size), style.weight);
-        if let Some(format) = self.formats.get(&key) {
-            return Ok(format.clone());
-        }
-        let system = &self.factories.system;
-        let (name, collection) = match style.family {
+    /// What `family` is called, and in which collection.
+    fn family(&mut self, family: Family) -> (&'static str, IDWriteFontCollection2) {
+        let system = self.factories.system.clone();
+        match family {
             Family::System => (self.system, system),
             Family::SystemMono => (self.system_mono, system),
             Family::Named(name) => match self.families.get(name) {
-                Some(collection) => (name, collection),
+                Some(collection) => (name, collection.clone()),
                 None if name == SYMBOL_FAMILY => (self.symbols, system),
                 None => {
                     if self.missing_warned.insert(name) {
@@ -143,16 +149,20 @@ impl SystemFonts {
                     (self.system, system)
                 }
             },
-        };
-        let weight = DWRITE_FONT_AXIS_VALUE {
-            axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
-            value: f32::from(style.weight),
-        };
+        }
+    }
+
+    fn format(&mut self, style: &TextStyle) -> Result<IDWriteTextFormat3> {
+        let key = (style.family, hundredths(style.size), style.weight);
+        if let Some(format) = self.formats.get(&key) {
+            return Ok(format.clone());
+        }
+        let (name, collection) = self.family(style.family);
         let format = unsafe {
             let format = self.factories.factory.CreateTextFormat(
                 &HSTRING::from(name),
-                collection,
-                &[weight],
+                &collection,
+                &[weight_axis(style)],
                 style.size,
                 &self.factories.locale,
             )?;
@@ -216,20 +226,51 @@ impl SystemFonts {
         Ok(id)
     }
 
-    fn try_shape(&mut self, text: &str, style: &TextStyle) -> Result<ShapedText> {
+    /// [`layout`](Self::layout) of `text`, which `units` is in UTF-16, with its runs.
+    fn layout_in(
+        &mut self,
+        text: &str,
+        units: &[u16],
+        InFonts { style, runs }: InFonts,
+        width: Option<f32>,
+    ) -> Result<IDWriteTextLayout> {
+        let layout = self.layout(units, style, width)?;
+        if runs.is_empty() {
+            return Ok(layout);
+        }
+        let layout: IDWriteTextLayout4 = layout.cast()?;
+        for run in runs {
+            let style = run.style(style);
+            let (name, collection) = self.family(style.family);
+            let (start, length) = utf16_range(text, run);
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: start as u32,
+                length: length as u32,
+            };
+            unsafe {
+                layout.SetFontCollection(&collection, range)?;
+                layout.SetFontFamilyName(&HSTRING::from(name), range)?;
+                layout.SetFontAxisValues(&[weight_axis(&style)], range)?;
+            }
+        }
+        layout.cast()
+    }
+
+    fn try_shape(&mut self, text: &str, fonts: InFonts) -> Result<ShapedText> {
         // Even without text, one character tells of the font.
         let units: Vec<u16> = if text.is_empty() {
             vec![u16::from(b' ')]
         } else {
             text.encode_utf16().collect()
         };
-        let layout = self.layout(&units, style, None)?;
+        let layout = self.layout_in(text, &units, fonts, None)?;
         let runs = runs_of(&layout)?;
 
         let mut shaped = ShapedText {
-            cap_height: self.cap_height(style)?,
+            cap_height: self.cap_height(fonts.style)?,
             ..ShapedText::default()
         };
+        let offsets = Offsets::new(text);
         for run in runs {
             let mut metrics = DWRITE_FONT_METRICS::default();
             unsafe { run.face.GetMetrics(&mut metrics) };
@@ -242,13 +283,15 @@ impl SystemFonts {
                 break;
             }
             let font = self.font_id(&run.face, run.size)?;
-            shaped
-                .glyphs
-                .extend(
-                    run.glyphs
-                        .iter()
-                        .map(|&(glyph, x, y)| ShapedGlyph { font, glyph, x, y }),
-                );
+            let placed = run.glyphs.iter().zip(&run.units);
+            let placed = placed.map(|(&(glyph, x, y), &unit)| ShapedGlyph {
+                font,
+                glyph,
+                x,
+                y,
+                at: offsets.byte(unit),
+            });
+            shaped.glyphs.extend(placed);
         }
         if text.is_empty() {
             shaped.carets = vec![(0, 0.0)];
@@ -281,9 +324,9 @@ impl SystemFonts {
         Ok(f32::from(metrics.capHeight) * run.size / f32::from(metrics.designUnitsPerEm.max(1)))
     }
 
-    fn try_breaks(&mut self, text: &str, style: &TextStyle, width: f32) -> Result<Vec<usize>> {
+    fn try_breaks(&mut self, text: &str, fonts: InFonts, width: f32) -> Result<Vec<usize>> {
         let units: Vec<u16> = text.encode_utf16().collect();
-        let layout = self.layout(&units, style, Some(width.max(1.0)))?;
+        let layout = self.layout_in(text, &units, fonts, Some(width.max(1.0)))?;
         let mut count = 0;
         // Fails for want of room, but tells how much is needed.
         let _ = unsafe { layout.GetLineMetrics(None, &mut count) };
@@ -369,8 +412,8 @@ impl Fonts for SystemFonts {
 }
 
 impl Shaper for SystemFonts {
-    fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText {
-        self.try_shape(text, style).unwrap_or_else(|e| {
+    fn shape(&mut self, text: &str, fonts: InFonts) -> ShapedText {
+        self.try_shape(text, fonts).unwrap_or_else(|e| {
             eprintln!("[lorius] text is not shaped: {e}");
             ShapedText {
                 carets: vec![(0, 0.0)],
@@ -379,8 +422,8 @@ impl Shaper for SystemFonts {
         })
     }
 
-    fn breaks(&mut self, text: &str, style: &TextStyle, width: f32, limit: usize) -> Vec<usize> {
-        let mut ends = self.try_breaks(text, style, width).unwrap_or_else(|e| {
+    fn breaks(&mut self, text: &str, fonts: InFonts, width: f32, limit: usize) -> Vec<usize> {
+        let mut ends = self.try_breaks(text, fonts, width).unwrap_or_else(|e| {
             eprintln!("[lorius] lines are not broken: {e}");
             vec![text.len()]
         });
@@ -569,6 +612,24 @@ struct Run {
     size: f32,
     /// Each with its place from the start of the line on its baseline, y downward.
     glyphs: Vec<(u16, f32, f32)>,
+    /// For each glyph, the first UTF-16 unit of the text that it shows.
+    units: Vec<usize>,
+}
+
+/// The first unit that each of `count` glyphs shows, from where each unit has its glyphs.
+fn units_of(clusters: &[u16], start: usize, count: usize) -> Vec<usize> {
+    let mut units = vec![None; count];
+    for (unit, &glyph) in clusters.iter().enumerate() {
+        if let Some(of_glyph) = units.get_mut(usize::from(glyph)) {
+            of_glyph.get_or_insert(start + unit);
+        }
+    }
+    let mut before = start;
+    let filled = units.into_iter().map(|unit| {
+        before = unit.unwrap_or(before);
+        before
+    });
+    filled.collect()
 }
 
 thread_local! {
@@ -620,7 +681,7 @@ impl IDWriteTextRenderer_Impl for Collector_Impl {
         _: f32,
         _: DWRITE_MEASURING_MODE,
         run: *const DWRITE_GLYPH_RUN,
-        _: *const DWRITE_GLYPH_RUN_DESCRIPTION,
+        description: *const DWRITE_GLYPH_RUN_DESCRIPTION,
         _: Ref<IUnknown>,
     ) -> Result<()> {
         let run = unsafe { &*run };
@@ -660,11 +721,20 @@ impl IDWriteTextRenderer_Impl for Collector_Impl {
                 pen += advances[i];
             }
         }
+        let units = match unsafe { description.as_ref() } {
+            Some(of) if !of.clusterMap.is_null() => {
+                let length = of.stringLength as usize;
+                let clusters = unsafe { std::slice::from_raw_parts(of.clusterMap, length) };
+                units_of(clusters, of.textPosition as usize, count)
+            }
+            _ => vec![0; count],
+        };
         RUNS.with_borrow_mut(|runs| {
             runs.push(Run {
                 face,
                 size: run.fontEmSize,
                 glyphs: placed,
+                units,
             });
         });
         Ok(())

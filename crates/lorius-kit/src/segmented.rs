@@ -91,8 +91,10 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             let name = choice.called().to_owned();
             let mut shown: Vec<Element> = Vec::new();
             shown.extend(choice.icon.map(|shown| -> Element { icon(shown) }));
-            if !choice.text.is_empty() {
-                shown.push(text(&choice.text).max_lines(1));
+            let disabled = disabled || choice.disabled;
+            if !choice.text.as_str().is_empty() {
+                let text = text(choice.text.clone()).max_lines(1);
+                shown.push(text.without_colors(disabled));
             }
             let shown = row([]).children(shown).style(line_up());
             let item = match &dress {
@@ -103,7 +105,7 @@ impl<T: Clone + PartialEq + 'static> Widget for Segmented<T> {
             let mut item = item
                 .role("radio")
                 .selected(chosen)
-                .disabled(disabled || choice.disabled)
+                .disabled(disabled)
                 .on_click(move |click, cx| {
                     if click.button == Button::Primary {
                         tell(at, cx);

@@ -24,6 +24,7 @@ use crate::core::style::TextStyle;
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::{Platform, TextEvent, TextPlace, TextState};
 use crate::text::Shaper;
+use crate::text::content::{self, IntoText, SharedText, TextContent};
 use crate::text::lines::{Lines, Setting, Spot};
 
 /// How long the caret shows, then hides, while it blinks.
@@ -47,7 +48,7 @@ pub(crate) struct Rows {
 #[derive(Clone, Default)]
 pub(crate) struct FieldSpec {
     pub(crate) value: String,
-    pub(crate) placeholder: String,
+    pub(crate) placeholder: Option<SharedText>,
     /// Of a field of many lines.
     pub(crate) rows: Option<Rows>,
     pub(crate) on_change: Option<ChangeHandler>,
@@ -72,22 +73,30 @@ impl FieldSpec {
 }
 
 /// A text laid out for the widths asked for last.
-#[derive(Default)]
-struct Laid(Vec<(Option<f32>, Rc<str>, Rc<Lines>)>);
+struct Laid<T: ?Sized>(Vec<(Option<f32>, Rc<T>, Rc<Lines>)>);
 
-impl Laid {
-    fn lines(&mut self, shaper: &mut dyn Shaper, text: &Rc<str>, setting: &Setting) -> Rc<Lines> {
-        let known = self
-            .0
-            .iter()
-            .position(|(width, ..)| *width == setting.width);
+// Deriving it would ask for a `T` that has a default.
+impl<T: ?Sized> Default for Laid<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: ?Sized> Laid<T> {
+    /// `lay` may take over what is the same from the lines it gets.
+    fn lines(
+        &mut self,
+        text: &Rc<T>,
+        width: Option<f32>,
+        lay: impl FnOnce(Option<&Lines>) -> Lines,
+    ) -> Rc<Lines> {
+        let known = self.0.iter().position(|(known, ..)| *known == width);
         let known = known.map(|at| self.0.remove(at));
         let laid = match known {
             Some(laid) if Rc::ptr_eq(&laid.1, text) => laid,
             before => {
-                let before = before.as_ref().map(|(.., lines)| &**lines);
-                let lines = Lines::lay(shaper, text, setting, before);
-                (setting.width, Rc::clone(text), Rc::new(lines))
+                let lines = lay(before.as_ref().map(|(.., lines)| &**lines));
+                (width, Rc::clone(text), Rc::new(lines))
             }
         };
         let lines = Rc::clone(&laid.2);
@@ -99,13 +108,13 @@ impl Laid {
 
 pub(crate) struct Field {
     pub(crate) edit: TextEdit,
-    pub(crate) placeholder: Rc<str>,
+    pub(crate) placeholder: SharedText,
     rows: Option<Rows>,
     on_change: Option<ChangeHandler>,
     on_submit: Option<EventHandler>,
     on_cancel: Option<EventHandler>,
-    laid: Laid,
-    placeholder_laid: Laid,
+    laid: Laid<str>,
+    placeholder_laid: Laid<dyn TextContent>,
     /// As of the last layout.
     pub(crate) lines: Option<Rc<Lines>>,
     pub(crate) placeholder_lines: Option<Rc<Lines>>,
@@ -117,7 +126,7 @@ impl Field {
     pub(crate) fn new(spec: FieldSpec) -> Self {
         Self {
             edit: TextEdit::new(&spec.value),
-            placeholder: spec.placeholder.into(),
+            placeholder: spec.placeholder.unwrap_or_else(|| "".into_text()),
             rows: spec.rows,
             on_change: spec.on_change,
             on_submit: spec.on_submit,
@@ -145,8 +154,8 @@ impl Field {
             self.laid = Laid::default();
             self.placeholder_laid = Laid::default();
         }
-        let placeholder = self.placeholder != new.placeholder;
-        if placeholder {
+        let placeholder = !content::lays_out_as(&self.placeholder, &new.placeholder);
+        if !content::same(&self.placeholder, &new.placeholder) {
             self.placeholder = new.placeholder;
         }
         let rows = std::mem::replace(&mut self.rows, new.rows) != new.rows;
@@ -173,10 +182,15 @@ impl Field {
             one_line: !self.is_area(),
             ..Setting::new(style)
         };
-        let placeholder = &mut self.placeholder_laid;
+        let (text, placeholder) = (self.edit.shown(), &self.placeholder);
         (
-            self.laid.lines(shaper, self.edit.shown(), &setting),
-            placeholder.lines(shaper, &self.placeholder, &setting),
+            self.laid.lines(text, setting.width, |before| {
+                Lines::lay(shaper, text, &setting, before)
+            }),
+            self.placeholder_laid
+                .lines(placeholder, setting.width, |_| {
+                    Lines::of(shaper, &**placeholder, &setting)
+                }),
         )
     }
 }

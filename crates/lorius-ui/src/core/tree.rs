@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use lorius_gfx::{Point, Rect};
+use lorius_gfx::{Color, Point, Rect};
 
 use crate::behavior::field::Field;
 use crate::behavior::text_select::TextSelection;
@@ -50,6 +50,7 @@ use crate::image::store::{Changes, Entry, Images, Progress, Showing};
 use crate::image::{Image, Placing, Surroundings};
 use crate::platform::{Appearance, Controls, Metrics, PickerId, SystemAction};
 use crate::surface::SurfaceNode;
+use crate::text::content::{self, Ink, SharedText};
 use crate::text::lines::Lines;
 
 pub(crate) enum NodeKind {
@@ -114,7 +115,9 @@ impl ImageNode {
 }
 
 pub(crate) struct TextNode {
-    pub(crate) text: String,
+    pub(crate) text: SharedText,
+    /// Parts have no colors of their own.
+    pub(crate) plain: bool,
     pub(crate) max_lines: Option<usize>,
     pub(crate) trim: bool,
     /// Has a line under it while access keys show.
@@ -123,6 +126,16 @@ pub(crate) struct TextNode {
     pub(crate) laid: Vec<(Option<f32>, Rc<Lines>)>,
     /// For the width it is placed in.
     pub(crate) lines: Option<Rc<Lines>>,
+}
+
+impl TextNode {
+    /// To draw it with, where text has `color`.
+    pub(crate) fn ink(&self, color: Color) -> Ink<'_> {
+        Ink {
+            plain: self.plain,
+            ..Ink::of(&*self.text, color)
+        }
+    }
 }
 
 /// Names a node for longer than its index does, which another node may get.
@@ -1193,12 +1206,14 @@ impl Tree {
             }
             Kind::Text {
                 text,
+                plain,
                 max_lines,
                 trim,
                 access_key,
             } => {
                 let node = TextNode {
                     text,
+                    plain,
                     max_lines,
                     trim,
                     access_key,
@@ -1266,12 +1281,20 @@ impl Tree {
                     (NodeKind::Icon(old), NodeKind::Icon(new)) => old != new,
                     (NodeKind::Image(old), NodeKind::Image(new)) => old.placing != new.placing,
                     (NodeKind::Surface(old), NodeKind::Surface(new)) => old.differs(new),
+                    (NodeKind::Text(old), NodeKind::Text(new)) => {
+                        old.plain != new.plain || !content::same(&old.text, &new.text)
+                    }
+                    (NodeKind::Field(old), NodeKind::Field(new)) => {
+                        !content::same(&old.placeholder, &new.placeholder)
+                    }
                     _ => false,
                 };
                 // It may draw anything new.
                 let redraws = matches!(kind, NodeKind::Canvas(_));
                 let reworded = match (&node.kind, &kind) {
-                    (NodeKind::Text(old), NodeKind::Text(new)) => old.text != new.text,
+                    (NodeKind::Text(old), NodeKind::Text(new)) => {
+                        old.text.as_str() != new.text.as_str()
+                    }
                     _ => false,
                 };
                 let relayout = update_kind(&mut node.kind, kind, restyled);
@@ -1747,7 +1770,7 @@ impl Tree {
     /// The text node `index` is, if it is one.
     pub(crate) fn text_of(&self, index: usize) -> Option<&str> {
         match &self.node(index).kind {
-            NodeKind::Text(text) => Some(&text.text),
+            NodeKind::Text(text) => Some(text.text.as_str()),
             _ => None,
         }
     }
@@ -1992,12 +2015,15 @@ fn same_kind(a: &NodeKind, b: &NodeKind) -> bool {
 fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
     match (old, new) {
         (NodeKind::Text(old), NodeKind::Text(new)) => {
-            let same = old.text == new.text
+            let same = content::lays_out_as(&old.text, &new.text)
                 && old.max_lines == new.max_lines
                 && old.trim == new.trim
                 && old.access_key == new.access_key
                 && !restyled;
-            if !same {
+            if same {
+                old.text = new.text;
+                old.plain = new.plain;
+            } else {
                 *old = new;
             }
             !same

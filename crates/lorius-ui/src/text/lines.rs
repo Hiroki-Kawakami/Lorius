@@ -11,7 +11,8 @@ use std::rc::Rc;
 
 use lorius_gfx::{Point, Rect};
 
-use super::{ShapedText, Shaper};
+use super::content::{FontRun, TextContent, font_runs, runs_in};
+use super::{InFonts, ShapedText, Shaper};
 use crate::core::style::TextStyle;
 
 /// How much of a line as high as wide a selected line break looks like.
@@ -21,6 +22,8 @@ const BREAK: f32 = 0.3;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Setting<'a> {
     pub(crate) style: &'a TextStyle,
+    /// The parts of the text in other fonts.
+    pub(crate) runs: &'a [FontRun],
     /// What lines break to fit.
     pub(crate) width: Option<f32>,
     /// More than that end in "…".
@@ -33,9 +36,17 @@ impl<'a> Setting<'a> {
     pub(crate) fn new(style: &'a TextStyle) -> Self {
         Self {
             style,
+            runs: &[],
             width: None,
             max_lines: None,
             one_line: false,
+        }
+    }
+
+    fn fonts(&self) -> InFonts<'a> {
+        InFonts {
+            style: self.style,
+            runs: self.runs,
         }
     }
 }
@@ -49,6 +60,8 @@ struct Line {
     /// Without the spaces it breaks at.
     width: f32,
     shaped: ShapedText,
+    /// How much of its text shows before the "…" that it ends with.
+    kept: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -108,6 +121,17 @@ pub(crate) struct LineAt<'a> {
     pub(crate) shaped: &'a ShapedText,
     /// It ends where a line had no more room.
     pub(crate) goes_on: bool,
+    /// Where the last byte is that shows before the "…" that it ends with, which looks as that.
+    last_shown: Option<usize>,
+}
+
+/// Where in a line something behind or across a part of a text goes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Mark {
+    /// As high as the line.
+    pub(crate) rect: Rect,
+    pub(crate) baseline: f32,
+    pub(crate) cap_height: f32,
 }
 
 impl LineAt<'_> {
@@ -120,21 +144,42 @@ impl LineAt<'_> {
 }
 
 /// As much of `text` as fits together with the "…" that ends it, which stands for all of it up
-/// to `end`.
-fn ellipsized(shaper: &mut dyn Shaper, text: &str, setting: &Setting, end: usize) -> ShapedText {
+/// to `end`, and how much of it that is. The "…" is as what is before it.
+fn ellipsized(
+    shaper: &mut dyn Shaper,
+    text: &str,
+    fonts: InFonts,
+    width: Option<f32>,
+    end: usize,
+) -> (ShapedText, usize) {
     let mut cut = text.len();
-    if let Some(width) = setting.width {
-        let room = width - shaper.shape("…", setting.style).width;
-        let shaped = shaper.shape(text, setting.style);
+    if let Some(width) = width {
+        let styles = fonts.runs.iter().map(|run| run.style(fonts.style));
+        // Which of them it is in is not known yet.
+        let widths = std::iter::once(*fonts.style)
+            .chain(styles)
+            .map(|style| shaper.shape("…", (&style).into()).width);
+        let room = width - widths.fold(0.0, f32::max);
+        let shaped = shaper.shape(text, fonts);
         let fits = shaped.carets.iter().rfind(|(_, x)| *x <= room + 0.5);
         cut = fits.map_or(0, |(at, _)| *at);
     }
-    let shown = format!("{}…", text[..cut].trim_end());
-    let mut shaped = shaper.shape(&shown, setting.style);
+    let kept = text[..cut].trim_end();
+    let shown = format!("{kept}…");
+    let mut runs = runs_in(fonts.runs, &(0..kept.len()));
+    if let Some(last) = runs.last_mut().filter(|run| run.range.end == kept.len()) {
+        last.range.end = shown.len();
+    }
+    let runs = &runs;
+    let mut shaped = shaper.shape(&shown, InFonts { runs, ..fonts });
     if let Some(last) = shaped.carets.last_mut() {
         last.0 = end;
     }
-    shaped
+    let last = kept.char_indices().next_back().map_or(0, |(at, _)| at);
+    for glyph in &mut shaped.glyphs {
+        glyph.at = glyph.at.min(last);
+    }
+    (shaped, kept.len())
 }
 
 impl Paragraph {
@@ -146,11 +191,10 @@ impl Paragraph {
         left: usize,
         after: Option<usize>,
     ) -> Self {
-        let whole = shaper.shape(text, setting.style);
+        let fonts = setting.fonts();
+        let whole = shaper.shape(text, fonts);
         let ends = match setting.width {
-            Some(width) if whole.width > width + 0.5 => {
-                shaper.breaks(text, setting.style, width, left)
-            }
+            Some(width) if whole.width > width + 0.5 => shaper.breaks(text, fonts, width, left),
             _ => vec![text.len()],
         };
         let complete = ends.last() == Some(&text.len());
@@ -162,14 +206,25 @@ impl Paragraph {
             let elided = i + 1 == left && (!complete || after.is_some());
             let mut range = start..end;
             start = end;
-            let shaped = if elided {
+            let runs = runs_in(fonts.runs, &(range.start..text.len()));
+            let from_here = InFonts {
+                runs: &runs,
+                ..fonts
+            };
+            let (shaped, kept) = if elided {
                 let to = after.unwrap_or(text.len());
                 let shown = &text[range.start..];
                 range.end = to;
-                ellipsized(shaper, shown, setting, to - range.start)
+                let end = to - range.start;
+                let (shaped, kept) = ellipsized(shaper, shown, from_here, setting.width, end);
+                (shaped, Some(kept))
             } else {
                 let whole = whole.take();
-                whole.unwrap_or_else(|| shaper.shape(&text[range.clone()], setting.style))
+                let shape = || {
+                    let runs = &runs_in(&runs, &(0..range.len()));
+                    shaper.shape(&text[range.clone()], InFonts { runs, ..fonts })
+                };
+                (whole.unwrap_or_else(shape), None)
             };
             let width = if i + 1 < count {
                 shaped.caret_x(text[range.clone()].trim_end().len())
@@ -182,6 +237,7 @@ impl Paragraph {
                 height,
                 width,
                 shaped,
+                kept,
             }
         });
         let lines: Vec<Line> = lines.collect();
@@ -194,8 +250,19 @@ impl Paragraph {
 }
 
 impl Lines {
+    /// Lays out `content` in the fonts its parts have.
+    pub(crate) fn of(
+        shaper: &mut dyn Shaper,
+        content: &dyn TextContent,
+        setting: &Setting,
+    ) -> Self {
+        let runs = &font_runs(content);
+        let setting = Setting { runs, ..*setting };
+        Self::lay(shaper, content.as_str(), &setting, None)
+    }
+
     /// Lays out `text`, taking over from `before`, laid out with the same setting, the
-    /// paragraphs that are the same.
+    /// paragraphs that are the same. Neither has parts in other fonts then.
     pub(crate) fn lay(
         shaper: &mut dyn Shaper,
         text: &str,
@@ -237,7 +304,9 @@ impl Lines {
                 Rc::clone(&known[known.len() + i - count].paragraph)
             } else {
                 let after = (i + 1 < count).then_some(text.len() - start);
-                Rc::new(Paragraph::lay(shaper, part, setting, left, after))
+                let runs = &runs_in(setting.runs, &(start..start + part.len()));
+                let setting = Setting { runs, ..*setting };
+                Rc::new(Paragraph::lay(shaper, part, &setting, left, after))
             };
             let widest = paragraph.lines.iter().map(|line| line.width);
             lines.width = widest.fold(lines.width, f32::max);
@@ -287,16 +356,19 @@ impl Lines {
             top,
             height,
             shaped,
+            kept,
             ..
         } = &placed.paragraph.lines[line];
         let top = placed.top + top;
+        let start = placed.start + range.start;
         LineAt {
-            range: placed.start + range.start..placed.start + range.end,
+            range: start..placed.start + range.end,
             top,
             height: *height,
             baseline: top + shaped.baseline(*height),
             shaped,
             goes_on: line + 1 < placed.paragraph.lines.len(),
+            last_shown: kept.map(|kept| start + kept.saturating_sub(1)),
         }
     }
 
@@ -408,6 +480,26 @@ impl Lines {
         boxes.collect()
     }
 
+    /// Where what marks `range` goes, for each line it shows in. An "…" is marked as what is
+    /// before it.
+    pub(crate) fn marks(&self, range: Range<usize>) -> impl Iterator<Item = Mark> {
+        let (first, past) = (range.start, range.end);
+        self.parts(range).filter_map(move |(line, start, end, _)| {
+            let end = match line.last_shown {
+                Some(last) if first > last => return None,
+                Some(last) if past > last => line.range.end,
+                _ => end,
+            };
+            let (from, to) = (self.x_in(&line, start), self.x_in(&line, end));
+            let left = from.min(to);
+            Some(Mark {
+                rect: Rect::new(left, line.top, from.max(to) - left, line.height),
+                baseline: line.baseline,
+                cap_height: line.shaped.cap_height,
+            })
+        })
+    }
+
     /// What to fill behind `range` for it to look selected: whole lines high, with a little for
     /// each line break.
     pub(crate) fn selection(&self, range: Range<usize>) -> Vec<Rect> {
@@ -456,6 +548,7 @@ mod tests {
     use super::*;
     use crate::core::style::Family;
     use crate::text::FixedShaper;
+    use crate::text::content::{rich_text, span};
 
     /// 5 points a character.
     const STYLE: TextStyle = TextStyle {
@@ -510,6 +603,52 @@ mod tests {
         let end = Point { x: 100.0, y: 0.0 };
         assert_eq!(lines.spot_at(end), Spot::at(7));
         assert_eq!(lines.x_of(Spot::at(5)), 15.0);
+    }
+
+    /// Of `text`, with what is in `bold` twice as wide.
+    fn lay_bold(
+        text: &str,
+        bold: Range<usize>,
+        width: Option<f32>,
+        max_lines: Option<usize>,
+    ) -> Lines {
+        let content = rich_text([
+            span(&text[..bold.start]),
+            span(&text[bold.clone()]).weight(700),
+            span(&text[bold.end..]),
+        ]);
+        let setting = Setting {
+            width,
+            max_lines,
+            ..Setting::new(&STYLE)
+        };
+        Lines::of(&mut FixedShaper, &content, &setting)
+    }
+
+    #[test]
+    fn parts_in_other_fonts_keep_them_on_each_line() {
+        let lines = lay_bold("one two\nsix", 4..9, None, None);
+        let widths: Vec<_> = lines.all().map(|line| line.shaped.width).collect();
+        assert_eq!(widths, [50.0, 20.0]);
+        let lines = lay_bold("one two six", 4..7, Some(40.0), None);
+        assert_eq!(ranges(&lines), [0..4, 4..8, 8..11]);
+        let widths: Vec<_> = lines.all().map(|line| line.shaped.width).collect();
+        assert_eq!(widths, [20.0, 35.0, 15.0]);
+    }
+
+    #[test]
+    fn an_ellipsis_is_as_what_is_before_it() {
+        let lines = lay_bold("one two", 1..5, Some(35.0), Some(1));
+        let line = lines.all().next().unwrap();
+        assert_eq!((line.shaped.width, line.last_shown), (35.0, Some(2)));
+        assert_eq!(line.shaped.glyphs.last().unwrap().at, 2);
+        let marked = |range| -> Vec<_> {
+            let marks = lines.marks(range);
+            marks.map(|mark| (mark.rect.x, mark.rect.width)).collect()
+        };
+        assert_eq!(marked(0..1), [(0.0, 5.0)]);
+        assert_eq!(marked(1..5), [(5.0, 30.0)]);
+        assert_eq!(marked(5..7), []);
     }
 
     #[test]

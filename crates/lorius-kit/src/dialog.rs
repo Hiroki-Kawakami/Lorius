@@ -6,8 +6,9 @@
 use std::rc::Rc;
 
 use lorius_ui::{
-    Alert, Align, Built, Common, Dialog, Element, ElementExt, Insets, IntoElement, PaintExt, Style,
-    TextStyle, ViewCx, Widget, appear, column, disappear, row, spacer, style, text, title_bar,
+    Alert, Align, Built, Common, Dialog, Element, ElementExt, Insets, IntoElement, IntoText,
+    PaintExt, SharedText, Style, TextStyle, ViewCx, Widget, appear, column, disappear, row, spacer,
+    style, text, title_bar,
 };
 
 use crate::made::{Part, made};
@@ -75,14 +76,14 @@ fn surface(theme: &Theme) -> Style {
 #[derive(Clone)]
 pub struct Heading {
     common: Common,
-    text: String,
+    text: SharedText,
 }
 
 /// What an [`alert`] asks or tells, above the rest of it.
-pub fn heading(text: impl Into<String>) -> Rc<Heading> {
+pub fn heading(text: impl IntoText) -> Rc<Heading> {
     Rc::new(Heading {
         common: Common::default(),
-        text: text.into(),
+        text: text.into_text(),
     })
 }
 
@@ -103,7 +104,7 @@ impl Widget for Heading {
             weight: 650,
             ..theme.text
         };
-        text(&self.text)
+        text(self.text.clone())
             .text_style(large)
             .style(theme.dialog.title.clone())
             .into()

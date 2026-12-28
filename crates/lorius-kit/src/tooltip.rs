@@ -5,7 +5,9 @@
 
 use std::rc::Rc;
 
-use lorius_ui::{ElementExt, Interact, OpenExt, PaintExt, Unshare, ViewCx, appear, column, text};
+use lorius_ui::{
+    ElementExt, Interact, IntoText, OpenExt, PaintExt, Unshare, ViewCx, appear, column, text,
+};
 
 use crate::float::surface;
 use crate::made::{Part, made};
@@ -15,12 +17,12 @@ use crate::theme::theme;
 pub trait TooltipExt: Sized {
     /// Shows `text` near the element when a mouse rests on it. It does not name the element:
     /// one with only an icon needs a [`label`](ElementExt::label) too.
-    fn tooltip(self, text: impl Into<String>) -> Self;
+    fn tooltip(self, text: impl IntoText) -> Self;
 }
 
 impl<T: Interact + Unshare + ?Sized> TooltipExt for Rc<T> {
-    fn tooltip(self, words: impl Into<String>) -> Self {
-        let words = words.into();
+    fn tooltip(self, words: impl IntoText) -> Self {
+        let words = words.into_text();
         self.hint(move |cx: &mut ViewCx| {
             let look = made(&theme(cx), Part::Tooltip, |theme| {
                 surface(theme)
