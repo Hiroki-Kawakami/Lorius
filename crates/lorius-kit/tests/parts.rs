@@ -1406,6 +1406,70 @@ fn a_menu_of_a_field_shows_the_keys_there_are() {
     assert_eq!(app.count(&format!("text '{keys}'")), 1);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shows {
+    Meter,
+    Switch(bool),
+    Segmented,
+}
+
+struct Exchanged(State<Shows>);
+
+impl Component for Exchanged {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        let shown: Element = match cx.read(&self.0) {
+            Shows::Meter => meter(1.0),
+            Shows::Switch(on) => switch(on).on_change(|_, _| {}).label("Part"),
+            Shows::Segmented => segmented(0, [choice(0, "One"), choice(1, "Two")])
+                .on_change(|_, _| {})
+                .label("Part"),
+        };
+        row([shown]).padding(8.0)
+    }
+}
+
+#[test]
+fn a_part_does_not_go_on_from_one_of_another_type() {
+    let picture = |app: &mut TestApp| {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("exchanged.png");
+        app.snapshot(&path);
+        std::fs::read(path).unwrap()
+    };
+    let show = |shows| {
+        let shown = state(shows);
+        let mut app = open(Exchanged(shown.clone()), 200.0, 50.0);
+        picture(&mut app);
+        (app, shown)
+    };
+    for (from, to) in [
+        (Shows::Meter, Shows::Switch(true)),
+        (Shows::Switch(true), Shows::Segmented),
+    ] {
+        let (mut app, shown) = show(from);
+        shown.set(to);
+        app.advance(Duration::ZERO);
+        assert!(
+            picture(&mut app) == picture(&mut show(to).0),
+            "{from:?} {to:?}"
+        );
+    }
+
+    let (mut app, shown) = show(Shows::Switch(false));
+    app.key("tab");
+    shown.set(Shows::Switch(true));
+    app.advance(Duration::ZERO);
+    let first = picture(&mut app);
+    assert!(app.find("'Part'").is("focused"));
+    app.advance(Duration::from_secs(1));
+    assert!(picture(&mut app) != first, "it slides");
+    shown.set(Shows::Segmented);
+    assert_eq!(app.count("focused"), 0);
+}
+
 struct Plain;
 
 impl Component for Plain {

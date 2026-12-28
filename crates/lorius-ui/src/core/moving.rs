@@ -737,6 +737,81 @@ mod tests {
         between(light, test.light(10.0, 10.0), 255);
     }
 
+    /// Made of another element, as the parts of a component library are.
+    #[derive(Clone)]
+    struct Part {
+        common: Common,
+        made_of: Element,
+    }
+
+    impl Widget for Part {
+        fn common(&self) -> &Common {
+            &self.common
+        }
+
+        fn common_mut(&mut self) -> &mut Common {
+            &mut self.common
+        }
+
+        fn build(&self, _: &mut ViewCx) -> Built {
+            Rc::clone(&self.made_of).into()
+        }
+    }
+
+    #[test]
+    fn nothing_comes_back_as_another_type() {
+        let mut test = show(|value, _| {
+            let square = square(WHITE)
+                .animate(appear(even(), |f| f.opacity(0.0)))
+                .animate(disappear(even(), |f| f.opacity(0.0)));
+            // Beside the picture of the one before.
+            let part = Part {
+                common: Common::default(),
+                made_of: square.clone().absolute(Edges {
+                    left: Some(60.0),
+                    top: Some(0.0),
+                    ..Edges::default()
+                }),
+            };
+            let shown: Option<Element> = match value {
+                0 => Some(square.key("square")),
+                1 => None,
+                _ => Some(Rc::new(part).key("square")),
+            };
+            row([]).children(shown).into_element()
+        });
+        test.set(1);
+        test.wait(50);
+        test.set(2);
+        assert_eq!(test.light(70.0, 10.0), 0);
+        between(20, test.light(10.0, 10.0), 235);
+        test.wait(110);
+        assert_eq!((test.light(70.0, 10.0), test.light(10.0, 10.0)), (255, 0));
+    }
+
+    #[test]
+    fn another_type_does_not_go_on_from_the_one_before() {
+        let mut test = show(|value, _| {
+            let color = if value == 0 { BLACK } else { WHITE };
+            let square = square(color).animate(transition(Animated::COLOR, even()));
+            let part = Part {
+                common: Common::default(),
+                made_of: square.clone(),
+            };
+            if value == 2 {
+                Rc::new(part).key("square").into_element()
+            } else {
+                square.key("square").into_element()
+            }
+        });
+        test.set(2);
+        assert_eq!((test.light(10.0, 10.0), test.is_moving()), (255, false));
+        test.set(0);
+        assert_eq!((test.light(10.0, 10.0), test.is_moving()), (0, false));
+        test.set(1);
+        assert_eq!((test.light(10.0, 10.0), test.is_moving()), (0, true));
+    }
+
     #[test]
     fn disappearing_can_be_at_once() {
         let mut test = show(|value, _| {

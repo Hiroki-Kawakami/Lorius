@@ -462,6 +462,7 @@ impl Tree {
                 on_close_request: spec.on_close_request.clone(),
                 ..Interaction::default()
             },
+            widget: None,
             placed: Some(Placed {
                 element: None,
                 inherited: style,

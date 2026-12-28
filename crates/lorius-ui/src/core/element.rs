@@ -50,7 +50,7 @@ pub type Element = Rc<dyn Widget>;
 /// Something a view can place. Implement it for a part of a component library, which is to be
 /// [`Clone`]: keep what the view asked for in a [`Common`], and build the part out of other
 /// elements.
-pub trait Widget: CopyWidget + 'static {
+pub trait Widget: CopyWidget + WidgetType + 'static {
     fn common(&self) -> &Common;
 
     fn common_mut(&mut self) -> &mut Common;
@@ -59,6 +59,17 @@ pub trait Widget: CopyWidget + 'static {
     /// returned, over what that one sets itself, so there is no need to pass it on. It runs each
     /// time the element is placed.
     fn build(&self, cx: &mut ViewCx) -> Built;
+}
+
+#[doc(hidden)]
+pub trait WidgetType {
+    fn widget_type(&self) -> TypeId;
+}
+
+impl<W: Widget> WidgetType for W {
+    fn widget_type(&self) -> TypeId {
+        TypeId::of::<W>()
+    }
 }
 
 /// An element that looks as [`PaintExt`](crate::PaintExt) says. A widget made of others passes
@@ -162,6 +173,7 @@ impl Built {
             common: Common::default(),
             look,
             interaction,
+            widget: None,
             placed: None,
         })))
     }
@@ -185,6 +197,9 @@ pub(crate) struct Spec {
     pub(crate) common: Common,
     pub(crate) look: Look,
     pub(crate) interaction: Interaction,
+    /// The type of the element the view placed, whatever that is made of; `None` where it was not
+    /// of an element.
+    pub(crate) widget: Option<TypeId>,
     pub(crate) placed: Option<Placed>,
 }
 

@@ -39,7 +39,8 @@ fn main() -> lorius::gfx::Result<()> {
 
 - A component's fields are what its parent gives it. Its `State` is made once by `init` and kept for as long as the component stays in its place.
 - `view` runs again when a `State` it `read` changes, and when the parent places the component again, unless `same` says that nothing differs. A state that is only `get` is not followed.
-- Among siblings, elements are matched with those of the last view by position, or by `key`. What is matched keeps its state, focus and scroll position. `empty()` holds the place of something not shown.
+- Among siblings, elements are matched with those of the last view by position, or by `key`, and only with one of the same type: a `switch` never goes on as a `meter`, even with the same `key`. What is matched keeps its state, focus and scroll position, and its transitions start from how it showed. `empty()` holds the place of something not shown.
+- Where all of the content is exchanged, such as with a tab, give it a `key` for what it shows. Else a part of the new content that is of the same type and in the same place as one before, such as a `row` or a `switch`, goes on as that one.
 - An `Element` only says what is to be there. A component can keep one that its parent gives it in a field, and place it with `clone` each time its `view` runs:
 
   ```rust

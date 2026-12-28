@@ -136,6 +136,8 @@ pub(crate) struct Node {
     /// Tells it apart from others that had its index.
     born: u64,
     pub(crate) kind: NodeKind,
+    /// As of its [`Spec`].
+    widget: Option<TypeId>,
     pub(crate) key: Option<u64>,
     pub(crate) parent: Option<usize>,
     pub(crate) children: Vec<usize>,
@@ -199,6 +201,7 @@ impl Node {
         Self {
             born: 0,
             kind,
+            widget: None,
             key,
             place: 0,
             marks: None,
@@ -297,7 +300,7 @@ impl Node {
     }
 
     pub(crate) fn is_like(&self, other: &Self) -> bool {
-        same_kind(&self.kind, &other.kind)
+        self.widget == other.widget && same_kind(&self.kind, &other.kind)
     }
 
     /// The box and radius outside which what is inside the node, while its box is `frame`, does
@@ -675,6 +678,7 @@ impl Tree {
             },
             look: Look::default(),
             interaction: Interaction::default(),
+            widget: None,
             placed: None,
         };
         let root = self.reconcile_spec(spec, self.root, TextStyle::default(), None);
@@ -1091,6 +1095,7 @@ impl Tree {
         uses: OnceCell<Rc<Uses>>,
     ) -> Spec {
         let placed = (Rc::strong_count(&element) > 1).then(|| Rc::downgrade(&element));
+        let widget = element.widget_type();
         let mut common = Common::default();
         loop {
             common = common.over(element.common().clone());
@@ -1103,6 +1108,7 @@ impl Tree {
                 BuiltKind::Element(inner) => element = inner,
                 BuiltKind::Node(mut spec) => {
                     spec.common = common;
+                    spec.widget = Some(widget);
                     spec.placed = Some(Placed {
                         element: placed,
                         inherited,
@@ -1148,10 +1154,21 @@ impl Tree {
             common,
             look,
             interaction,
+            widget,
             placed,
         } = spec;
+        let existing = existing.and_then(|index| {
+            if self.node(index).widget != widget {
+                self.take_away(index);
+                return None;
+            }
+            Some(index)
+        });
         if let Kind::Component(component) = kind {
-            return self.reconcile_component(component, common, placed, existing, inherited, owner);
+            let index =
+                self.reconcile_component(component, common, placed, existing, inherited, owner);
+            self.node_mut(index).widget = widget;
+            return index;
         }
         let owner = owner.expect("only the root component has no owner");
         let text_style = look.text_style().unwrap_or(inherited);
@@ -1280,6 +1297,7 @@ impl Tree {
                 index
             }
         };
+        self.node_mut(index).widget = widget;
         self.put(index, placed);
         let (attached, bound) = self.dress(index, common, look, interaction);
         self.reconcile_attached(index, attached, text_style, owner);
