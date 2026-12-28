@@ -26,6 +26,7 @@ use crate::core::events::{Click, CloseRequest, Drag};
 use crate::core::flyout::{Make, Opens};
 use crate::core::focus::{Focusable, NodeHandle};
 use crate::core::geometry::{Insets, SafeArea, Sides};
+use crate::core::grid::Tracks;
 use crate::core::keymap::Action;
 use crate::core::menus::ShownWhile;
 use crate::core::popover::PopoverSpec;
@@ -223,6 +224,7 @@ pub(crate) enum Kind {
     Empty,
     Flex {
         direction: Direction,
+        wraps: bool,
         title_bar: bool,
         children: Vec<Element>,
         /// With the index of the child it lies over.
@@ -242,6 +244,8 @@ pub(crate) enum Kind {
     Surface(Rc<dyn SurfaceSource>, Placing),
     Arranged {
         arrange: Rc<dyn Arrange>,
+        /// All that tells `arrange` from another of its type; `None` where that is not known.
+        tracks: Option<Rc<Tracks>>,
         children: Vec<Element>,
     },
     Component(Rc<dyn AnyComponent>),
@@ -406,7 +410,9 @@ common_methods! {
     fn padding_xy(x: f32, y: f32) => |l| l.padding = Some(Insets::xy(x, y));
     fn padding_insets(insets: Insets) => |l| l.padding = Some(insets);
     /// Between children.
-    fn gap(gap: f32) => |l| l.gap = Some(gap);
+    fn gap(gap: f32) => |l| (l.gap_x, l.gap_y) = (Some(gap), Some(gap));
+    /// Between children side by side, and between those one above another.
+    fn gap_xy(x: f32, y: f32) => |l| (l.gap_x, l.gap_y) = (Some(x), Some(y));
     /// What `grow` and `shrink` start from along the parent's main axis, in place of the size
     /// the element wants; 0 shares the room by weight alone.
     fn basis(basis: f32) => |l| l.basis = Some(basis);
@@ -414,11 +420,21 @@ common_methods! {
     fn grow(weight: f32) => |l| l.grow = Some(weight);
     /// The element's share of the room missing along the parent's main axis.
     fn shrink(weight: f32) => |l| l.shrink = Some(weight);
-    /// Where children go across the main axis.
-    fn align(align: Align) => |l| l.align = Some(align);
-    fn align_self(align: Align) => |l| l.align_self = Some(align);
+    /// Where children go across the main axis, or in both directions in a
+    /// [`stack`](crate::stack) or a [`grid`](crate::grid).
+    fn align(align: Align) => |l| (l.align_x, l.align_y) = (Some(align), Some(align));
+    /// [`align`](Self::align) with one of its own for each direction.
+    fn align_xy(x: Align, y: Align) => |l| (l.align_x, l.align_y) = (Some(x), Some(y));
+    /// Where the element goes, in place of what `align` of its parent says.
+    fn align_self(align: Align) => |l| (l.align_self_x, l.align_self_y) = (Some(align), Some(align));
+    /// [`align_self`](Self::align_self) with one of its own for each direction.
+    fn align_self_xy(x: Align, y: Align) => |l| (l.align_self_x, l.align_self_y) = (Some(x), Some(y));
     /// Where children go along the main axis.
     fn justify(justify: Justify) => |l| l.justify = Some(justify);
+    /// How many columns of a [`grid`](crate::grid) the element goes across.
+    fn column_span(columns: usize) => |l| l.column_span = Some(columns);
+    /// How many rows of a [`grid`](crate::grid) the element goes across, from its own down.
+    fn row_span(rows: usize) => |l| l.row_span = Some(rows);
     /// Takes the element out of its parent's flow and places it over the parent's content box,
     /// in from its edges. Between two edges the element spans; at one it keeps its size; at
     /// neither it is centered.
@@ -557,6 +573,7 @@ pub struct Flex {
     look: Look,
     interaction: Interaction,
     direction: Direction,
+    wraps: bool,
     title_bar: bool,
     children: Vec<Element>,
     mark: Option<(usize, Element)>,
@@ -570,6 +587,7 @@ fn flex<const N: usize>(direction: Direction, children: [Element; N]) -> Rc<Flex
         look: Look::default(),
         interaction: Interaction::default(),
         direction,
+        wraps: false,
         title_bar: false,
         children: children.into(),
         mark: None,
@@ -631,6 +649,16 @@ impl Flex {
         self
     }
 
+    /// Goes on in another line with the children that have no room in the one before. `grow`,
+    /// `shrink`, `align` and `justify` work in each line. It shrinks where its parent lacks room,
+    /// unless `shrink` says otherwise.
+    pub fn wrap(mut self: Rc<Self>) -> Rc<Self> {
+        let flex = Rc::make_mut(&mut self);
+        flex.wraps = true;
+        flex.common.layout.shrink.get_or_insert(1.0);
+        self
+    }
+
     /// Lays `mark` over child `at` and in front of all children, taking no room, such as for the
     /// line under the one chosen. [`absolute`](ElementExt::absolute) on it is in from the edges
     /// of that child, whose conditions it can [`inherit`](InteractExt::inherit_state). A
@@ -654,6 +682,7 @@ impl Widget for Flex {
     fn build(&self, _: &mut ViewCx) -> Built {
         let kind = Kind::Flex {
             direction: self.direction,
+            wraps: self.wraps,
             title_bar: self.title_bar,
             children: self.children.clone(),
             mark: self.mark.clone(),

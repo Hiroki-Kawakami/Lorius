@@ -248,6 +248,386 @@ fn empty_and_popovers_take_no_gap() {
     assert_eq!(test.frame("b").x, 14.0);
 }
 
+/// Text 10 points a character wide and 24 high.
+fn large(text: &str) -> Rc<Text> {
+    crate::text(text).label(text).text_style(TextStyle {
+        size: 20.0,
+        line_height: 24.0,
+        ..TextStyle::default()
+    })
+}
+
+#[test]
+fn a_stack_is_as_large_as_the_largest_in_it() {
+    let test = Test::new(200.0, 100.0, |_, _| {
+        let layers = stack([
+            boxed("wide", 80.0, 10.0),
+            row([]).label("whole"),
+            boxed("corner", 10.0, 30.0).align_self_xy(Align::End, Align::Start),
+            words("ab").align_self(Align::Center),
+            boxed("over", 90.0, 90.0).absolute(Edges::default()),
+        ]);
+        column([layers.label("stack").padding(5.0)]).align(Align::Start)
+    });
+    assert_eq!(test.frame("stack"), Rect::new(0.0, 0.0, 90.0, 40.0));
+    assert_eq!(test.frame("wide"), Rect::new(5.0, 5.0, 80.0, 10.0));
+    assert_eq!(test.frame("whole"), Rect::new(5.0, 5.0, 80.0, 30.0));
+    assert_eq!(test.frame("corner"), Rect::new(75.0, 5.0, 10.0, 30.0));
+    assert_eq!(test.frame("ab"), Rect::new(40.0, 14.0, 10.0, 12.0));
+    assert_eq!(test.frame("over").width, 90.0);
+}
+
+#[test]
+fn a_stack_is_measured_at_the_width_it_gets() {
+    for (width, height) in [(100.0, 12.0), (65.0, 24.0)] {
+        let test = Test::new(width, 100.0, |_, _| {
+            column([stack([beside_a_box()]).label("stack"), words("after")])
+        });
+        assert_eq!(test.frame("stack").height, height);
+        assert_eq!(test.frame("line").height, height);
+        assert_eq!(test.frame("after").y, height);
+    }
+}
+
+#[test]
+fn a_stack_hands_its_edges_to_those_that_fill_it() {
+    let mut test = Test::new(100.0, 100.0, |_, _| {
+        stack([
+            row([]).label("whole").safe_area(),
+            boxed("middle", 10.0, 10.0)
+                .align_self(Align::Center)
+                .safe_area(),
+        ])
+    });
+    test.cover(SafeArea {
+        hidden: Insets::all(3.0),
+        margin: Insets::ZERO,
+    });
+    assert_eq!(test.node("whole").padding, Insets::all(3.0));
+    assert_eq!(test.node("middle").padding, Insets::ZERO);
+}
+
+#[test]
+fn what_wraps_goes_on_in_another_line() {
+    let test = Test::new(100.0, 100.0, |_, _| {
+        let tags = row([
+            boxed("a", 40.0, 10.0),
+            boxed("b", 40.0, 20.0),
+            boxed("c", 30.0, 10.0),
+            row([]).label("d").grow(1.0),
+        ]);
+        column([
+            tags.wrap().gap_xy(5.0, 3.0).align(Align::End).label("tags"),
+            row([]).label("after"),
+        ])
+    });
+    assert_eq!(test.frame("tags").height, 33.0);
+    assert_eq!(test.frame("a"), Rect::new(0.0, 10.0, 40.0, 10.0));
+    assert_eq!(test.frame("b"), Rect::new(45.0, 0.0, 40.0, 20.0));
+    assert_eq!(test.frame("c"), Rect::new(0.0, 23.0, 30.0, 10.0));
+    assert_eq!(test.frame("d"), Rect::new(35.0, 33.0, 65.0, 0.0));
+    assert_eq!(test.frame("after").y, 33.0);
+}
+
+#[test]
+fn what_wraps_shrinks_in_a_row_and_fits_what_it_was_measured_at() {
+    let tags = || {
+        let tags = (0..4).map(|i| boxed(&format!("tag {i}"), 20.1, 10.0));
+        row([]).children(tags).wrap().gap(0.7).label("tags")
+    };
+    let test = Test::new(100.0, 100.0, move |_, _| {
+        row([tags(), boxed("end", 50.0, 10.0)]).align(Align::Start)
+    });
+    assert_eq!(test.frame("tags").height, 20.7);
+    assert_eq!(test.frame("tag 2").x, 0.0);
+    assert_eq!(test.frame("end").x, 50.0);
+    let test = Test::new(200.0, 100.0, move |_, _| {
+        column([tags()]).padding(0.3).align(Align::Center)
+    });
+    assert_eq!(test.frame("tags").height, 10.0);
+    assert_eq!(test.frame("tag 3").y, test.frame("tag 0").y);
+}
+
+#[test]
+fn a_child_longer_than_the_line_has_one_of_its_own() {
+    let test = Test::new(45.0, 100.0, |_, _| {
+        row([
+            boxed("a", 10.0, 10.0),
+            words("one two three"),
+            boxed("b", 10.0, 10.0),
+        ])
+        .wrap()
+    });
+    assert_eq!(
+        test.frame("one two three"),
+        Rect::new(0.0, 10.0, 45.0, 24.0)
+    );
+    assert_eq!(test.frame("b"), Rect::new(0.0, 34.0, 10.0, 10.0));
+}
+
+#[test]
+fn a_column_wraps_into_others_beside_it() {
+    let test = Test::new(100.0, 25.0, |_, _| {
+        column([
+            boxed("a", 20.0, 10.0),
+            row([]).label("b").height(10.0),
+            boxed("c", 30.0, 10.0),
+        ])
+        .wrap()
+        .gap_xy(4.0, 2.0)
+    });
+    assert_eq!(test.frame("b"), Rect::new(0.0, 12.0, 20.0, 10.0));
+    assert_eq!(test.frame("c"), Rect::new(24.0, 0.0, 30.0, 10.0));
+}
+
+#[test]
+fn text_shares_a_baseline() {
+    let test = Test::new(200.0, 100.0, |_, _| {
+        let button = row([boxed("icon", 5.0, 5.0), words("ok")])
+            .label("button")
+            .align(Align::Center)
+            .height(30.0);
+        let line = row([
+            large("12"),
+            words("ms"),
+            button,
+            words("cap").trim(),
+            boxed("box", 5.0, 5.0),
+            boxed("top", 5.0, 5.0).align_self(Align::Start),
+        ]);
+        column([
+            line.align(Align::Baseline).label("line"),
+            row([]).label("after"),
+        ])
+    });
+    // The text in the button is from 9 to 21, so that its baseline is at 17.5.
+    assert_eq!(test.frame("12").y, 0.5);
+    assert_eq!(test.frame("ms").y, 9.0);
+    assert_eq!(test.frame("button").y, 0.0);
+    assert_eq!(test.frame("cap").y, 10.5);
+    assert_eq!(test.frame("cap").height, 7.0);
+    assert_eq!(test.frame("box").y, 12.5);
+    assert_eq!(test.frame("top").y, 0.0);
+    assert_eq!(test.frame("line").height, 30.0);
+}
+
+#[test]
+fn a_line_has_room_above_and_below_its_baseline() {
+    let test = Test::new(200.0, 100.0, |_, _| {
+        let low = row([large("a")]).align(Align::End).height(40.0);
+        let high = row([words("b")]).align(Align::Start).height(40.0);
+        let line = row([low, high.label("high")]).align(Align::Baseline);
+        column([line.label("line")])
+    });
+    // At 33 of 40 in one, and at 8.5 of 40 in the other.
+    assert_eq!(test.frame("line").height, 33.0 + 31.5);
+    assert_eq!(test.frame("high").y, 24.5);
+}
+
+#[test]
+fn baselines_are_found_through_components_fields_and_boxes_of_many_kinds() {
+    let test = Test::new(400.0, 100.0, |_, _| {
+        let style = TextStyle {
+            size: 10.0,
+            line_height: 12.0,
+            ..TextStyle::default()
+        };
+        let field = text_input("").text_style(style).height(20.0).label("field");
+        let area = text_area("").text_style(style).padding(4.0).label("area");
+        let stacked = stack([boxed("box", 5.0, 40.0), words("s").align(Align::End)]);
+        let gridded = grid([grid_row([boxed("cell", 5.0, 5.0), words("g")])]);
+        row([
+            large("12"),
+            field.width(30.0),
+            area.width(30.0),
+            stacked.label("stacked"),
+            gridded.label("gridded"),
+            words("a b").width(15.0),
+        ])
+        .align(Align::Baseline)
+    });
+    assert_eq!(test.frame("12").y, 0.0);
+    assert_eq!(test.frame("field").y, 4.5);
+    assert_eq!(test.frame("area").y, 4.5);
+    assert_eq!(test.frame("stacked").y, 8.5);
+    assert_eq!(test.frame("gridded").y, 8.5);
+    assert_eq!(test.frame("a b").y, 8.5);
+}
+
+#[test]
+fn columns_of_a_grid_are_as_wide_in_all_rows() {
+    let test = Test::new(200.0, 100.0, |_, _| {
+        let form = grid([
+            grid_row([words("ab"), row([]).label("first").height(20.0)]),
+            grid_row([words("abcd"), boxed("second", 30.0, 10.0)]),
+            grid_row([words("note").column_span(2)]),
+        ]);
+        column([form
+            .columns([GridTrack::fitted().align(Align::End), GridTrack::share(1.0)])
+            .gap_xy(10.0, 5.0)
+            .label("form")])
+    });
+    assert_eq!(test.frame("ab"), Rect::new(10.0, 0.0, 10.0, 20.0));
+    assert_eq!(test.frame("first"), Rect::new(30.0, 0.0, 170.0, 20.0));
+    assert_eq!(test.frame("abcd"), Rect::new(0.0, 25.0, 20.0, 12.0));
+    assert_eq!(test.frame("second"), Rect::new(30.0, 25.0, 30.0, 10.0));
+    assert_eq!(test.frame("note"), Rect::new(0.0, 42.0, 200.0, 12.0));
+    assert_eq!(test.frame("form").height, 54.0);
+}
+
+#[test]
+fn a_grid_is_as_large_as_it_wants_where_it_can() {
+    let test = Test::new(200.0, 100.0, |_, _| {
+        let cells = grid([
+            grid_row([boxed("a", 10.0, 10.0), boxed("b", 30.0, 10.0)]),
+            grid_row([boxed("c", 25.0, 10.0).column_span(2), words("d")]),
+        ]);
+        let shares = [GridTrack::share(1.0), GridTrack::share(2.0)];
+        column([
+            cells.clone().label("fitted"),
+            cells.columns(shares).label("shared"),
+        ])
+        .align(Align::Start)
+    });
+    assert_eq!(test.frame("fitted"), Rect::new(0.0, 0.0, 45.0, 22.0));
+    assert_eq!(test.frame("shared").width, 50.0);
+}
+
+#[test]
+fn a_grid_without_room_narrows_columns_of_text() {
+    let test = Test::new(70.0, 100.0, |_, _| {
+        let cells = grid([grid_row([
+            boxed("fixed", 20.0, 10.0),
+            words("one two three"),
+            row([]).label("rest"),
+        ])]);
+        let columns = [
+            GridTrack::fitted(),
+            GridTrack::fitted(),
+            GridTrack::share(1.0).min(10.0),
+        ];
+        column([cells.columns(columns), words("after")])
+    });
+    assert_eq!(test.frame("fixed").width, 20.0);
+    assert_eq!(
+        test.frame("one two three"),
+        Rect::new(20.0, 0.0, 40.0, 24.0)
+    );
+    assert_eq!(test.frame("rest"), Rect::new(60.0, 0.0, 10.0, 24.0));
+    assert_eq!(test.frame("after").y, 24.0);
+}
+
+#[test]
+fn cells_reach_across_rows() {
+    let test = Test::new(100.0, 100.0, |_, _| {
+        let cells = grid([
+            grid_row([boxed("tall", 20.0, 44.0).row_span(2), words("a")]),
+            grid_row([words("b"), words("c")]),
+            grid_row([empty(), words("d")]),
+            grid_row([words("last").row_span(9)]),
+        ]);
+        column([cells.gap(4.0).label("grid")]).align(Align::Start)
+    });
+    // It lacks 16 in two rows of 12 with a gap of 4.
+    assert_eq!(test.frame("a"), Rect::new(24.0, 0.0, 5.0, 20.0));
+    assert_eq!(test.frame("b").y, 24.0);
+    assert_eq!(test.frame("b").x, 24.0);
+    assert_eq!(test.frame("c").x, 33.0);
+    assert_eq!(test.frame("d").x, 24.0);
+    assert_eq!(test.frame("last").y, 64.0);
+    assert_eq!(test.frame("grid").height, 76.0);
+}
+
+#[test]
+fn rows_of_a_grid_share_the_height() {
+    let test = Test::new(100.0, 100.0, |_, _| {
+        grid([
+            grid_row([words("head")]),
+            grid_row([row([]).label("one")]).track(GridTrack::share(1.0)),
+            grid_row([row([]).label("three")]).track(GridTrack::share(3.0)),
+            grid_row([row([]).label("foot")]).track(GridTrack::fixed(8.0)),
+        ])
+    });
+    assert_eq!(test.frame("head").height, 12.0);
+    assert_eq!(test.frame("one"), Rect::new(0.0, 12.0, 4.0 * 5.0, 20.0));
+    assert_eq!(test.frame("three").height, 60.0);
+    assert_eq!(test.frame("foot").y, 92.0);
+}
+
+#[test]
+fn cells_of_a_row_share_a_baseline() {
+    let test = Test::new(100.0, 100.0, |_, _| {
+        grid([
+            grid_row([words("name"), large("A")]).track(GridTrack::fitted().align(Align::Baseline)),
+            grid_row([words("other"), large("B")]),
+        ])
+    });
+    assert_eq!(test.frame("name").y, 8.5);
+    assert_eq!(test.frame("A").y, 0.0);
+    assert_eq!(test.frame("other").y, 24.0);
+}
+
+#[test]
+fn a_grid_hands_its_edges_to_cells_at_them() {
+    let mut test = Test::new(100.0, 100.0, |_, _| {
+        let cell = |label: &str| row([]).label(label).safe_area();
+        grid([
+            grid_row([cell("a"), cell("b")]),
+            grid_row([cell("c"), cell("d")]).track(GridTrack::share(1.0)),
+        ])
+        .columns([GridTrack::fixed(50.0), GridTrack::share(1.0)])
+    });
+    test.cover(SafeArea {
+        hidden: Insets::all(3.0),
+        margin: Insets::ZERO,
+    });
+    let padding = |left, top, right, bottom| Insets {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    assert_eq!(test.node("a").padding, padding(3.0, 3.0, 0.0, 0.0));
+    assert_eq!(test.node("d").padding, padding(0.0, 0.0, 3.0, 3.0));
+}
+
+#[test]
+fn only_other_tracks_lay_a_grid_out_again() {
+    let mut test = Test::new(100.0, 100.0, |value, _| {
+        let width = if value == 2 { 20.0 } else { 10.0 };
+        let cell = row([]).background(Color::rgb(value as u32));
+        grid([grid_row([stack([cell])])]).columns([GridTrack::fixed(width)])
+    });
+    for (value, lays_out) in [(1, false), (2, true)] {
+        test.state.set(value);
+        test.tree.rebuild_dirty();
+        assert_eq!(test.tree.layout_dirty, lays_out, "{value}");
+        test.settle();
+    }
+}
+
+#[test]
+fn rows_of_a_grid_keep_their_state_by_key() {
+    let mut test = Test::new(100.0, 100.0, |value, _| {
+        let names: &[&'static str] = if value == 0 { &["b"] } else { &["a", "b"] };
+        let rows = names.iter().map(|&name| {
+            let counted = |name| {
+                component(Counted {
+                    name,
+                    value,
+                    log: Rc::default(),
+                })
+            };
+            grid_row([counted(name), counted("cell").key("cell")]).key(name)
+        });
+        grid([]).rows(rows)
+    });
+    test.set(1);
+    assert_eq!(test.frame("a 1").y, 0.0);
+    assert_eq!(test.frame("b 0").y, 12.0, "b was made with 0");
+    assert_eq!(test.frame("cell 0").y, 12.0);
+}
+
 struct Halves;
 
 impl Arrange for Halves {

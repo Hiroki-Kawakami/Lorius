@@ -31,6 +31,7 @@ use crate::core::events::CloseRequest;
 use crate::core::flyout::Shown;
 use crate::core::focus::{Focusable, NodeHandle, Requests, detach};
 use crate::core::geometry::{Insets, RectExt};
+use crate::core::grid::Tracks;
 use crate::core::keymap::Keymap;
 use crate::core::language::language;
 use crate::core::layout::Measured;
@@ -57,6 +58,7 @@ pub(crate) enum NodeKind {
     Empty,
     Flex {
         direction: Direction,
+        wraps: bool,
         title_bar: bool,
     },
     Text(TextNode),
@@ -64,7 +66,7 @@ pub(crate) enum NodeKind {
     Image(ImageNode),
     Canvas(DrawFn),
     Surface(SurfaceNode),
-    Arranged(Rc<dyn Arrange>),
+    Arranged(Rc<dyn Arrange>, Option<Rc<Tracks>>),
     /// Holds the root of the component's view as its only child, and lays out as that child.
     Component(ComponentId),
     Popover(PopoverNode),
@@ -1190,6 +1192,7 @@ impl Tree {
             Kind::Empty => (NodeKind::Empty, Vec::new()),
             Kind::Flex {
                 direction,
+                wraps,
                 title_bar,
                 mut children,
                 mark,
@@ -1200,6 +1203,7 @@ impl Tree {
                 }
                 let kind = NodeKind::Flex {
                     direction,
+                    wraps,
                     title_bar,
                 };
                 (kind, children)
@@ -1237,7 +1241,11 @@ impl Tree {
                 let node = SurfaceNode::new(source, placing);
                 (NodeKind::Surface(node), Vec::new())
             }
-            Kind::Arranged { arrange, children } => (NodeKind::Arranged(arrange), children),
+            Kind::Arranged {
+                arrange,
+                tracks,
+                children,
+            } => (NodeKind::Arranged(arrange, tracks), children),
             Kind::Popover(spec) => {
                 self.next_popover += 1;
                 let node = PopoverNode {
@@ -1910,7 +1918,17 @@ impl Tree {
             NodeKind::Transformed(_) => node.children.iter().any(|&child| self.keeps_size(child)),
             _ => false,
         };
-        has_shape && node.layout.align_self.is_none()
+        has_shape && node.layout.align_self_x.is_none() && node.layout.align_self_y.is_none()
+    }
+
+    /// Whether node `index` is [`empty`](crate::empty), or a component that shows that.
+    pub(crate) fn is_blank(&self, index: usize) -> bool {
+        let node = self.node(index);
+        match node.kind {
+            NodeKind::Empty => true,
+            NodeKind::Component(_) => node.children.first().is_some_and(|&c| self.is_blank(c)),
+            _ => false,
+        }
     }
 
     pub(crate) fn secondary_at(&self, point: Point) -> Option<usize> {
@@ -2063,9 +2081,9 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             let same = matches!(
                 (&*old, &new),
                 (
-                    NodeKind::Flex { direction: a, title_bar: b },
-                    NodeKind::Flex { direction: c, title_bar: d },
-                ) if a == c && b == d
+                    NodeKind::Flex { direction: a, wraps: b, title_bar: c },
+                    NodeKind::Flex { direction: d, wraps: e, title_bar: f },
+                ) if a == d && b == e && c == f
             );
             *old = new;
             !same
@@ -2073,9 +2091,10 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
         (NodeKind::Transformed(old), NodeKind::Transformed(new)) => {
             std::mem::replace(old, new) != new
         }
-        (old @ NodeKind::Arranged(_), new) => {
-            *old = new;
-            true
+        (NodeKind::Arranged(old, known), NodeKind::Arranged(new, tracks)) => {
+            let same = tracks.is_some() && *known == tracks;
+            (*old, *known) = (new, tracks);
+            !same
         }
         (old, new) => {
             *old = new;

@@ -21,6 +21,7 @@ pub(crate) mod focus;
 pub(crate) mod geometry;
 mod gesture;
 mod gestures;
+pub(crate) mod grid;
 pub(crate) mod items;
 pub(crate) mod keymap;
 pub(crate) mod language;
@@ -37,6 +38,7 @@ pub(crate) mod scrollbar;
 pub(crate) mod scrolling;
 #[cfg(feature = "automation")]
 pub(crate) mod semantics;
+pub(crate) mod stack;
 pub(crate) mod state;
 pub(crate) mod style;
 #[cfg(test)]

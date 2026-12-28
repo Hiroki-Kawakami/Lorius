@@ -64,7 +64,9 @@ fn main() -> lorius::gfx::Result<()> {
 
 | | |
 |---|---|
-| `row`, `column`, `spacer` | children in a line |
+| `row`, `column`, `spacer` | children in a line, or with `wrap` in [several](#lines-that-wrap) |
+| `stack` | children [over one another](#stacks) |
+| `grid` | cells in [rows and columns](#grids) |
 | `text` | wraps; `max_lines` ends it with "…". [Parts of it](#text-with-parts-that-look-different) can look different |
 | `text_input` | a line of text to edit |
 | `text_area` | many lines of text to edit |
@@ -331,7 +333,64 @@ Sizes are in points. Lines work as in CSS flexbox, with these differences:
 - `align` is `Stretch` unless set.
 - `absolute` places an element over the content box of its parent.
 
+`align` and `gap` set both directions at once, and a line takes the one it needs. `align_xy`, `align_self_xy` and `gap_xy` set them apart, which matters where children go in both.
+
 An `Arrange` measures its children and places them by itself.
+
+### Lines that wrap
+
+```rust
+row([]).children(tags).wrap().gap_xy(6.0, 4.0)
+```
+
+- A child that has no room left as large as it wants to be starts another line. `column` wraps too, where its height is limited.
+- `grow`, `shrink`, `align` and `justify` work in each line, which is as high as the highest child in it.
+- What wraps has a `shrink` of 1, so that it gives way in a row around it.
+- `safe_area` in a child does nothing, as the sizes decide which are at an edge. Set it on the line.
+
+### Baselines
+
+```rust
+row([text("12").text_style(large), text("ms")]).align(Align::Baseline)
+```
+
+`Align::Baseline` puts the first lines of text on one line, whatever their size. In a button or a field, and in boxes within boxes, it is the first text inside that counts. What has no text, such as a picture or an icon, stands on the line; `align_self(Align::Center)` puts it in the middle instead. It works in a `row` and in a row of a `grid`. Elsewhere it is as `Start`.
+
+### Stacks
+
+```rust
+stack([picture, caption.align_self_xy(Align::Start, Align::End)])
+```
+
+A `stack` is as large as the largest child, and the last child is in front. Each fills the stack unless `align` says otherwise. One that is `absolute` does not count for the size. Clicks reach what is behind where nothing in front takes them.
+
+### Grids
+
+```rust
+grid([
+    grid_row([text("Name"), name_field]),
+    grid_row([text("Notes"), notes_field]).track(GridTrack::share(1.0)),
+    grid_row([hint.column_span(2)]),
+])
+.columns([GridTrack::fitted().align(Align::End), GridTrack::share(1.0)])
+.gap_xy(12.0, 8.0)
+```
+
+A `GridTrack` says how wide a column is, or how high a row:
+
+| | |
+|---|---|
+| `fitted()` | as large as the largest cell in it, where nothing else is said |
+| `fixed(80.0)` | that many points |
+| `share(1.0)` | a share of the room the others leave, by weight |
+
+- `min` and `max` limit each. `align` is where its cells go: across for a column, down for a row. That of a column is not for cells across several. `align_self` of a cell wins over that, and that over `align` of the grid.
+- There are as many columns as the longest row has cells, or as `columns` has tracks if those are more.
+- `column_span` and `row_span` have a cell go across several. Cells of the rows below go around it. What it needs beyond the tracks it is in goes to those that share, or else evenly to the fitted ones.
+- `empty` takes a place, so that the cells after it stay in their columns.
+- Where there is too little width, columns that share get narrower first, down to their `min`, then fitted ones in which every cell shrinks, as text does. Fitted rows stay as high as they are.
+- A grid as large as it wants to be has no room left to share. Its shares then keep to their weights, each at least as large as its cells.
+- `GridRow::key` keeps the state of the cells of a row where rows come and go. `rows` adds rows made from data, and `cells` cells.
 
 ### Scaled and turned
 

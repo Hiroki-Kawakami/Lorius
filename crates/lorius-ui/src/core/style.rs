@@ -36,6 +36,9 @@ pub enum Align {
     Start,
     Center,
     End,
+    /// In a row or a row of a grid, with the baseline of the first line of text where the others
+    /// have theirs; what has no text stands on it. Elsewhere as `Start`.
+    Baseline,
     #[default]
     Stretch,
 }
@@ -88,13 +91,18 @@ optional_fields!(
         max_height: f32,
         aspect_ratio: f32,
         padding: Insets,
-        gap: f32,
+        gap_x: f32,
+        gap_y: f32,
         basis: f32,
         grow: f32,
         shrink: f32,
-        align: Align,
-        align_self: Align,
+        align_x: Align,
+        align_y: Align,
+        align_self_x: Align,
+        align_self_y: Align,
         justify: Justify,
+        column_span: usize,
+        row_span: usize,
         absolute: Edges,
         scroll_margin: f32,
         scrollbars: Scrollbars,

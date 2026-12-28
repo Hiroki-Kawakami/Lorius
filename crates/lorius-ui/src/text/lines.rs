@@ -337,6 +337,10 @@ impl Lines {
         line.baseline - line.shaped.cap_height
     }
 
+    pub(crate) fn first_baseline(&self) -> f32 {
+        self.line(LineId(0, 0)).baseline
+    }
+
     pub(crate) fn breaks_lines(&self) -> bool {
         self.paragraphs.iter().any(|p| p.paragraph.lines.len() > 1)
     }

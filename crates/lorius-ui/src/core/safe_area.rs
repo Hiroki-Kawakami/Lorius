@@ -7,6 +7,7 @@
 //! structure of the tree alone, never from coordinates: those depend on the padding it decides.
 
 use crate::core::geometry::{Insets, SafeArea, Sides};
+use crate::core::layout::align_across;
 use crate::core::style::{Align, Direction, Justify};
 use crate::core::tree::{NodeKind, Tree};
 use crate::platform::Controls;
@@ -90,16 +91,18 @@ impl Tree {
     }
 
     /// What each of `children`, those in the flow of `index`, reaches of what `reach` is for the
-    /// content of `index`.
+    /// content of `index`. Where it `wraps`, sizes decide which are at an edge, so none counts as
+    /// there.
     pub(crate) fn child_reaches(
         &self,
         index: usize,
         direction: Direction,
+        wraps: bool,
         children: &[usize],
         reach: Reach,
     ) -> Vec<Reach> {
-        if reach == Reach::default() {
-            return vec![reach; children.len()];
+        if wraps || reach == Reach::default() {
+            return vec![Reach::default(); children.len()];
         }
         let layout = &self.node(index).layout;
         let (start, end, cross_start, cross_end) = match direction {
@@ -136,9 +139,10 @@ impl Tree {
                 || own.aspect_ratio.is_some()
                 || self.keeps_size(child);
             sides
-                | match own.align_self.or(layout.align).unwrap_or_default() {
+                | match align_across(direction, layout, own) {
                     Align::Stretch if !sized => cross_start | cross_end,
-                    Align::Stretch | Align::Start => cross_start,
+                    Align::Baseline if direction == Direction::Row => Sides::NONE,
+                    Align::Stretch | Align::Start | Align::Baseline => cross_start,
                     Align::Center => Sides::NONE,
                     Align::End => cross_end,
                 }

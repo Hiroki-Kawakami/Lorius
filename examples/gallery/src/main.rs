@@ -95,6 +95,47 @@ fn heading(title: &str, colors: Colors) -> Element {
         .foreground(colors.dim)
 }
 
+/// Boxes that go on in another line, each with a dot over a corner.
+fn tags(colors: Colors) -> Element {
+    let names = ["stack", "wrap", "baseline", "grid", "split", "transformed"];
+    let tags = names.map(|name| {
+        let dot = row([]).size(8.0, 8.0).radius(4.0).background(colors.accent);
+        stack([
+            boxed(name, colors),
+            dot.align_self_xy(Align::End, Align::Start),
+        ])
+    });
+    row([]).children(tags).wrap().gap(6.0).label("tags")
+}
+
+/// Names and values in columns, with their text on one line, and a swatch down two rows.
+fn facts(colors: Colors) -> Element {
+    let name = |name: &str| text(name).foreground(colors.dim);
+    let large = |value: &str| {
+        text(value).text_style(TextStyle {
+            size: 24.0,
+            line_height: 30.0,
+            ..TextStyle::default()
+        })
+    };
+    let swatch = row([]).width(40.0).radius(6.0).background(colors.accent);
+    grid([
+        grid_row([
+            name("Width"),
+            row([large("1280"), text("pt")])
+                .gap(4.0)
+                .align(Align::Baseline),
+            swatch.row_span(2).align_self(Align::Stretch),
+        ]),
+        grid_row([name("Scale"), large("2")]),
+        grid_row([text("A note may go across all columns.").column_span(3)]),
+    ])
+    .columns([GridTrack::fitted().align(Align::End), GridTrack::share(1.0)])
+    .align_xy(Align::Stretch, Align::Baseline)
+    .gap_xy(12.0, 4.0)
+    .label("facts")
+}
+
 /// A few pixels, each of another color.
 fn swatches() -> Image {
     const SIDE: u32 = 8;
@@ -280,6 +321,9 @@ impl Gallery {
             ])
             .gap(8.0),
             text(cx.read(&s.greeting)).label("greeting"),
+            heading("Layout", colors),
+            tags(colors),
+            facts(colors),
             heading("Drawing", colors),
             self.slider(s, colors, cx),
             canvas(move |painter, size| draw_wave(painter, size, colors))

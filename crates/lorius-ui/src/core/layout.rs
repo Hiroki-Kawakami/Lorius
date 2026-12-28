@@ -6,6 +6,7 @@
 //! Flex layout, as in CSS: a box offers each child what it has, the child says what it wants,
 //! room left goes to `grow` children and room missing comes out of `shrink` ones.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use lorius_gfx::{Rect, Size};
@@ -68,6 +69,20 @@ impl Offer {
 pub(crate) struct Measured {
     layout: u64,
     sizes: Vec<(Offer, Reach, Answer)>,
+    /// How far below its top the first line of text has its baseline, at each size asked for.
+    baselines: Vec<(Size, Reach, Option<f32>)>,
+}
+
+impl Measured {
+    /// That of layout number `layout`.
+    fn of(&mut self, layout: u64) -> &mut Self {
+        if self.layout != layout {
+            self.layout = layout;
+            self.sizes.clear();
+            self.baselines.clear();
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +92,7 @@ struct Answer {
     is_open: bool,
 }
 
-fn clamp(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
+pub(crate) fn clamp(value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
     max.map_or(value, |max| value.min(max))
         .max(min.unwrap_or(0.0))
 }
@@ -109,12 +124,65 @@ fn fixed(direction: Direction, layout: &Layout) -> (Option<f32>, Option<f32>) {
     }
 }
 
+/// Where a child laid out as `child` goes across a line of `direction` in a box laid out as
+/// `layout`.
+pub(crate) fn align_across(direction: Direction, layout: &Layout, child: &Layout) -> Align {
+    let (own, given) = match direction {
+        Direction::Row => (child.align_self_y, layout.align_y),
+        Direction::Column => (child.align_self_x, layout.align_x),
+    };
+    own.or(given).unwrap_or_default()
+}
+
+/// How far from the start of `room` something of `size` is. Baselines come on top.
+pub(crate) fn aligned(align: Align, room: f32, size: f32) -> f32 {
+    match align {
+        Align::Start | Align::Stretch | Align::Baseline => 0.0,
+        Align::Center => (room - size) / 2.0,
+        Align::End => room - size,
+    }
+}
+
+/// How large a line is across, for all of its children.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Across {
+    largest: f32,
+    /// How far down the baseline is that children share, and how far they go on below it.
+    pub(crate) above: f32,
+    below: f32,
+}
+
+impl Across {
+    /// Takes in a child of `size`, with the baseline it shares, if it does, `above` below its top.
+    pub(crate) fn add(&mut self, size: f32, above: Option<f32>) {
+        if let Some(above) = above {
+            self.above = self.above.max(above);
+            self.below = self.below.max(size - above);
+        } else {
+            self.largest = self.largest.max(size);
+        }
+    }
+
+    pub(crate) fn size(&self) -> f32 {
+        self.largest.max(self.above + self.below)
+    }
+}
+
+/// The room between children in a line of `direction`, and between lines.
+fn gaps(direction: Direction, layout: &Layout) -> (f32, f32) {
+    let (x, y) = (layout.gap_x.unwrap_or(0.0), layout.gap_y.unwrap_or(0.0));
+    match direction {
+        Direction::Row => (x, y),
+        Direction::Column => (y, x),
+    }
+}
+
 /// A child in a line that takes some of the room left.
-struct Growing {
-    at: usize,
-    base: f32,
-    weight: f32,
-    limits: (Option<f32>, Option<f32>),
+pub(crate) struct Growing {
+    pub(crate) at: usize,
+    pub(crate) base: f32,
+    pub(crate) weight: f32,
+    pub(crate) limits: (Option<f32>, Option<f32>),
 }
 
 impl Growing {
@@ -125,7 +193,7 @@ impl Growing {
 
 /// Makes those that are `growing` fill `room` with the others in `mains`, and returns what is
 /// left of it. What one cannot take for its limits, the others do.
-fn share(room: f32, mut growing: Vec<Growing>, mains: &mut [f32]) -> f32 {
+pub(crate) fn share(room: f32, mut growing: Vec<Growing>, mains: &mut [f32]) -> f32 {
     while !growing.is_empty() {
         let (mut taken, mut weights) = (mains.iter().sum::<f32>(), 0.0);
         for one in &growing {
@@ -150,6 +218,33 @@ fn share(room: f32, mut growing: Vec<Growing>, mains: &mut [f32]) -> f32 {
         }
     }
     room - mains.iter().sum::<f32>()
+}
+
+/// Takes the room that is missing, which `free` is below zero by, out of `mains` by `weights`,
+/// each down to its `least`, and returns what is still missing. What one cannot give, the others
+/// do.
+pub(crate) fn give(
+    mut free: f32,
+    mut weights: Vec<f32>,
+    least: impl Fn(usize) -> Option<f32>,
+    mains: &mut [f32],
+) -> f32 {
+    while free < 0.0 {
+        let all: f32 = weights.iter().sum();
+        if all <= 0.0 {
+            break;
+        }
+        let missing = std::mem::take(&mut free);
+        for (at, (main, weight)) in mains.iter_mut().zip(&mut weights).enumerate() {
+            let wanted = *main + missing * *weight / all;
+            *main = clamp(wanted, least(at), None);
+            if *main > wanted {
+                free += wanted - *main;
+                *weight = 0.0;
+            }
+        }
+    }
+    free
 }
 
 /// The room for a picture of size `own` in its shape: as `layout` sets it, or else its own but
@@ -264,11 +359,7 @@ impl<'p> Pass<'p> {
             return child.map_or_else(Size::default, |child| self.measure(child, offer, reach));
         }
         let layouts = self.tree.layouts;
-        let measured = &mut self.tree.node_mut(index).measured;
-        if measured.layout != layouts {
-            measured.layout = layouts;
-            measured.sizes.clear();
-        }
+        let measured = self.tree.node_mut(index).measured.of(layouts);
         let known = measured
             .sizes
             .iter()
@@ -321,6 +412,63 @@ impl<'p> Pass<'p> {
         }
     }
 
+    /// Says that what is measured may have another height once its width is settled.
+    pub(crate) fn leave_open(&mut self) {
+        self.is_open = true;
+    }
+
+    /// How far below the top of node `index`, once it is of `size`, the first line of text in it
+    /// has its baseline.
+    pub(crate) fn baseline(&mut self, index: usize, size: Size, reach: Reach) -> Option<f32> {
+        let layouts = self.tree.layouts;
+        let measured = self.tree.node_mut(index).measured.of(layouts);
+        let known = measured.baselines.iter();
+        if let Some(&(.., known)) = known.clone().find(|(s, r, _)| *s == size && *r == reach) {
+            return known;
+        }
+        let around = self.is_open;
+        let baseline = self.find_baseline(index, size, reach);
+        self.is_open = around;
+        let measured = &mut self.tree.node_mut(index).measured;
+        measured.baselines.push((size, reach, baseline));
+        baseline
+    }
+
+    fn find_baseline(&mut self, index: usize, size: Size, reach: Reach) -> Option<f32> {
+        let (padding, inner) = self.tree.insets(index, reach);
+        let content = Rect::new(0.0, 0.0, size.width, size.height).inset(padding);
+        let frames = match &self.tree.node(index).kind {
+            NodeKind::Component(_) => {
+                let child = self.tree.node(index).children.first().copied()?;
+                return self.baseline(child, size, reach);
+            }
+            NodeKind::Text(text) => {
+                let trims = text.trim;
+                let lines = self.text_lines(index, Some(content.width));
+                let above = if trims { lines.above_capitals() } else { 0.0 };
+                return Some(content.y + lines.first_baseline() - above);
+            }
+            NodeKind::Field(_) => {
+                return Some(content.y + self.field_baseline(index, content.size()));
+            }
+            &NodeKind::Flex {
+                direction, wraps, ..
+            } => self.child_frames(index, direction, wraps, content, inner),
+            NodeKind::Arranged(arrange, _) => {
+                let arrange = Rc::clone(arrange);
+                let mut children = self.arranged_children(index, inner, content);
+                children.frames = Some(Vec::new());
+                arrange.place(content.size(), &mut children);
+                children.frames.take().unwrap_or_default()
+            }
+            _ => return None,
+        };
+        frames.into_iter().find_map(|(child, frame, reach)| {
+            let baseline = self.baseline(child, frame.size(), reach)?;
+            Some(frame.y + baseline)
+        })
+    }
+
     fn measure_anew(&mut self, index: usize, offer: Offer, reach: Reach) -> Size {
         let layout = self.tree.node(index).layout.clone();
         let (padding, inner) = self.tree.insets(index, reach);
@@ -369,15 +517,16 @@ impl<'p> Pass<'p> {
             NodeKind::Field(_) => self.measure_field(index, room.width),
             &NodeKind::Flex {
                 direction,
+                wraps,
                 title_bar,
             } => {
                 if title_bar {
                     let height = reach.area.hidden.top;
                     min_height = Some(min_height.unwrap_or(0.0).max(height));
                 }
-                self.measure_children(index, direction, room, inner)
+                self.measure_children(index, direction, wraps, room, inner)
             }
-            NodeKind::Arranged(arrange) => {
+            NodeKind::Arranged(arrange, _) => {
                 let arrange = Rc::clone(arrange);
                 let mut children = self.arranged_children(index, inner, Rect::default());
                 children.fills_width = room.fills_width;
@@ -461,7 +610,7 @@ impl<'p> Pass<'p> {
         inner: Reach,
         content: Rect,
     ) -> Children<'s, 'p> {
-        let NodeKind::Arranged(arrange) = &self.tree.node(index).kind else {
+        let NodeKind::Arranged(arrange, _) = &self.tree.node(index).kind else {
             unreachable!("arranged node");
         };
         let arrange = Rc::clone(arrange);
@@ -474,10 +623,12 @@ impl<'p> Pass<'p> {
             .collect();
         Children {
             pass: self,
+            index,
             nodes,
             inner,
             content,
             fills_width: true,
+            frames: None,
         }
     }
 
@@ -487,11 +638,14 @@ impl<'p> Pass<'p> {
         &mut self,
         index: usize,
         direction: Direction,
+        wraps: bool,
         room: Offer,
         inner: Reach,
     ) -> Size {
         let children = self.flow_children(index);
-        let reaches = self.tree.child_reaches(index, direction, &children, inner);
+        let reaches = self
+            .tree
+            .child_reaches(index, direction, wraps, &children, inner);
         let (main_room, cross_room) = match direction {
             Direction::Row => (room.width, room.height),
             Direction::Column => (room.height, room.width),
@@ -499,42 +653,82 @@ impl<'p> Pass<'p> {
         let line = Line {
             index,
             direction,
+            wraps,
             main_room,
             cross_room,
-            fills_width: room.fills_width,
+            fills_width: room.fills_width && !(wraps && direction == Direction::Column),
         };
         let grow = direction == Direction::Row && room.fills_width;
-        let (mains, free) = self.main_sizes(&line, &children, &reaches, grow);
-        let grows = |&child: &usize| self.tree.node(child).layout.grow.unwrap_or(0.0) > 0.0;
-        if direction == Direction::Row && !grow && free > 0.0 && children.iter().any(grows) {
-            self.is_open = true;
+        let (gap, between) = gaps(direction, &self.tree.node(index).layout);
+        let mut wanted = self.wanted_sizes(&line, &children, &reaches);
+        let runs = self.runs(&line, &wanted);
+        let (mut main, mut cross) = (0.0f32, between * runs.len().saturating_sub(1) as f32);
+        for run in runs {
+            let (children, reaches) = (&children[run.clone()], &reaches[run.clone()]);
+            let mains = &mut wanted[run];
+            let free = self.fit(&line, children, mains, grow);
+            let grows = |&child: &usize| self.tree.node(child).layout.grow.unwrap_or(0.0) > 0.0;
+            if direction == Direction::Row && !grow && free > 0.0 && children.iter().any(grows) {
+                self.is_open = true;
+            }
+            let mut length = gap * children.len().saturating_sub(1) as f32;
+            let mut across = Across::default();
+            for ((&child, &reach), &wanted) in children.iter().zip(reaches).zip(&*mains) {
+                let (child_main, child_cross) = self.cross_size(&line, child, reach, wanted);
+                length += child_main;
+                let above = self.above_baseline(&line, child, reach, child_main, child_cross);
+                across.add(child_cross, above);
+            }
+            main = main.max(length);
+            cross += across.size();
         }
-        let (mut main, mut cross) = (0.0f32, 0.0f32);
-        for ((&child, &reach), &wanted) in children.iter().zip(&reaches).zip(&mains) {
-            let (child_main, child_cross) = self.cross_size(&line, child, reach, wanted);
-            main += child_main;
-            cross = cross.max(child_cross);
-        }
-        let gap = self.tree.node(index).layout.gap.unwrap_or(0.0);
-        main += gap * children.len().saturating_sub(1) as f32;
         size_of(direction, main, cross)
     }
 
-    /// The main sizes of children, as in CSS flex: what each wants, then room left shared by
-    /// `grow` (if `grow`) and room missing taken by `shrink`, within their limits. Also the room
-    /// left over.
-    fn main_sizes(
+    /// Which children are in a line together: those that fit as large as they want to be, or all
+    /// where it does not wrap.
+    fn runs(&self, line: &Line, wanted: &[f32]) -> Vec<Range<usize>> {
+        let whole = 0..wanted.len();
+        let Some(room) = line.main_room.filter(|_| line.wraps) else {
+            return vec![whole];
+        };
+        let (gap, _) = gaps(line.direction, &self.tree.node(line.index).layout);
+        let mut runs = Vec::new();
+        let (mut start, mut length) = (0, 0.0);
+        for (at, wanted) in wanted.iter().enumerate() {
+            let with = length + gap + wanted;
+            // Offered the length it was measured at, sums of it may be off by a little.
+            if at > start && with > room + 0.01 {
+                runs.push(start..at);
+                (start, length) = (at, *wanted);
+            } else {
+                length = if at > start { with } else { *wanted };
+            }
+        }
+        runs.push(start..whole.end);
+        runs
+    }
+
+    /// How far below its top `child` has the baseline that it is aligned by, if it is.
+    fn above_baseline(
         &mut self,
         line: &Line,
-        children: &[usize],
-        reaches: &[Reach],
-        grow: bool,
-    ) -> (Vec<f32>, f32) {
+        child: usize,
+        reach: Reach,
+        main: f32,
+        cross: f32,
+    ) -> Option<f32> {
+        let around = &self.tree.node(line.index).layout;
+        let align = align_across(line.direction, around, &self.tree.node(child).layout);
+        if line.direction != Direction::Row || align != Align::Baseline {
+            return None;
+        }
+        let size = size_of(line.direction, main, cross);
+        Some(self.baseline(child, size, reach).unwrap_or(cross))
+    }
+
+    fn wanted_sizes(&mut self, line: &Line, children: &[usize], reaches: &[Reach]) -> Vec<f32> {
         let direction = line.direction;
-        let (align, gap) = {
-            let layout = &self.tree.node(line.index).layout;
-            (layout.align.unwrap_or_default(), layout.gap.unwrap_or(0.0))
-        };
         let mut mains = Vec::with_capacity(children.len());
         for (&child, &reach) in children.iter().zip(reaches) {
             let layout = &self.tree.node(child).layout;
@@ -544,7 +738,8 @@ impl<'p> Pass<'p> {
             }
             // An aspect ratio takes its main size from the cross size only once that is
             // settled, which stretching does; otherwise it starts from its content.
-            let stretched = layout.align_self.unwrap_or(align) == Align::Stretch;
+            let align = align_across(direction, &self.tree.node(line.index).layout, layout);
+            let stretched = align == Align::Stretch && !line.wraps;
             let cross = if layout.aspect_ratio.is_some() && !stretched {
                 None
             } else {
@@ -560,20 +755,32 @@ impl<'p> Pass<'p> {
                 axes(direction, self.measure(child, offer, reach)).0
             });
         }
-        let of = |child: usize| &self.tree.node(child).layout;
-        let limits = |child: usize| match direction {
-            Direction::Row => (of(child).min_width, of(child).max_width),
-            Direction::Column => (of(child).min_height, of(child).max_height),
-        };
         for (main, &child) in mains.iter_mut().zip(children) {
-            let (min, max) = limits(child);
+            let (min, max) = self.main_limits(line, child);
             *main = clamp(*main, min, max);
         }
+        mains
+    }
+
+    fn main_limits(&self, line: &Line, child: usize) -> (Option<f32>, Option<f32>) {
+        let layout = &self.tree.node(child).layout;
+        match line.direction {
+            Direction::Row => (layout.min_width, layout.max_width),
+            Direction::Column => (layout.min_height, layout.max_height),
+        }
+    }
+
+    /// Fits `mains`, what `children` want, into one line, as in CSS flex: room left is shared by
+    /// `grow` (if `grow`) and room missing taken by `shrink`, within their limits. Returns the
+    /// room left over.
+    fn fit(&self, line: &Line, children: &[usize], mains: &mut [f32], grow: bool) -> f32 {
         let Some(room) = line.main_room else {
-            return (mains, 0.0);
+            return 0.0;
         };
+        let of = |child: usize| &self.tree.node(child).layout;
+        let (gap, _) = gaps(line.direction, of(line.index));
         let gaps = gap * children.len().saturating_sub(1) as f32;
-        let mut free = room - mains.iter().sum::<f32>() - gaps;
+        let free = room - mains.iter().sum::<f32>() - gaps;
         if free > 0.0 && grow {
             let growing = children.iter().enumerate().filter_map(|(at, &child)| {
                 let weight = of(child).grow.filter(|&weight| weight > 0.0)?;
@@ -581,45 +788,26 @@ impl<'p> Pass<'p> {
                     at,
                     base: of(child).basis.unwrap_or(mains[at]),
                     weight,
-                    limits: limits(child),
+                    limits: self.main_limits(line, child),
                 })
             });
             let growing: Vec<Growing> = growing.collect();
             if !growing.is_empty() {
-                free = share(room - gaps, growing, &mut mains);
+                return share(room - gaps, growing, mains);
             }
         } else if free < 0.0 {
-            let mut weights: Vec<f32> = children
-                .iter()
-                .zip(&mains)
-                .map(|(&child, main)| of(child).shrink.unwrap_or(0.0) * main)
-                .collect();
-            // What one cannot give for its minimum, the others do.
-            while free < 0.0 {
-                let shrinks: f32 = weights.iter().sum();
-                if shrinks <= 0.0 {
-                    break;
-                }
-                let missing = std::mem::take(&mut free);
-                for ((main, &child), weight) in mains.iter_mut().zip(children).zip(&mut weights) {
-                    let (min, _) = limits(child);
-                    let wanted = *main + missing * *weight / shrinks;
-                    *main = clamp(wanted, min, None);
-                    if *main > wanted {
-                        free += wanted - *main;
-                        *weight = 0.0;
-                    }
-                }
-            }
+            let weights = children.iter().zip(&*mains);
+            let weights = weights.map(|(&child, main)| of(child).shrink.unwrap_or(0.0) * main);
+            let least = |at: usize| self.main_limits(line, children[at]).0;
+            return give(free, weights.collect(), least, mains);
         }
-        (mains, free)
+        free
     }
 
     /// Whether `child` is as wide as `line`, a column, and that as its room.
     fn stretches_across(&self, line: &Line, child: usize) -> bool {
-        let around = self.tree.node(line.index).layout.align;
         let layout = &self.tree.node(child).layout;
-        let align = layout.align_self.or(around).unwrap_or_default();
+        let align = align_across(line.direction, &self.tree.node(line.index).layout, layout);
         line.fills_width && align == Align::Stretch && layout.aspect_ratio.is_none()
     }
 
@@ -684,7 +872,7 @@ impl<'p> Pass<'p> {
                     text.lines = Some(lines);
                 }
             }
-            NodeKind::Arranged(arrange) => {
+            NodeKind::Arranged(arrange, _) => {
                 let arrange = Rc::clone(arrange);
                 self.place_absolute(index, content, inner);
                 let mut children = self.arranged_children(index, inner, content);
@@ -696,9 +884,15 @@ impl<'p> Pass<'p> {
             }
             NodeKind::Collection(_) => self.place_collection(index, frame),
             NodeKind::Field(_) => self.place_field(index, content),
-            &NodeKind::Flex { direction, .. } => {
+            &NodeKind::Flex {
+                direction, wraps, ..
+            } => {
                 self.place_absolute(index, content, inner);
-                self.place_children(index, direction, content, inner);
+                for (child, frame, reach) in
+                    self.child_frames(index, direction, wraps, content, inner)
+                {
+                    self.place(child, frame, reach);
+                }
                 self.place_mark(index);
             }
             NodeKind::Empty
@@ -721,53 +915,102 @@ impl<'p> Pass<'p> {
         }
     }
 
-    fn place_children(&mut self, index: usize, direction: Direction, content: Rect, inner: Reach) {
+    /// Where the children in the flow of `index` go when its content is in `content`.
+    fn child_frames(
+        &mut self,
+        index: usize,
+        direction: Direction,
+        wraps: bool,
+        content: Rect,
+        inner: Reach,
+    ) -> Vec<(usize, Rect, Reach)> {
         let children = self.flow_children(index);
+        let mut frames = Vec::with_capacity(children.len());
         if children.is_empty() {
-            return;
+            return frames;
         }
-        let reaches = self.tree.child_reaches(index, direction, &children, inner);
+        let reaches = self
+            .tree
+            .child_reaches(index, direction, wraps, &children, inner);
         let (content_main, content_cross) = axes(direction, content.size());
         let line = Line {
             index,
             direction,
+            wraps,
             main_room: Some(content_main),
             cross_room: Some(content_cross),
-            fills_width: true,
+            fills_width: !(wraps && direction == Direction::Column),
         };
-        let (align, justify, gap) = {
-            let layout = &self.tree.node(index).layout;
-            (
-                layout.align.unwrap_or_default(),
-                layout.justify.unwrap_or_default(),
-                layout.gap.unwrap_or(0.0),
-            )
-        };
-        let (mut mains, mut free) = self.main_sizes(&line, &children, &reaches, true);
+        let (_, between) = gaps(direction, &self.tree.node(index).layout);
+        let mut wanted = self.wanted_sizes(&line, &children, &reaches);
+        let mut start = 0.0;
+        for run in self.runs(&line, &wanted) {
+            let (children, reaches) = (&children[run.clone()], &reaches[run.clone()]);
+            let mains = &mut wanted[run];
+            let at = match direction {
+                Direction::Row => (content.x, content.y + start),
+                Direction::Column => (content.x + start, content.y),
+            };
+            start += self.run_frames(&line, children, reaches, mains, at, &mut frames) + between;
+        }
+        frames
+    }
+
+    /// Adds to `frames` where the children of one line go, which starts at `at` and of which
+    /// `mains` are the sizes they want. Returns the size of the line across.
+    fn run_frames(
+        &mut self,
+        line: &Line,
+        children: &[usize],
+        reaches: &[Reach],
+        mains: &mut [f32],
+        at: (f32, f32),
+        frames: &mut Vec<(usize, Rect, Reach)>,
+    ) -> f32 {
+        let direction = line.direction;
+        let content_cross = line.cross_room.unwrap_or(0.0);
+        let mut free = self.fit(line, children, mains, true);
         let mut crosses = Vec::with_capacity(children.len());
-        for ((&child, &reach), main) in children.iter().zip(&reaches).zip(mains.iter_mut()) {
+        let mut across = Across::default();
+        for ((&child, &reach), main) in children.iter().zip(reaches).zip(mains.iter_mut()) {
             let node = self.tree.node(child);
             let layout = &node.layout;
             let (fixed_main, fixed_cross) = fixed(direction, layout);
             let sized = fixed_cross.is_some()
                 || (layout.aspect_ratio.is_some() && fixed_main.is_none())
                 || self.tree.keeps_size(child);
-            let align = layout.align_self.unwrap_or(align);
+            let align = align_across(direction, &self.tree.node(line.index).layout, layout);
+            let stretches = align == Align::Stretch && !sized;
             let (min, max) = match direction {
                 Direction::Row => (layout.min_height, layout.max_height),
                 Direction::Column => (layout.min_width, layout.max_width),
             };
-            let cross = if align == Align::Stretch && !sized {
+            let cross = if stretches && !line.wraps {
                 content_cross
             } else {
-                let (fitted, cross) = self.cross_size(&line, child, reach, *main);
+                let (fitted, cross) = self.cross_size(line, child, reach, *main);
                 free += *main - fitted;
                 *main = fitted;
                 cross.min(content_cross)
             };
-            crosses.push((clamp(cross, min, max), align));
+            let cross = clamp(cross, min, max);
+            let above = self.above_baseline(line, child, reach, *main, cross);
+            across.add(cross, above);
+            crosses.push((cross, align, above, stretches.then_some((min, max))));
         }
+        let line_cross = if line.wraps {
+            across.size()
+        } else {
+            content_cross
+        };
 
+        let (justify, gap) = {
+            let layout = &self.tree.node(line.index).layout;
+            (
+                layout.justify.unwrap_or_default(),
+                gaps(direction, layout).0,
+            )
+        };
         let free = free.max(0.0);
         let between = children.len() - 1;
         let (mut position, spacing) = match justify {
@@ -778,21 +1021,22 @@ impl<'p> Pass<'p> {
             Justify::SpaceBetween => (0.0, gap),
         };
         for (i, &child) in children.iter().enumerate() {
-            let (main, (cross, align)) = (mains[i], crosses[i]);
-            let offset = match align {
-                Align::Start | Align::Stretch => 0.0,
-                Align::Center => (content_cross - cross) / 2.0,
-                Align::End => content_cross - cross,
-            };
+            let (main, (cross, align, above, stretches)) = (mains[i], crosses[i]);
+            let cross = stretches.map_or(cross, |(min, max)| clamp(line_cross, min, max));
+            let offset = above.map_or_else(
+                || aligned(align, line_cross, cross),
+                |above| across.above - above,
+            );
             let size = size_of(direction, main, cross);
             let (x, y) = match direction {
                 Direction::Row => (position, offset),
                 Direction::Column => (offset, position),
             };
-            let frame = Rect::new(content.x + x, content.y + y, size.width, size.height);
-            self.place(child, frame, reaches[i]);
+            let frame = Rect::new(at.0 + x, at.1 + y, size.width, size.height);
+            frames.push((child, frame, reaches[i]));
             position += main + spacing;
         }
+        line_cross
     }
 
     fn flow_children(&self, index: usize) -> Vec<usize> {
@@ -864,6 +1108,8 @@ impl<'p> Pass<'p> {
 struct Line {
     index: usize,
     direction: Direction,
+    /// Whether there are others for what has no room in it.
+    wraps: bool,
     main_room: Option<f32>,
     cross_room: Option<f32>,
     /// Whether the line is as wide as the room.

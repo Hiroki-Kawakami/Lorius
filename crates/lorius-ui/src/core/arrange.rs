@@ -12,9 +12,9 @@ use lorius_gfx::{Rect, Size};
 use crate::core::component::ViewCx;
 use crate::core::element::{Built, Common, Element, Interaction, Kind, Widget, impl_widget};
 use crate::core::geometry::{RectExt, Sides};
-use crate::core::layout::{Offer, Pass};
+use crate::core::layout::{Offer, Pass, clamp};
 use crate::core::safe_area::Reach;
-use crate::core::style::Look;
+use crate::core::style::{Align, Layout, Look};
 
 /// Sizes and places the children of [`arranged`].
 pub trait Arrange: 'static {
@@ -36,6 +36,8 @@ pub trait Arrange: 'static {
 /// The children of an [`arranged`] box, by index.
 pub struct Children<'a, 'b> {
     pub(crate) pass: &'a mut Pass<'b>,
+    /// The node of the box.
+    pub(crate) index: usize,
     pub(crate) nodes: Vec<(usize, Reach)>,
     /// What the box reaches.
     pub(crate) inner: Reach,
@@ -43,6 +45,24 @@ pub struct Children<'a, 'b> {
     pub(crate) content: Rect,
     /// Whether the box is as wide as what it is offered.
     pub(crate) fills_width: bool,
+    /// Takes where children go in place of the children themselves, to find out about that alone.
+    pub(crate) frames: Option<Vec<(usize, Rect, Reach)>>,
+}
+
+/// What an element takes of a grid.
+pub(crate) struct Slot {
+    /// `None` where it shows nothing.
+    pub(crate) child: Option<usize>,
+    pub(crate) columns: usize,
+    pub(crate) rows: usize,
+}
+
+/// `room` within the limits of `layout`.
+fn stretched(room: Size, layout: &Layout) -> Size {
+    Size {
+        width: clamp(room.width, layout.min_width, layout.max_width),
+        height: clamp(room.height, layout.min_height, layout.max_height),
+    }
 }
 
 impl Children<'_, '_> {
@@ -90,6 +110,10 @@ impl Children<'_, '_> {
             ..rect
         };
         debug_assert!(!rect.center().x.is_nan() && !rect.center().y.is_nan());
+        if let Some(frames) = &mut self.frames {
+            frames.push((node, rect, reach));
+            return;
+        }
         self.pass.tree.node_mut(node).left_out = false;
         self.pass.place(node, rect, reach);
     }
@@ -97,7 +121,9 @@ impl Children<'_, '_> {
     /// Keeps child `index` with its state, but neither shows it nor lets it take input until it
     /// is placed again.
     pub(crate) fn leave_out(&mut self, index: usize) {
-        self.pass.tree.node_mut(self.nodes[index].0).left_out = true;
+        if self.frames.is_none() {
+            self.pass.tree.node_mut(self.nodes[index].0).left_out = true;
+        }
     }
 
     /// How far the collection around, whose items stay, is scrolled across, and how far below the
@@ -123,6 +149,127 @@ impl Children<'_, '_> {
     /// [`reaches`](Arrange::reaches) said.
     pub(crate) fn set_reach(&mut self, index: usize, sides: Sides) {
         self.nodes[index].1 = self.inner.only(sides);
+    }
+
+    pub(crate) fn layout(&self, index: usize) -> &Layout {
+        &self.pass.tree.node(self.nodes[index].0).layout
+    }
+
+    /// For each element the box was given, the room it has in a grid, if it has any.
+    pub(crate) fn slots(&self) -> Vec<Option<Slot>> {
+        let tree = &self.pass.tree;
+        let mut shown = self
+            .nodes
+            .iter()
+            .map(|&(node, _)| node)
+            .enumerate()
+            .peekable();
+        let given = tree.node(self.index).children.iter().map(|&node| {
+            let child = shown.next_if(|&(_, shown)| shown == node);
+            let layout = &tree.node(node).layout;
+            (child.is_some() || tree.is_blank(node)).then(|| Slot {
+                child: child.map(|(at, _)| at),
+                columns: layout.column_span.unwrap_or(1),
+                rows: layout.row_span.unwrap_or(1),
+            })
+        });
+        given.collect()
+    }
+
+    pub(crate) fn box_layout(&self) -> &Layout {
+        &self.pass.tree.node(self.index).layout
+    }
+
+    fn has_shape(&self, index: usize) -> bool {
+        self.layout(index).aspect_ratio.is_some() || self.pass.tree.keeps_size(self.nodes[index].0)
+    }
+
+    /// Whether child `index`, aligned by `align`, is as wide and as high as its room.
+    fn stretches(&self, index: usize, (x, y): (Align, Align)) -> (bool, bool) {
+        let layout = self.layout(index);
+        let free = !self.has_shape(index);
+        (
+            free && x == Align::Stretch && layout.width.is_none(),
+            free && y == Align::Stretch && layout.height.is_none(),
+        )
+    }
+
+    /// Has child `index`, aligned by `align`, reach those of `sides` that it is always at.
+    pub(crate) fn reach_as_aligned(&mut self, index: usize, align: (Align, Align), sides: Sides) {
+        let layout = self.layout(index);
+        let limited = (layout.max_width.is_some(), layout.max_height.is_some());
+        let stretches = self.stretches(index, align);
+        let along = |align, whole: bool, start, end| match align {
+            Align::Stretch if whole => start | end,
+            Align::Start | Align::Stretch => start,
+            Align::Center | Align::Baseline => Sides::NONE,
+            Align::End => end,
+        };
+        let across = along(
+            align.0,
+            stretches.0 && !limited.0,
+            Sides::LEFT,
+            Sides::RIGHT,
+        );
+        let down = along(
+            align.1,
+            stretches.1 && !limited.1,
+            Sides::TOP,
+            Sides::BOTTOM,
+        );
+        self.set_reach(index, (across | down) & sides);
+    }
+
+    /// The size of child `index`, aligned by `align`, in a room of `width` and `height`, which is
+    /// settled where it is given.
+    pub(crate) fn size_in(
+        &mut self,
+        index: usize,
+        width: f32,
+        height: Option<f32>,
+        align: (Align, Align),
+    ) -> Size {
+        let (fills_x, fills_y) = self.stretches(index, align);
+        let room = Size {
+            width,
+            height: height.unwrap_or(0.0),
+        };
+        let whole = stretched(room, self.layout(index));
+        let width = if fills_x {
+            whole.width
+        } else {
+            let wanted = self.measure(index, Some(width), height).width;
+            let room = Size {
+                width: wanted.min(width),
+                ..room
+            };
+            stretched(room, self.layout(index)).width
+        };
+        if fills_y && height.is_some() {
+            return Size { width, ..whole };
+        }
+        let (node, reach) = self.nodes[index];
+        let offer = Offer {
+            width: Some(width),
+            height,
+            fills_width: true,
+        };
+        let wanted = self.pass.measure(node, offer, reach).height;
+        let room = Size {
+            width,
+            height: height.map_or(wanted, |height| wanted.min(height)),
+        };
+        Size {
+            width,
+            height: stretched(room, self.layout(index)).height,
+        }
+    }
+
+    /// How far below the top of child `index`, once it is of `size`, its first line of text has
+    /// its baseline.
+    pub(crate) fn baseline(&mut self, index: usize, size: Size) -> Option<f32> {
+        let (node, reach) = self.nodes[index];
+        self.pass.baseline(node, size, reach)
     }
 }
 
@@ -172,6 +319,7 @@ impl Widget for Arranged {
     fn build(&self, _: &mut ViewCx) -> Built {
         let kind = Kind::Arranged {
             arrange: Rc::clone(&self.arrange),
+            tracks: None,
             children: self.children.clone(),
         };
         Built::spec(kind, self.look.clone(), self.interaction.clone())

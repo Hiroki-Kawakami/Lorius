@@ -208,7 +208,7 @@ impl Pass<'_> {
     /// What is before and after the text, with the room each takes along with its gap.
     fn field_sides(&mut self, index: usize) -> Vec<(usize, Size, f32)> {
         let node = self.tree.node(index);
-        let (sides, gap) = (node.children.clone(), node.layout.gap.unwrap_or(0.0));
+        let (sides, gap) = (node.children.clone(), node.layout.gap_x.unwrap_or(0.0));
         let offer = Offer {
             width: None,
             height: None,
@@ -257,6 +257,18 @@ impl Pass<'_> {
             size.height = size.height.max(side.height);
         }
         size
+    }
+
+    /// How far below the top of its content, which is of size `content`, the first line of the
+    /// field has its baseline.
+    pub(crate) fn field_baseline(&mut self, index: usize, content: Size) -> f32 {
+        if self.tree.is_area(index) {
+            let within = (content.width - CARET).max(0.0);
+            self.field_lines(index, Some(within)).0.first_baseline()
+        } else {
+            let (lines, _) = self.field_lines(index, None);
+            (content.height - lines.height) / 2.0 + lines.first_baseline()
+        }
     }
 
     /// Places what is beside the text, and makes that room part of the field's padding.
