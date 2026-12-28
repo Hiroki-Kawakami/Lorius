@@ -13,10 +13,20 @@ use lorius_gfx::{Point, Rect, Size};
 use crate::core::component::ViewCx;
 use crate::core::element::{Built, Common, Element, Interaction, Kind, Widget, impl_widget};
 use crate::core::geometry::{Insets, RectExt, SafeArea};
-use crate::core::layout::{Offer, Pass};
+use crate::core::layout::{Offer, Pass, in_shape};
+use crate::core::redraw::Redraw;
 use crate::core::safe_area::Reach;
-use crate::core::style::Look;
+use crate::core::style::{Layout, Look};
 use crate::core::tree::{Node, NodeKind, Tree};
+use crate::image::{Fit, Placing};
+
+fn is_near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
+
+fn is_nothing(size: Size) -> bool {
+    size.width <= 0.0 || size.height <= 0.0
+}
 
 #[derive(Clone)]
 pub struct Transformed {
@@ -24,6 +34,7 @@ pub struct Transformed {
     look: Look,
     interaction: Interaction,
     transform: Transform,
+    fitting: Fitting,
     content: Element,
 }
 
@@ -33,7 +44,8 @@ impl_widget!(Transformed);
 /// is set on the box itself, such as its size or background, is neither.
 ///
 /// Turned by quarters, `content` is offered the room of the box as seen from inside, and fills
-/// it. At other angles it is as large as it wants to be, in the middle of the box.
+/// it. At other angles it is as large as it wants to be, in the middle of the box. To scale it to
+/// a box of any size, see [`fit`](Transformed::fit).
 pub fn transformed(content: Element) -> Rc<Transformed> {
     Rc::new(Transformed {
         common: Common::default(),
@@ -42,6 +54,10 @@ pub fn transformed(content: Element) -> Rc<Transformed> {
         transform: Transform {
             scale: [1.0; 2],
             rotation: 0.0,
+        },
+        fitting: Fitting {
+            fit: None,
+            anchor: Point { x: 0.5, y: 0.5 },
         },
         content,
     })
@@ -63,6 +79,27 @@ impl Transformed {
         Rc::make_mut(&mut self).transform.rotation = degrees;
         self
     }
+
+    /// Lays the content out as large as it wants to be, and then scales it, as `scale` and
+    /// `rotate` leave it, to the box. Without a size, the box is as large as that, or as much
+    /// smaller in its shape as leaves it room. It shrinks where its parent lacks room, unless
+    /// `shrink` says otherwise.
+    ///
+    /// At angles other than quarters, [`Fit::Stretch`] is as [`Fit::Contain`].
+    pub fn fit(mut self: Rc<Self>, fit: Fit) -> Rc<Self> {
+        let transformed = Rc::make_mut(&mut self);
+        transformed.fitting.fit = Some(fit);
+        transformed.common.layout.shrink.get_or_insert(1.0);
+        self
+    }
+
+    /// With [`fit`](Self::fit), where the content lies in a box it does not fill, or what of it
+    /// shows where it goes beyond: from 0 at the left and the top to 1 at the right and the
+    /// bottom. Without it, that is the middle.
+    pub fn anchor(mut self: Rc<Self>, x: f32, y: f32) -> Rc<Self> {
+        Rc::make_mut(&mut self).fitting.anchor = Point { x, y };
+        self
+    }
 }
 
 impl Widget for Transformed {
@@ -77,9 +114,54 @@ impl Widget for Transformed {
     fn build(&self, _: &mut ViewCx) -> Built {
         let kind = Kind::Transformed {
             transform: self.transform,
+            fitting: self.fitting,
             content: Rc::clone(&self.content),
         };
         Built::spec(kind, self.look.clone(), self.interaction.clone())
+    }
+}
+
+/// How what is transformed goes into its box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Fitting {
+    fit: Option<Fit>,
+    anchor: Point,
+}
+
+pub(crate) struct TransformedNode {
+    asked: Transform,
+    fitting: Fitting,
+    /// As of the last layout: `asked` fitted to the box, and how far from the middle of that the
+    /// middle of the content is.
+    placed: Transform,
+    off: Point,
+}
+
+impl TransformedNode {
+    pub(crate) fn new(asked: Transform, fitting: Fitting) -> Self {
+        Self {
+            asked,
+            fitting,
+            placed: asked,
+            off: Point::default(),
+        }
+    }
+
+    pub(crate) fn asked(&self) -> Transform {
+        self.asked
+    }
+
+    pub(crate) fn is_asked_as(&self, other: &Self) -> bool {
+        self.asked == other.asked && self.fitting == other.fitting
+    }
+
+    pub(crate) fn fits(&self) -> bool {
+        self.fitting.fit.is_some()
+    }
+
+    /// Whether the content may be larger than the box, which cuts it off.
+    pub(crate) fn goes_beyond(&self) -> bool {
+        matches!(self.fitting.fit, Some(Fit::Cover | Fit::Natural))
     }
 }
 
@@ -147,6 +229,43 @@ impl Transform {
             },
             ..mapping
         }
+    }
+
+    /// This, scaled further so that something of `size` fits `into` as `fitting` says, and where
+    /// that goes.
+    fn fitted(&self, size: Size, fitting: Fitting, into: Rect) -> (Self, Rect) {
+        let taken = self.room_for(size);
+        let fit = match fitting.fit.unwrap_or(Fit::Natural) {
+            Fit::Stretch if !self.is_upright() => Fit::Contain,
+            _ if is_nothing(taken) => Fit::Natural,
+            fit => fit,
+        };
+        let placing = Placing {
+            fit,
+            anchor: fitting.anchor,
+            pixelated: false,
+        };
+        let to = placing.place(taken, into);
+        if fit == Fit::Natural {
+            return (*self, to);
+        }
+        let ratio = |to: f32, from: f32| {
+            let ratio = to / from;
+            // What is off by rounding alone is not to be filtered.
+            if is_near(ratio, 1.0) { 1.0 } else { ratio }
+        };
+        let across = ratio(to.width, taken.width);
+        let down = match fit {
+            Fit::Stretch => ratio(to.height, taken.height),
+            _ => across,
+        };
+        let [x, y] = self.scale;
+        let scale = if self.sin_cos().1 == 0.0 {
+            [x * down, y * across]
+        } else {
+            [x * across, y * down]
+        };
+        (Self { scale, ..*self }, to)
     }
 
     /// The room that something of `size` takes.
@@ -334,18 +453,24 @@ impl Mapping {
 impl Node {
     /// How what is in it is transformed, if it is.
     pub(crate) fn transform(&self) -> Option<Transform> {
-        match self.kind {
-            NodeKind::Transformed(transform) => Some(transform).filter(|t| !t.is_identity()),
+        match &self.kind {
+            NodeKind::Transformed(node) => Some(node.placed).filter(|t| !t.is_identity()),
             _ => None,
         }
     }
 
     /// From the coordinates of what is in it to its own.
     pub(crate) fn mapping(&self) -> Mapping {
-        let transform = self.transform();
-        transform.map_or(Mapping::IDENTITY, |transform| {
-            transform.around(self.frame.inset(self.padding).center())
-        })
+        match &self.kind {
+            NodeKind::Transformed(node) if !node.placed.is_identity() => {
+                let middle = self.frame.inset(self.padding).center();
+                node.placed.around(Point {
+                    x: middle.x + node.off.x,
+                    y: middle.y + node.off.y,
+                })
+            }
+            _ => Mapping::IDENTITY,
+        }
     }
 
     /// `point` for what is in it, unless nothing of that is left to be at a point.
@@ -437,6 +562,78 @@ impl Pass<'_> {
         } else {
             self.measure_alone(child, offer, reach)
         })
+    }
+
+    /// The size of what is in node `index` with no limit to its room.
+    fn size_to_fit(&mut self, index: usize) -> Size {
+        let Some(&child) = self.tree.node(index).children.first() else {
+            return Size::default();
+        };
+        let offer = Offer {
+            width: None,
+            height: None,
+            fills_width: false,
+        };
+        self.measure_alone(child, offer, Reach::default())
+    }
+
+    /// The room for what is fitted to it, where `room` is offered.
+    pub(crate) fn measure_fitted(
+        &mut self,
+        index: usize,
+        room: Offer,
+        layout: &Layout,
+        padding: Insets,
+    ) -> Size {
+        let size = self.size_to_fit(index);
+        let NodeKind::Transformed(node) = &self.tree.node(index).kind else {
+            unreachable!("transformed node");
+        };
+        let taken = node.asked.room_for(size);
+        if is_nothing(taken) {
+            return taken;
+        }
+        let size = in_shape(taken, layout, padding);
+        if layout.width.is_some() || layout.height.is_some() {
+            return size;
+        }
+        let within = |room: Option<f32>, side: f32| room.map_or(1.0, |room| (room / side).min(1.0));
+        let scale = within(room.width, size.width).min(within(room.height, size.height));
+        Size {
+            width: size.width * scale,
+            height: size.height * scale,
+        }
+    }
+
+    pub(crate) fn place_fitted(&mut self, index: usize, content: Rect) {
+        let size = self.size_to_fit(index);
+        let middle = content.center();
+        let node = self.tree.node_mut(index);
+        let child = node.children.first().copied();
+        let NodeKind::Transformed(node) = &mut node.kind else {
+            unreachable!("transformed node");
+        };
+        let (placed, to) = node.asked.fitted(size, node.fitting, content);
+        let at = to.center();
+        let off = Point {
+            x: at.x - middle.x,
+            y: at.y - middle.y,
+        };
+        let is_other = node.placed != placed || node.off != off;
+        (node.placed, node.off) = (placed, off);
+        if is_other {
+            // The content may be where and as large as before, seen from inside.
+            self.tree.redraw(index, Redraw::CHANGED);
+        }
+        let frame = if placed.is_identity() {
+            to
+        } else {
+            let (x, y) = (at.x - size.width / 2.0, at.y - size.height / 2.0);
+            Rect::new(x, y, size.width, size.height)
+        };
+        if let Some(child) = child {
+            self.place(child, frame, Reach::default());
+        }
     }
 
     pub(crate) fn place_transformed(

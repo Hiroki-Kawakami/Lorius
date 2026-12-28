@@ -273,6 +273,31 @@ fn what_is_transformed_shows_as_when_all_is_drawn() {
 }
 
 #[test]
+fn what_fits_a_box_shows_as_when_all_is_drawn() {
+    let mut test = show(|value, _| {
+        let content = row([
+            text("fitted").into_element(),
+            square(BLUE).into_element(),
+            transformed(going()).scale(0.5).into_element(),
+        ])
+        .gap(2.0);
+        let fits = [Fit::Contain, Fit::Cover, Fit::Stretch, Fit::Natural];
+        column(fits.map(|fit| {
+            transformed(content.clone())
+                .rotate(if value > 3 { 90.0 } else { 0.0 })
+                .fit(fit)
+                .anchor(value as f32 / 6.0, 0.0)
+                .size(40.0 + value as f32 * 3.0, 24.0)
+                .into_element()
+        }))
+    });
+    for value in 1..6 {
+        test.set(value);
+        test.frames(3);
+    }
+}
+
+#[test]
 fn a_table_shows_as_when_all_is_drawn() {
     let mut test = show(|value, _| {
         let columns = ["a", "b", "c"].map(|id| {

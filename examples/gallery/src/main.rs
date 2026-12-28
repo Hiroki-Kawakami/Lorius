@@ -136,6 +136,28 @@ fn facts(colors: Colors) -> Element {
     .label("facts")
 }
 
+/// The same facts scaled to boxes of one size.
+fn fitted(colors: Colors) -> Element {
+    let shown = |fit: Fit, degrees: f32| {
+        transformed(facts(colors))
+            .rotate(degrees)
+            .fit(fit)
+            .size(130.0, 70.0)
+            .padding(6.0)
+            .radius(6.0)
+            .background(colors.raised)
+    };
+    row([
+        shown(Fit::Contain, 0.0),
+        shown(Fit::Cover, 0.0),
+        shown(Fit::Contain, 90.0),
+        shown(Fit::ScaleDown, -20.0),
+    ])
+    .wrap()
+    .gap(6.0)
+    .label("fitted")
+}
+
 /// A few pixels, each of another color.
 fn swatches() -> Image {
     const SIDE: u32 = 8;
@@ -324,6 +346,7 @@ impl Gallery {
             heading("Layout", colors),
             tags(colors),
             facts(colors),
+            fitted(colors),
             heading("Drawing", colors),
             self.slider(s, colors, cx),
             canvas(move |painter, size| draw_wave(painter, size, colors))

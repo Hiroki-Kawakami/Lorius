@@ -45,7 +45,7 @@ use crate::core::scrollbar::Bars;
 use crate::core::scrolling::Scrolling;
 use crate::core::state::{ComponentId, Dirty, State, Subscriber, Uses, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
-use crate::core::transform::{Mapping, Transform};
+use crate::core::transform::{Mapping, TransformedNode};
 use crate::files::work::FileWork;
 use crate::image::store::{Changes, Entry, Images, Progress, Showing};
 use crate::image::{Image, Placing, Surroundings};
@@ -74,7 +74,7 @@ pub(crate) enum NodeKind {
     Scroll(Way),
     /// Holds its content as its only child, whose frame is where that would be if it were neither
     /// scaled nor turned.
-    Transformed(Transform),
+    Transformed(TransformedNode),
     Collection(Box<CollectionNode>),
     Field(Box<Field>),
 }
@@ -325,9 +325,17 @@ impl Node {
         visual: &Visual,
         frame: Rect,
     ) -> Option<(Rect, lorius_gfx::Corners)> {
-        let clips = visual.clip.unwrap_or(false) || self.scrolls();
-        // What is clipped would cover the border.
-        clips.then(|| visual.inside_border(frame))
+        let cuts = matches!(&self.kind, NodeKind::Transformed(node) if node.goes_beyond());
+        let clips = visual.clip.unwrap_or(false) || self.scrolls() || cuts;
+        clips.then(|| {
+            // What is clipped would cover the border.
+            let (rect, radius) = visual.inside_border(frame);
+            if cuts {
+                (rect.intersection(frame.inset(self.padding)), radius)
+            } else {
+                (rect, radius)
+            }
+        })
     }
 
     fn clips_out(&self, point: Point) -> bool {
@@ -1259,8 +1267,13 @@ impl Tree {
                 (NodeKind::Popover(node), vec![spec.content])
             }
             Kind::Scroll { way, content } => (NodeKind::Scroll(way), vec![content]),
-            Kind::Transformed { transform, content } => {
-                (NodeKind::Transformed(transform), vec![content])
+            Kind::Transformed {
+                transform,
+                fitting,
+                content,
+            } => {
+                let node = TransformedNode::new(transform, fitting);
+                (NodeKind::Transformed(node), vec![content])
             }
             Kind::Collection(mut spec) => {
                 let header = spec.header.take();
@@ -1913,8 +1926,9 @@ impl Tree {
     /// Whether node `index` stays as large as it is where others stretch: a picture has a shape.
     pub(crate) fn keeps_size(&self, index: usize) -> bool {
         let node = self.node(index);
-        let has_shape = match node.kind {
+        let has_shape = match &node.kind {
             NodeKind::Image(_) => true,
+            NodeKind::Transformed(transformed) if transformed.fits() => false,
             NodeKind::Transformed(_) => node.children.iter().any(|&child| self.keeps_size(child)),
             _ => false,
         };
@@ -2089,7 +2103,11 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
             !same
         }
         (NodeKind::Transformed(old), NodeKind::Transformed(new)) => {
-            std::mem::replace(old, new) != new
+            let same = old.is_asked_as(&new);
+            if !same {
+                *old = new;
+            }
+            !same
         }
         (NodeKind::Arranged(old, known), NodeKind::Arranged(new, tracks)) => {
             let same = tracks.is_some() && *known == tracks;

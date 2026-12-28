@@ -777,6 +777,109 @@ fn what_is_turned_by_quarters_has_the_room_as_seen_from_inside() {
     assert_eq!(size(&test), turned);
 }
 
+/// Where what is labeled `label` shows in the window.
+fn shown(test: &Test, label: &str) -> Rect {
+    let mut nodes = test.tree.nodes.iter();
+    let of = |node: &Option<crate::core::tree::Node>| {
+        let node = node.as_ref();
+        node.is_some_and(|node| node.label.as_deref() == Some(label))
+    };
+    let index = nodes.position(of);
+    test.tree.frame_in_window(index.expect("a node"))
+}
+
+#[test]
+fn what_fits_a_box_is_scaled_to_it() {
+    let into = |make: fn(Rc<Transformed>) -> Rc<Transformed>| {
+        let test = Test::new(200.0, 200.0, move |_, _| {
+            let fitted = make(transformed(boxed("in", 40.0, 20.0)));
+            column([fitted.size(110.0, 110.0).padding(5.0)]).align(Align::Start)
+        });
+        assert_eq!(test.frame("in").size(), boxed_size(40.0, 20.0));
+        shown(&test, "in")
+    };
+    let contained = Rect::new(5.0, 30.0, 100.0, 50.0);
+    assert_eq!(into(|t| t.fit(Fit::Contain)), contained);
+    assert_eq!(into(|t| t.scale(7.0).fit(Fit::Contain)), contained);
+    assert_eq!(into(|t| t.scale_xy(-1.0, 1.0).fit(Fit::Contain)), contained);
+    assert_eq!(
+        into(|t| t.fit(Fit::Contain).anchor(0.0, 1.0)),
+        Rect::new(5.0, 55.0, 100.0, 50.0)
+    );
+    assert_eq!(
+        into(|t| t.rotate(90.0).fit(Fit::Contain).anchor(0.0, 0.0)),
+        Rect::new(5.0, 5.0, 50.0, 100.0)
+    );
+    assert_eq!(
+        into(|t| t.fit(Fit::Cover)),
+        Rect::new(-45.0, 5.0, 200.0, 100.0)
+    );
+    let whole = Rect::new(5.0, 5.0, 100.0, 100.0);
+    assert_eq!(into(|t| t.fit(Fit::Stretch)), whole);
+    assert_eq!(into(|t| t.rotate(270.0).fit(Fit::Stretch)), whole);
+    let own = Rect::new(5.0, 45.0, 40.0, 20.0);
+    assert_eq!(into(|t| t.fit(Fit::ScaleDown).anchor(0.0, 0.5)), own);
+    assert_eq!(into(|t| t.fit(Fit::Natural).anchor(0.0, 0.5)), own);
+    let turned = into(|t| t.rotate(45.0).fit(Fit::Stretch));
+    let off = [
+        turned.x - 5.0,
+        turned.y - 5.0,
+        turned.width - 100.0,
+        turned.height - 100.0,
+    ];
+    assert!(off.iter().all(|off| off.abs() < 0.01), "{turned:?}");
+}
+
+fn boxed_size(width: f32, height: f32) -> Size {
+    Size { width, height }
+}
+
+#[test]
+fn the_box_of_what_fits_keeps_its_shape() {
+    let fitted = |label: &str| {
+        transformed(boxed("in", 100.0, 50.0))
+            .fit(Fit::Contain)
+            .label(label)
+    };
+    let test = Test::new(300.0, 300.0, move |_, _| {
+        column([
+            fitted("own"),
+            fitted("wide").width(200.0),
+            fitted("least").max_height(25.0),
+            row([boxed("beside", 260.0, 5.0), fitted("shrunk")]).align(Align::Start),
+            fitted("stretched").align_self(Align::Stretch),
+        ])
+        .align(Align::Start)
+    });
+    assert_eq!(test.frame("own").size(), boxed_size(100.0, 50.0));
+    assert_eq!(test.frame("wide").size(), boxed_size(200.0, 100.0));
+    assert_eq!(test.frame("least").size(), boxed_size(50.0, 25.0));
+    assert_eq!(test.frame("shrunk").size(), boxed_size(40.0, 20.0));
+    assert_eq!(test.frame("stretched").size(), boxed_size(300.0, 50.0));
+    let test = Test::new(25.0, 300.0, move |_, _| {
+        column([fitted("narrow"), fitted("turned").rotate(90.0)])
+    });
+    assert_eq!(test.frame("narrow").size(), boxed_size(25.0, 12.5));
+    assert_eq!(test.frame("turned").size(), boxed_size(25.0, 50.0));
+}
+
+#[test]
+fn text_that_fits_does_not_wrap_and_nothing_fits_too() {
+    let test = Test::new(32.5, 100.0, |_, _| {
+        column([
+            transformed(words("one two three"))
+                .fit(Fit::Contain)
+                .label("text"),
+            transformed(row([])).fit(Fit::Cover).label("nothing"),
+            transformed(words("four")).fit(Fit::Contain).size(0.0, 0.0),
+        ])
+    });
+    assert_eq!(test.frame("one two three").width, 65.0);
+    assert_eq!(test.frame("text").height, 6.0);
+    assert_eq!(test.frame("nothing").height, 0.0);
+    assert_eq!(shown(&test, "four").width, 0.0);
+}
+
 #[test]
 fn the_safe_area_turns_with_what_reaches_it() {
     let mut test = Test::new(100.0, 100.0, |value, _| {
@@ -802,6 +905,19 @@ fn the_safe_area_turns_with_what_reaches_it() {
     test.set(2);
     assert_eq!(test.node("in").padding, padding(0.0, 0.0, 3.0, 5.0));
     test.set(1);
+    assert_eq!(test.node("in").padding, Insets::ZERO);
+}
+
+#[test]
+fn the_safe_area_does_not_reach_into_what_fits_a_box() {
+    let mut test = Test::new(100.0, 100.0, |_, _| {
+        let content = row([]).size(10.0, 10.0).label("in").safe_area();
+        transformed(content).fit(Fit::Contain)
+    });
+    test.cover(SafeArea {
+        hidden: Insets::all(10.0),
+        margin: Insets::ZERO,
+    });
     assert_eq!(test.node("in").padding, Insets::ZERO);
 }
 

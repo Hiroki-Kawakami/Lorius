@@ -38,7 +38,7 @@ use crate::core::state::{ComponentId, State, Uses};
 use crate::core::style::{
     Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style, TextStyle,
 };
-use crate::core::transform::Transform;
+use crate::core::transform::{Fitting, Transform};
 use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
 use crate::surface::SurfaceSource;
@@ -256,6 +256,7 @@ pub(crate) enum Kind {
     },
     Transformed {
         transform: Transform,
+        fitting: Fitting,
         content: Element,
     },
     Collection(CollectionSpec),

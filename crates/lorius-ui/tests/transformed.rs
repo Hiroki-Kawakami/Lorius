@@ -119,6 +119,44 @@ fn nothing_is_left_of_what_is_scaled_to_nothing() {
 }
 
 #[test]
+fn clicks_reach_what_fits_a_box_where_it_shows() {
+    let (mut app, log) = show(|log, _, _| {
+        let sides = row([
+            boxed("left", 20.0, 20.0).on_click(logs(log, "l")),
+            boxed("right", 20.0, 20.0).on_click(logs(log, "r")),
+        ]);
+        transformed(sides)
+            .fit(Fit::Contain)
+            .anchor(0.0, 1.0)
+            .size(100.0, 100.0)
+    });
+    assert_eq!(
+        app.find("'right'").frame(),
+        Rect::new(50.0, 50.0, 50.0, 50.0)
+    );
+    app.find("'left'").tap();
+    app.find("'right'").tap_off(20.0, -20.0);
+    app.find("'transformed'").tap_off(0.0, -30.0);
+    assert_eq!(log.get(), "lr");
+}
+
+#[test]
+fn what_goes_beyond_its_box_is_not_there_to_click() {
+    for fit in [Fit::Cover, Fit::Natural] {
+        let (mut app, log) = show(move |log, _, _| {
+            transformed(boxed("box", 160.0, 80.0).on_click(logs(log, "x")))
+                .fit(fit)
+                .anchor(0.0, 0.0)
+                .size(80.0, 80.0)
+        });
+        app.find("'transformed'").tap_off(30.0, 0.0);
+        assert_eq!(log.get(), "x");
+        app.find("'transformed'").tap_off(50.0, 0.0);
+        assert_eq!(log.get(), "x", "{fit:?}");
+    }
+}
+
+#[test]
 fn drags_are_told_as_seen_from_inside() {
     let (mut app, log) = show(|log, _, _| {
         let log = log.clone();

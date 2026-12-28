@@ -247,9 +247,9 @@ pub(crate) fn give(
     free
 }
 
-/// The room for a picture of size `own` in its shape: as `layout` sets it, or else its own but
+/// The room for what is of size `own` in its shape: as `layout` sets it, or else its own but
 /// for the most `layout` allows.
-fn image_size(own: Size, layout: &Layout, padding: Insets) -> Size {
+pub(crate) fn in_shape(own: Size, layout: &Layout, padding: Insets) -> Size {
     let inside = |side: Option<f32>, padding: f32| side.map(|side| (side - padding).max(0.0));
     let width = inside(layout.width, padding.horizontal());
     let height = inside(layout.height, padding.vertical());
@@ -512,7 +512,7 @@ impl<'p> Pass<'p> {
             NodeKind::Image(node) => {
                 let shown = node.shown();
                 let own = shown.entry.size().map(|size| shown.image.points(size));
-                own.map_or_else(Size::default, |own| image_size(own, &layout, padding))
+                own.map_or_else(Size::default, |own| in_shape(own, &layout, padding))
             }
             NodeKind::Field(_) => self.measure_field(index, room.width),
             &NodeKind::Flex {
@@ -533,8 +533,11 @@ impl<'p> Pass<'p> {
                 arrange.measure(room.width, room.height, &mut children)
             }
             &NodeKind::Scroll(way) => self.measure_scroll(index, way, room),
-            &NodeKind::Transformed(transform) => {
-                self.measure_transformed(index, transform, room, inner)
+            NodeKind::Transformed(node) if node.fits() => {
+                self.measure_fitted(index, room, &layout, padding)
+            }
+            NodeKind::Transformed(node) => {
+                self.measure_transformed(index, node.asked(), room, inner)
             }
             NodeKind::Collection(_) => Size {
                 width: room.width.unwrap_or(0.0),
@@ -879,8 +882,10 @@ impl<'p> Pass<'p> {
                 arrange.place(content.size(), &mut children);
             }
             &NodeKind::Scroll(way) => self.place_scroll(index, way, frame),
-            &NodeKind::Transformed(transform) => {
-                self.place_transformed(index, transform, content, inner);
+            NodeKind::Transformed(node) if node.fits() => self.place_fitted(index, content),
+            NodeKind::Transformed(node) => {
+                let asked = node.asked();
+                self.place_transformed(index, asked, content, inner);
             }
             NodeKind::Collection(_) => self.place_collection(index, frame),
             NodeKind::Field(_) => self.place_field(index, content),

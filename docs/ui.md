@@ -411,6 +411,19 @@ transformed(photo).scale_xy(-1.0, 1.0)
 - `safe_area` works turned by quarters, on the side that reaches the edge. At other angles nothing inside is padded.
 - A change shows at once. To have only the look of an element move, and not its place, see [Motion](#motion).
 
+`fit` scales the element to the box instead, whatever size that comes to have:
+
+```rust
+transformed(preview.size(1280.0, 800.0)).fit(Fit::Contain)
+transformed(label).rotate(90.0).fit(Fit::ScaleDown).anchor(0.0, 0.0)
+```
+
+- `Fit::Contain` shows all of it as large as fits, and `Fit::ScaleDown` does so without making it larger. `Fit::Cover` fills the box and `Fit::Natural` leaves the scale alone; both cut off what goes beyond. `Fit::Stretch` takes the shape of the box, and at angles other than quarters is as `Fit::Contain`.
+- `anchor` tells where in the box it lies, or which part shows: from 0 at the left and the top to 1 at the right and the bottom. Without it, that is the middle.
+- The element is laid out as large as it wants to be, whatever the box, so text does not wrap unless it has a `width`. `safe_area` in it does nothing.
+- `scale` and `rotate` count first, and what they make of it is fitted. With `Fit::Contain` and `Fit::Cover` the same scale in both directions makes no difference to what shows; a mirrored or stretched shape stays.
+- Without a size, the box is as large as the element after `scale` and `rotate`, or smaller in the same shape where there is less room. Set the width or the height alone and the other follows. It stretches as other boxes do, and shrinks in a row or column unless `shrink` says otherwise.
+
 ### Splits
 
 `split` puts regions side by side, or one below the other, with lines between them that the user can move:
@@ -862,7 +875,7 @@ image(avatar.clone()).fit(Fit::Cover).size(40.0, 40.0).radius(20.0)
 
 An `Image` tells where a picture comes from: a file, what a file holds, or pixels. The system decodes the formats it knows, such as PNG, JPEG, GIF and TIFF, turned as the file says and with its colors in sRGB. WebP and SVG work everywhere. Of an animation, the first frame shows.
 
-Without a size, a picture shows at its own, a pixel for each point. `density(2.0)` is for one made for displays with twice the pixels. Set the width or the height alone and the other follows; `max_width` and `max_height` shrink it in its shape. In a row or column it does not stretch unless `align_self` says so. In a box of another shape, `fit` tells how it fills that, and `anchor` where it lies. Rounded corners and a border cut it off. `pixelated` shows pixels as squares.
+Without a size, a picture shows at its own, a pixel for each point. `density(2.0)` is for one made for displays with twice the pixels. Set the width or the height alone and the other follows; `max_width` and `max_height` shrink it in its shape. In a row or column it does not stretch unless `align_self` says so. In a box of another shape, `fit` tells how it fills that, and `anchor` where it lies; `Fit::ScaleDown` never shows it larger than its own size. Rounded corners and a border cut it off. `pixelated` shows pixels as squares.
 
 Pictures are read on other threads. Until then an image takes no room, so set its size where what is around it should not move. `ViewCx::image_status` tells how far one is, and why it failed, which is also logged.
 

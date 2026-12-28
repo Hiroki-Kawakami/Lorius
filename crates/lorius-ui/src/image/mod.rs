@@ -261,12 +261,14 @@ pub enum ImageStatus {
     Failed(Rc<str>),
 }
 
-/// How a picture fills a box of another shape.
+/// How a picture, or what is [`transformed`](crate::transformed), fills a box of another shape.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fit {
     /// As large as fits, with all of it showing.
     #[default]
     Contain,
+    /// As `Contain`, but never larger than its own size.
+    ScaleDown,
     /// As small as covers the box, with what goes beyond cut off.
     Cover,
     /// To the shape of the box.
@@ -297,8 +299,10 @@ impl Placing {
     /// Where all of a picture of `size` goes for `into`, which it may go beyond.
     pub(crate) fn place(&self, size: Size, into: Rect) -> Rect {
         let (across, down) = (into.width / size.width, into.height / size.height);
+        let least = across.min(down);
         let (across, down) = match self.fit {
-            Fit::Contain => (across.min(down), across.min(down)),
+            Fit::Contain => (least, least),
+            Fit::ScaleDown => (least.min(1.0), least.min(1.0)),
             Fit::Cover => (across.max(down), across.max(down)),
             Fit::Stretch => (across, down),
             Fit::Natural => (1.0, 1.0),
@@ -390,6 +394,18 @@ mod placing_tests {
         assert_eq!(
             place(Fit::Cover, 0.5, 0.5),
             Rect::new(-30.0, 10.0, 160.0, 80.0)
+        );
+        assert_eq!(
+            place(Fit::ScaleDown, 0.0, 0.5),
+            Rect::new(10.0, 40.0, 40.0, 20.0)
+        );
+        let placing = Placing {
+            fit: Fit::ScaleDown,
+            ..Placing::default()
+        };
+        assert_eq!(
+            placing.place(size, Rect::new(0.0, 0.0, 20.0, 20.0)),
+            Rect::new(0.0, 5.0, 20.0, 10.0)
         );
         assert_eq!(place(Fit::Stretch, 0.5, 0.5), into);
         assert_eq!(
