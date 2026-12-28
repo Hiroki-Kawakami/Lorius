@@ -209,13 +209,8 @@ impl Pass<'_> {
     fn field_sides(&mut self, index: usize) -> Vec<(usize, Size, f32)> {
         let node = self.tree.node(index);
         let (sides, gap) = (node.children.clone(), node.layout.gap_x.unwrap_or(0.0));
-        let offer = Offer {
-            width: None,
-            height: None,
-            fills_width: false,
-        };
         let sized = sides.into_iter().map(|side| {
-            let size = self.measure(side, offer, Reach::default());
+            let size = self.measure(side, Offer::UNLIMITED, Reach::default());
             let room = if size.width > 0.0 {
                 size.width + gap
             } else {

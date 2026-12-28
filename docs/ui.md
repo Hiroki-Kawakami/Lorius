@@ -80,6 +80,7 @@ fn main() -> lorius::gfx::Result<()> {
 | `popover`, `popover_at` | over the window |
 | `split` | [regions](#splits) with lines between them that can be moved |
 | `transformed` | one element, [scaled and turned](#scaled-and-turned) |
+| `sized` | what is made for [the room it has](#made-for-a-size) |
 | `arranged` | children placed by an `Arrange` of one's own |
 | `title_bar` | stands for the title bar of a window |
 | `component` | another component |
@@ -423,6 +424,42 @@ transformed(label).rotate(90.0).fit(Fit::ScaleDown).anchor(0.0, 0.0)
 - The element is laid out as large as it wants to be, whatever the box, so text does not wrap unless it has a `width`. `safe_area` in it does nothing.
 - `scale` and `rotate` count first, and what they make of it is fitted. With `Fit::Contain` and `Fit::Cover` the same scale in both directions makes no difference to what shows; a mirrored or stretched shape stays.
 - Without a size, the box is as large as the element after `scale` and `rotate`, or smaller in the same shape where there is less room. Set the width or the height alone and the other follows. It stretches as other boxes do, and shrinks in a row or column unless `shrink` says otherwise.
+
+### Made for a size
+
+`sized` makes its content for the room it has in the window, which it gives to a function:
+
+```rust
+sized(SizedBy::SIZE, |size, cx| {
+    if size.width < 600.0 {
+        column([list(cx), detail(cx)])
+    } else {
+        row([list(cx), detail(cx)])
+    }
+})
+.grow(1.0)
+
+scroll(Direction::Column, sized(SizedBy::WIDTH, |width, cx| {
+    let columns = (width / 240.0).max(1.0) as usize;
+    cards(columns, cx)
+}))
+```
+
+| | gives | without a size of its own |
+|---|---|---|
+| `SizedBy::SIZE` | the `Size` | both ways |
+| `SizedBy::WIDTH` | the width | across; it is as high as its content |
+| `SizedBy::HEIGHT` | the height | down; it is as wide as its content |
+
+- Where it has no size of its own, set one or have it grow or stretch, as for a `canvas`. While that leaves it no room, the function does not run and nothing shows. The size is without the padding of the box, which the content fills.
+- In what scrolls down, heights come from the content, so use `SizedBy::WIDTH` there, and `SizedBy::HEIGHT` in what scrolls across.
+- Widths are found before heights. With `SizedBy::HEIGHT`, a row as wide as its content leaves room for it only where the height is known before: set, or filling something of a set height. As high as the largest of the row is too late.
+- The function runs in layout, so the first frame has the right content. It runs when the size changes, so for each frame while a window is resized, and with each view that places the box. A change of what it [reads](#components-and-state) runs that view again; put what is much to make in a `component`.
+- Elements keep their state as when a view runs again: where the same kind is at the same place, or by `key` among those beside it. A `row` and a `column` are of the same kind. What is in another kind of box for another size starts anew, so keep what is to stay in a `State` outside.
+- What comes and goes only because of the size does so at once, without its [`appear` and `disappear`](#motion).
+- Where scrollbars take room, content that fits only beside one and not without can be made twice in a layout, and lose its state each time. Have what it is made of not change much with a few points.
+
+For the size of the whole window, there is `cx.window().size`.
 
 ### Splits
 

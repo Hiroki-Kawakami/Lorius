@@ -277,17 +277,13 @@ impl Transform {
     /// The sides, seen from inside, of `room` that it fills; `None` where any do.
     fn room_inside(&self, room: Offer) -> Offer {
         if !self.is_upright() {
-            return Offer {
-                width: None,
-                height: None,
-                fills_width: false,
-            };
+            return Offer::UNLIMITED;
         }
         let (sin, _) = self.sin_cos();
-        let (width, height) = if sin == 0.0 {
-            (room.width, room.height)
+        let (width, height, fills_height) = if sin == 0.0 {
+            (room.width, room.height, room.fills_height)
         } else {
-            (room.height, room.width)
+            (room.height, room.width, room.fills_width)
         };
         let before = |side: Option<f32>, scale: f32| {
             let side = side.filter(|_| scale != 0.0);
@@ -297,6 +293,7 @@ impl Transform {
             width: before(width, self.scale[0]),
             height: before(height, self.scale[1]),
             fills_width: room.fills_width && sin == 0.0 && self.scale[0] != 0.0,
+            fills_height: fills_height && self.scale[1] != 0.0,
         }
     }
 
@@ -569,12 +566,7 @@ impl Pass<'_> {
         let Some(&child) = self.tree.node(index).children.first() else {
             return Size::default();
         };
-        let offer = Offer {
-            width: None,
-            height: None,
-            fills_width: false,
-        };
-        self.measure_alone(child, offer, Reach::default())
+        self.measure_alone(child, Offer::UNLIMITED, Reach::default())
     }
 
     /// The room for what is fitted to it, where `room` is offered.

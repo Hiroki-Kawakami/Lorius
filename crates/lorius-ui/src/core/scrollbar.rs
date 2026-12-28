@@ -192,15 +192,21 @@ impl Tree {
         }
     }
 
-    /// Makes the room for the bars of scroller `index` part of its padding, where `content`, with
-    /// the padding, runs past its box. Returns whether that left the content less room.
-    pub(crate) fn make_bar_room(&mut self, index: usize, content: Size) -> bool {
+    /// The room for the bars of scroller `index` where its content is as large as `content`, with
+    /// the padding.
+    pub(crate) fn bars_needed(&self, index: usize, content: Size) -> Insets {
         let view = self.node(index).frame;
-        let room = self.bar_room(
+        self.bar_room(
             index,
             runs_past(content.width, view.width),
             runs_past(content.height, view.height),
-        );
+        )
+    }
+
+    /// Makes the room for the bars of scroller `index` part of its padding, where `content`, with
+    /// the padding, runs past its box. Returns whether that left the content less room.
+    pub(crate) fn make_bar_room(&mut self, index: usize, content: Size) -> bool {
+        let room = self.bars_needed(index, content);
         let room = self.node(index).scroll.bar_room.zip(room, f32::max);
         self.set_bar_room(index, room)
     }

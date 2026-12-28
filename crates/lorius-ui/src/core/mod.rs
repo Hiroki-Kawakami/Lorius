@@ -38,6 +38,7 @@ pub(crate) mod scrollbar;
 pub(crate) mod scrolling;
 #[cfg(feature = "automation")]
 pub(crate) mod semantics;
+pub(crate) mod sized;
 pub(crate) mod stack;
 pub(crate) mod state;
 pub(crate) mod style;

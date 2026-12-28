@@ -1468,6 +1468,225 @@ fn colors_of_a_placeholder_do_not_lay_its_field_out_again() {
     assert!(!test.tree.layout_dirty && test.tree.paint_dirty);
 }
 
+impl Test {
+    fn resize(&mut self, width: f32, height: f32) {
+        self.tree.metrics.size = Size { width, height };
+        self.settle();
+    }
+}
+
+type Runs<T> = Rc<RefCell<Vec<T>>>;
+
+/// What `runs` has since this was last asked.
+fn taken<T>(runs: &Runs<T>) -> Vec<T> {
+    std::mem::take(&mut *runs.borrow_mut())
+}
+
+#[test]
+fn content_is_made_for_the_room_of_its_box() {
+    let runs = Runs::default();
+    let given = Rc::clone(&runs);
+    let mut test = Test::new(100.0, 50.0, move |value, _| {
+        let runs = Rc::clone(&given);
+        let content = move |size: Size, _: &mut ViewCx| -> Element {
+            runs.borrow_mut().push((size.width, size.height));
+            let label = if size.width < 80.0 { "narrow" } else { "wide" };
+            row([]).label(label)
+        };
+        let gap = boxed("gap", 10.0, 10.0 + value as f32);
+        column([gap, sized(SizedBy::SIZE, content).padding(5.0).grow(1.0)])
+    });
+    assert_eq!(taken(&runs), [(90.0, 30.0)]);
+    assert_eq!(test.frame("wide"), Rect::new(5.0, 15.0, 90.0, 30.0));
+    test.settle();
+    assert_eq!(taken(&runs), []);
+    test.resize(60.0, 50.0);
+    assert_eq!(taken(&runs), [(50.0, 30.0)]);
+    assert_eq!(test.frame("narrow").width, 50.0);
+    test.set(5);
+    assert_eq!(taken(&runs), [(50.0, 25.0)]);
+    test.resize(10.0, 50.0);
+    assert_eq!(taken(&runs), [], "there is no room for any");
+    assert!(test.node("narrow").left_out);
+    test.resize(60.0, 50.0);
+    assert_eq!(taken(&runs), [], "it is as it was");
+    assert!(!test.node("narrow").left_out);
+}
+
+/// As many squares of 20 beside each other as fit, and those left below them.
+fn squares(width: f32, _: &mut ViewCx) -> Element {
+    let columns = (width / 20.0).floor().max(1.0) as usize;
+    let lines = (0..6usize).step_by(columns).map(|start| {
+        let line = (start..(start + columns).min(6)).map(|_| row([]).size(20.0, 20.0));
+        row([]).children(line)
+    });
+    column([]).children(lines).label("squares")
+}
+
+#[test]
+fn a_box_is_as_high_as_what_its_width_makes() {
+    let mut test = Test::new(60.0, 30.0, |_, _| {
+        let content = column([
+            sized(SizedBy::WIDTH, squares).padding(1.0).label("sized"),
+            boxed("below", 10.0, 10.0),
+        ]);
+        scroll(Direction::Column, content)
+    });
+    assert_eq!(test.frame("sized"), Rect::new(0.0, 0.0, 60.0, 62.0));
+    assert_eq!(test.frame("below").y, 62.0);
+    test.resize(62.0, 30.0);
+    assert_eq!(test.frame("sized").height, 42.0);
+    test.resize(130.0, 30.0);
+    assert_eq!(test.frame("sized").height, 22.0);
+}
+
+#[test]
+fn a_width_that_others_leave_makes_the_height_of_a_row() {
+    let test = Test::new(100.0, 200.0, |_, _| {
+        let line = |content: Rc<SizedElement>| {
+            row([boxed("beside", 40.0, 10.0), content]).align(Align::Start)
+        };
+        column([
+            line(sized(SizedBy::WIDTH, squares).grow(1.0)).label("grown"),
+            line(sized(SizedBy::WIDTH, squares).width(20.0)).label("set"),
+            line(sized(SizedBy::WIDTH, squares)).label("none"),
+            stack([sized(SizedBy::WIDTH, squares)]).label("stack"),
+            grid([grid_row([
+                boxed("cell", 30.0, 10.0),
+                sized(SizedBy::WIDTH, squares),
+            ])])
+            .columns([GridTrack::fitted(), GridTrack::share(1.0)])
+            .label("grid"),
+        ])
+    });
+    let height = |label: &str| test.frame(label).height;
+    assert_eq!(height("grown"), 40.0);
+    assert_eq!(height("set"), 120.0);
+    assert_eq!(height("none"), 10.0);
+    assert_eq!(height("stack"), 40.0);
+    assert_eq!(height("grid"), 40.0);
+}
+
+#[test]
+fn a_box_is_as_wide_as_what_its_height_makes() {
+    let made = |label: &'static str| {
+        sized(SizedBy::HEIGHT, |height: f32, _: &mut ViewCx| {
+            row([]).width(height * 2.0)
+        })
+        .label(label)
+    };
+    let mut test = Test::new(100.0, 40.0, move |_, _| {
+        let content = row([
+            made("filled"),
+            made("set").height(10.0),
+            stack([made("inside")]),
+            row([made("beside"), boxed("next", 5.0, 30.0)])
+                .align_self(Align::Start)
+                .label("as high as the next"),
+        ]);
+        scroll(Direction::Row, content)
+    });
+    let width = |test: &Test, label: &str| test.frame(label).width;
+    assert_eq!(width(&test, "filled"), 80.0);
+    assert_eq!(test.frame("set"), Rect::new(80.0, 0.0, 20.0, 10.0));
+    assert_eq!(width(&test, "inside"), 80.0);
+    assert_eq!(width(&test, "beside"), 60.0);
+    assert_eq!(width(&test, "as high as the next"), 5.0, "too late");
+    test.resize(100.0, 20.0);
+    assert_eq!(width(&test, "filled"), 40.0);
+}
+
+#[test]
+fn what_is_made_for_a_size_keeps_its_state_and_reads() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let given = Rc::clone(&log);
+    let read = state(1);
+    let shown = read.clone();
+    let mut test = Test::new(100.0, 50.0, move |_, _| {
+        let (log, shown) = (Rc::clone(&given), shown.clone());
+        sized(SizedBy::WIDTH, move |width: f32, cx: &mut ViewCx| {
+            let counted = component(Counted {
+                name: "a",
+                value: cx.read(&shown),
+                log: Rc::clone(&log),
+            });
+            let content: Element = if width < 50.0 {
+                row([counted])
+            } else {
+                column([counted])
+            };
+            content
+        })
+    });
+    assert_eq!(taken(&log), ["init a", "view a"]);
+    test.resize(80.0, 50.0);
+    assert!(taken(&log).is_empty());
+    read.set(2);
+    test.settle();
+    assert_eq!(taken(&log), ["view a"]);
+    test.resize(40.0, 50.0);
+    test.resize(80.0, 50.0);
+    let made = taken(&log);
+    assert!(made.iter().all(|did| did == "view a"), "{made:?}");
+}
+
+#[test]
+fn a_box_in_what_is_made_for_a_size_is_made_for_its_own() {
+    let mut test = Test::new(100.0, 200.0, |_, _| {
+        sized(SizedBy::WIDTH, |width: f32, _: &mut ViewCx| {
+            let part = || sized(SizedBy::WIDTH, squares);
+            if width < 80.0 {
+                column([part().label("first"), part()])
+            } else {
+                row([part().label("first").grow(1.0), part().grow(1.0)])
+            }
+        })
+    });
+    assert_eq!(test.frame("first"), Rect::new(0.0, 0.0, 50.0, 200.0));
+    assert_eq!(test.frame("squares").width, 50.0);
+    test.resize(60.0, 200.0);
+    assert_eq!(test.frame("first"), Rect::new(0.0, 0.0, 60.0, 40.0));
+}
+
+#[test]
+fn a_scrollbar_does_not_have_content_made_again_each_time() {
+    let widths = Runs::default();
+    let given = Rc::clone(&widths);
+    let mut test = Test::new(100.0, 50.0, move |value, _| {
+        let widths = Rc::clone(&given);
+        let content = sized(SizedBy::WIDTH, move |width: f32, _: &mut ViewCx| {
+            widths.borrow_mut().push(width);
+            row([]).height(80.0 - value as f32)
+        });
+        scroll(Direction::Column, content).scrollbars(Scrollbars::Always)
+    });
+    let made = taken(&widths);
+    assert_eq!(made.len(), 2, "{made:?}");
+    let beside = made[1];
+    assert!(beside < 100.0);
+    test.resize(110.0, 50.0);
+    assert_eq!(taken(&widths), [beside + 10.0]);
+    test.set(1);
+    assert_eq!(taken(&widths), [beside + 10.0]);
+    test.set(60);
+    assert_eq!(taken(&widths), [beside + 10.0, 110.0]);
+    test.resize(100.0, 50.0);
+    assert_eq!(taken(&widths), [100.0]);
+}
+
+#[test]
+fn text_made_for_a_width_has_a_baseline() {
+    let test = Test::new(200.0, 50.0, |_, _| {
+        let content = |_: f32, _: &mut ViewCx| words("made");
+        row([
+            words("beside").padding(8.0),
+            sized(SizedBy::WIDTH, content).width(60.0).label("sized"),
+        ])
+        .align(Align::Baseline)
+    });
+    assert_eq!(test.frame("sized").y, 8.0);
+}
+
 #[test]
 fn what_is_around_a_kept_element_makes_it_again() {
     let part = Part::new();

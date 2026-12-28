@@ -34,6 +34,7 @@ use crate::core::recognizer::{AnyRecognizer, GestureRecognizer};
 use crate::core::scroll::Way;
 use crate::core::scrollbar::Scrollbars;
 use crate::core::scrolling::ScrollPosition;
+use crate::core::sized::SizedSpec;
 use crate::core::state::{ComponentId, State, Uses};
 use crate::core::style::{
     Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style, TextStyle,
@@ -259,6 +260,7 @@ pub(crate) enum Kind {
         fitting: Fitting,
         content: Element,
     },
+    Sized(SizedSpec),
     Collection(CollectionSpec),
     Field(FieldSpec),
 }

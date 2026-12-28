@@ -300,7 +300,7 @@ impl Tree {
         let element = self.node(element);
         let never_shown = self.unshown || node.new_from.is_some() || element.new_from.is_some();
         let exit = element.look.disappear().or(element.look.appear());
-        exit.filter(|exit| !never_shown && exit.motion.moves())
+        exit.filter(|exit| !never_shown && !self.at_once && exit.motion.moves())
     }
 
     pub(crate) fn appears_slowly(&self, index: usize) -> bool {
@@ -509,7 +509,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use lorius_gfx::{Color, Rect};
+    use lorius_gfx::{Color, Rect, Size};
 
     use crate::automation::{TestApp, open};
     use crate::platform::WindowId;
@@ -756,6 +756,41 @@ mod tests {
         fn build(&self, _: &mut ViewCx) -> Built {
             Rc::clone(&self.made_of).into()
         }
+    }
+
+    #[test]
+    fn what_another_size_brings_is_there_at_once() {
+        let mut test = show(|value, _| {
+            sized(SizedBy::SIZE, move |size: Size, _: &mut ViewCx| {
+                let part = |key: &'static str| {
+                    square(WHITE)
+                        .animate(appear(even(), |f| f.opacity(0.0)))
+                        .animate(disappear(even(), |f| f.opacity(0.0)))
+                        .key(key)
+                };
+                let shown = if size.width < 90.0 {
+                    vec![row([]).size(40.0, 20.0).key("space"), part("narrow")]
+                } else if value == 0 {
+                    vec![part("wide")]
+                } else {
+                    vec![part("wide"), part("more")]
+                };
+                row([]).children(shown)
+            })
+            .grow(1.0)
+            .into_element()
+        });
+        test.wait(110);
+        test.app.resize(80.0, 100.0);
+        test.wait(0);
+        assert_eq!((test.light(10.0, 10.0), test.light(50.0, 10.0)), (0, 255));
+        test.app.resize(100.0, 100.0);
+        test.wait(0);
+        assert_eq!((test.light(10.0, 10.0), test.light(50.0, 10.0)), (255, 0));
+        test.set(1);
+        assert_eq!(test.light(30.0, 10.0), 0, "a view brings this");
+        test.wait(50);
+        between(20, test.light(30.0, 10.0), 235);
     }
 
     #[test]

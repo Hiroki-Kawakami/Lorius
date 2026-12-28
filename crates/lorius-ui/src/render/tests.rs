@@ -298,6 +298,36 @@ fn what_fits_a_box_shows_as_when_all_is_drawn() {
 }
 
 #[test]
+fn what_is_made_for_a_size_shows_as_when_all_is_drawn() {
+    let mut test = show(|value, _| {
+        let content = |width: f32, _: &mut ViewCx| {
+            let parts = [
+                text(format!("{width} wide")).into_element(),
+                square(BLUE).into_element(),
+                going(),
+            ];
+            if width < 100.0 {
+                column(parts)
+            } else {
+                row(parts)
+            }
+        };
+        column([
+            sized(SizedBy::WIDTH, content)
+                .width(70.0 + value as f32 * 20.0)
+                .into_element(),
+            square(RED).into_element(),
+        ])
+        .align(Align::Start)
+        .into_element()
+    });
+    for value in [1, 2, 3, 1, 0] {
+        test.set(value);
+        test.frames(3);
+    }
+}
+
+#[test]
 fn a_table_shows_as_when_all_is_drawn() {
     let mut test = show(|value, _| {
         let columns = ["a", "b", "c"].map(|id| {

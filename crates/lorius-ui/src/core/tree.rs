@@ -43,6 +43,7 @@ use crate::core::redraw::Redraw;
 use crate::core::scroll::{ScrollState, Way};
 use crate::core::scrollbar::Bars;
 use crate::core::scrolling::Scrolling;
+use crate::core::sized::{Side, SizedNode};
 use crate::core::state::{ComponentId, Dirty, State, Subscriber, Uses, state};
 use crate::core::style::{Condition, Direction, Icon, Layout, Look, TextStyle, Visual};
 use crate::core::transform::{Mapping, TransformedNode};
@@ -75,6 +76,7 @@ pub(crate) enum NodeKind {
     /// Holds its content as its only child, whose frame is where that would be if it were neither
     /// scaled nor turned.
     Transformed(TransformedNode),
+    Sized(SizedNode),
     Collection(Box<CollectionNode>),
     Field(Box<Field>),
 }
@@ -490,6 +492,12 @@ pub(crate) struct Tree {
     pub(crate) now: Duration,
     /// Counts layouts, for what nodes remember of one.
     pub(crate) layouts: u64,
+    /// Whether any node was ever there whose content is made for its width alone.
+    pub(crate) sizes_by_width: bool,
+    /// As [`sizes_by_width`](Self::sizes_by_width), for the height.
+    pub(crate) sizes_by_height: bool,
+    /// Nodes made and taken away now neither appear nor disappear slowly.
+    pub(crate) at_once: bool,
     pub(crate) focus: Option<usize>,
     /// The nodes in [`Condition::FOCUS_WITHIN`].
     pub(crate) focus_within: Vec<usize>,
@@ -607,6 +615,9 @@ impl Tree {
             screen: None,
             now: Duration::ZERO,
             layouts: 0,
+            sizes_by_width: false,
+            sizes_by_height: false,
+            at_once: false,
             focus: None,
             focus_within: Vec::new(),
             keyboard_last: false,
@@ -998,6 +1009,9 @@ impl Tree {
     }
 
     fn insert(&mut self, mut node: Node) -> usize {
+        if self.at_once {
+            node.new_from = None;
+        }
         node.born = self.next_born;
         self.next_born += 1;
         let is_surface = matches!(node.kind, NodeKind::Surface(_));
@@ -1275,6 +1289,12 @@ impl Tree {
                 let node = TransformedNode::new(transform, fitting);
                 (NodeKind::Transformed(node), vec![content])
             }
+            Kind::Sized(spec) => {
+                let node = SizedNode::new(spec, owner);
+                self.sizes_by_width |= node.side == Side::Width;
+                self.sizes_by_height |= node.side == Side::Height;
+                (NodeKind::Sized(node), Vec::new())
+            }
             Kind::Collection(mut spec) => {
                 let header = spec.header.take();
                 let node = CollectionNode::new(spec, owner);
@@ -1293,6 +1313,7 @@ impl Tree {
             node.key == common.key && same_kind(&node.kind, &kind)
         });
         let is_collection = matches!(kind, NodeKind::Collection(_));
+        let is_sized = matches!(kind, NodeKind::Sized(_));
         let index = match kept {
             Some(index) => {
                 let node = self.node_mut(index);
@@ -1349,7 +1370,7 @@ impl Tree {
         if is_collection {
             let header = child_elements.into_iter().next();
             self.reconcile_header(index, header, text_style, owner);
-        } else {
+        } else if !is_sized {
             self.reconcile_children(index, child_elements, text_style, owner);
             self.set_mark(index, marked);
         }
@@ -2087,6 +2108,10 @@ fn update_kind(old: &mut NodeKind, new: NodeKind, restyled: bool) -> bool {
         }
         (NodeKind::Collection(old), NodeKind::Collection(mut new)) => {
             new.replace(old);
+            *old = new;
+            true
+        }
+        (NodeKind::Sized(old), NodeKind::Sized(new)) => {
             *old = new;
             true
         }

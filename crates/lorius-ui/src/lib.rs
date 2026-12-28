@@ -72,6 +72,7 @@ pub use core::popover::{Placement, Popover, popover, popover_at};
 pub use core::scroll::{Scroll, scroll};
 pub use core::scrollbar::Scrollbars;
 pub use core::scrolling::{ScrollAlign, ScrollPlace, ScrollPosition, ScrollTarget, ScrolledBy};
+pub use core::sized::{SizedBy, SizedElement, sized};
 pub use core::stack::{Stack, stack};
 pub use core::state::{Source, State, Subscriber, Subscribers, state};
 pub use core::style::{

@@ -29,20 +29,30 @@ pub(crate) struct Offer {
     pub(crate) height: Option<f32>,
     /// Whether the node will be as wide as `width` and not only at most.
     pub(crate) fills_width: bool,
+    /// Whether it will be as high as `height`.
+    pub(crate) fills_height: bool,
 }
 
 impl Offer {
+    pub(crate) const UNLIMITED: Self = Self {
+        width: None,
+        height: None,
+        fills_width: false,
+        fills_height: false,
+    };
+
     pub(crate) fn within(size: Size) -> Self {
         Self {
             width: Some(size.width),
             height: Some(size.height),
-            fills_width: false,
+            ..Self::UNLIMITED
         }
     }
 
     pub(crate) fn filling(size: Size) -> Self {
         Self {
             fills_width: true,
+            fills_height: true,
             ..Self::within(size)
         }
     }
@@ -52,12 +62,12 @@ impl Offer {
             Direction::Row => Self {
                 width: main,
                 height: cross,
-                fills_width: false,
+                ..Self::UNLIMITED
             },
             Direction::Column => Self {
                 width: cross,
                 height: main,
-                fills_width: false,
+                ..Self::UNLIMITED
             },
         }
     }
@@ -358,6 +368,9 @@ impl<'p> Pass<'p> {
             let child = self.tree.node(index).children.first().copied();
             return child.map_or_else(Size::default, |child| self.measure(child, offer, reach));
         }
+        let mut offer = offer;
+        // Where nothing depends on it, the same would be measured twice, for either.
+        offer.fills_height &= self.tree.sizes_by_height;
         let layouts = self.tree.layouts;
         let measured = self.tree.node_mut(index).measured.of(layouts);
         let known = measured
@@ -461,6 +474,10 @@ impl<'p> Pass<'p> {
                 arrange.place(content.size(), &mut children);
                 children.frames.take().unwrap_or_default()
             }
+            NodeKind::Sized(_) => {
+                let child = self.sized_content(index, content)?;
+                vec![(child, content, inner)]
+            }
             _ => return None,
         };
         frames.into_iter().find_map(|(child, frame, reach)| {
@@ -484,6 +501,7 @@ impl<'p> Pass<'p> {
             width: offer_w.map(|w| (w - padding.horizontal()).max(0.0)),
             height: offer_h.map(|h| (h - padding.vertical()).max(0.0)),
             fills_width: offer.fills_width || layout.width.is_some(),
+            fills_height: offer.fills_height || layout.height.is_some(),
         };
         let mut min_height = layout.min_height;
         let content = match &self.tree.node(index).kind {
@@ -530,6 +548,7 @@ impl<'p> Pass<'p> {
                 let arrange = Rc::clone(arrange);
                 let mut children = self.arranged_children(index, inner, Rect::default());
                 children.fills_width = room.fills_width;
+                children.fills_height = room.fills_height;
                 arrange.measure(room.width, room.height, &mut children)
             }
             &NodeKind::Scroll(way) => self.measure_scroll(index, way, room),
@@ -539,6 +558,7 @@ impl<'p> Pass<'p> {
             NodeKind::Transformed(node) => {
                 self.measure_transformed(index, node.asked(), room, inner)
             }
+            NodeKind::Sized(_) => self.measure_sized(index, room, &layout, padding, inner),
             NodeKind::Collection(_) => Size {
                 width: room.width.unwrap_or(0.0),
                 height: room.height.unwrap_or(0.0),
@@ -631,6 +651,7 @@ impl<'p> Pass<'p> {
             inner,
             content,
             fills_width: true,
+            fills_height: true,
             frames: None,
         }
     }
@@ -659,7 +680,11 @@ impl<'p> Pass<'p> {
             wraps,
             main_room,
             cross_room,
-            fills_width: room.fills_width && !(wraps && direction == Direction::Column),
+            fills_across: !wraps
+                && match direction {
+                    Direction::Row => room.fills_height,
+                    Direction::Column => room.fills_width,
+                },
         };
         let grow = direction == Direction::Row && room.fills_width;
         let (gap, between) = gaps(direction, &self.tree.node(index).layout);
@@ -748,8 +773,10 @@ impl<'p> Pass<'p> {
             } else {
                 line.cross_room
             };
+            let fills = self.stretches_across(line, child);
             let offer = Offer {
-                fills_width: direction == Direction::Column && self.stretches_across(line, child),
+                fills_width: direction == Direction::Column && fills,
+                fills_height: direction == Direction::Row && fills,
                 ..Offer::along(direction, None, cross)
             };
             mains.push(if direction == Direction::Column && !stretched {
@@ -807,11 +834,11 @@ impl<'p> Pass<'p> {
         free
     }
 
-    /// Whether `child` is as wide as `line`, a column, and that as its room.
+    /// Whether `child` is as large across as `line`, and that as its room.
     fn stretches_across(&self, line: &Line, child: usize) -> bool {
         let layout = &self.tree.node(child).layout;
         let align = align_across(line.direction, &self.tree.node(line.index).layout, layout);
-        line.fills_width && align == Align::Stretch && layout.aspect_ratio.is_none()
+        line.fills_across && align == Align::Stretch && layout.aspect_ratio.is_none()
     }
 
     /// The main and cross size of `child` once its main size is `main`. An aspect ratio that
@@ -834,8 +861,10 @@ impl<'p> Pass<'p> {
                 _ => (main, cross),
             };
         }
+        let fills = self.stretches_across(line, child);
         let offer = Offer {
-            fills_width: direction == Direction::Row || self.stretches_across(line, child),
+            fills_width: direction == Direction::Row || fills,
+            fills_height: direction == Direction::Column || fills,
             ..Offer::along(direction, Some(main), line.cross_room)
         };
         let size = self.measure(child, offer, reach);
@@ -887,6 +916,7 @@ impl<'p> Pass<'p> {
                 let asked = node.asked();
                 self.place_transformed(index, asked, content, inner);
             }
+            NodeKind::Sized(_) => self.place_sized(index, content, inner),
             NodeKind::Collection(_) => self.place_collection(index, frame),
             NodeKind::Field(_) => self.place_field(index, content),
             &NodeKind::Flex {
@@ -944,7 +974,7 @@ impl<'p> Pass<'p> {
             wraps,
             main_room: Some(content_main),
             cross_room: Some(content_cross),
-            fills_width: !(wraps && direction == Direction::Column),
+            fills_across: !wraps,
         };
         let (_, between) = gaps(direction, &self.tree.node(index).layout);
         let mut wanted = self.wanted_sizes(&line, &children, &reaches);
@@ -1090,6 +1120,7 @@ impl<'p> Pass<'p> {
             width: width.or(Some(content.width)),
             height: height.or(Some(content.height)),
             fills_width: width.is_some(),
+            fills_height: height.is_some(),
         };
         let wanted = self.measure_alone(child, offer, reach);
         let width = width.unwrap_or(wanted.width);
@@ -1117,6 +1148,6 @@ struct Line {
     wraps: bool,
     main_room: Option<f32>,
     cross_room: Option<f32>,
-    /// Whether the line is as wide as the room.
-    fills_width: bool,
+    /// Whether the line is as large across as the room.
+    fills_across: bool,
 }

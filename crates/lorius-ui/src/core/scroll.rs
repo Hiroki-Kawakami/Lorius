@@ -34,6 +34,8 @@ pub(crate) struct ScrollState {
     pub(crate) moved: Option<Duration>,
     /// What of the padding is for the bars.
     pub(crate) bar_room: Insets,
+    /// As [`bar_room`](Self::bar_room), when a [`scroll`] was last placed.
+    had_bars: Insets,
     /// What of the padding at the top is for a header.
     pub(crate) header: f32,
     /// What scrolled it since the app was last told where it is.
@@ -233,6 +235,7 @@ impl Pass<'_> {
             _ if way.shrinks => room,
             Direction::Column => Offer {
                 height: None,
+                fills_height: false,
                 ..room
             },
             Direction::Row => Offer {
@@ -244,34 +247,46 @@ impl Pass<'_> {
         self.measure(child, offer, Reach::default())
     }
 
+    /// The room for the bars that the last layout left in scroll `index`, where the content may
+    /// depend on it. Trying without them first would make another content each time.
+    fn bars_had(&self, index: usize) -> Insets {
+        if self.tree.sizes_by_width || self.tree.sizes_by_height {
+            self.tree.node(index).scroll.had_bars
+        } else {
+            Insets::ZERO
+        }
+    }
+
     /// What scroll `index` wants without its padding, up to `room`.
     pub(crate) fn measure_scroll(&mut self, index: usize, way: Way, room: Offer) -> Size {
         let past =
             |wanted: f32, room: Option<f32>| room.is_some_and(|room| runs_past(wanted, room));
         let within = |wanted: f32, room: Option<f32>| room.map_or(wanted, |room| wanted.min(room));
-        let wanted = self.scrolled_size(index, way, room);
-        let bars = match way.direction {
-            Direction::Column => self
-                .tree
-                .bar_room(index, false, past(wanted.height, room.height)),
-            Direction::Row => self
-                .tree
-                .bar_room(index, past(wanted.width, room.width), false),
+        let less = |room: Option<f32>, bar: f32| room.map(|room| (room - bar).max(0.0));
+        let beside = |bars: Insets| Offer {
+            width: less(room.width, bars.horizontal()),
+            height: less(room.height, bars.vertical()),
+            ..room
         };
-        let wanted = if bars == Insets::ZERO {
-            wanted
-        } else {
-            let less = |room: Option<f32>, bar: f32| room.map(|room| (room - bar).max(0.0));
-            let beside = Offer {
-                width: less(room.width, bars.horizontal()),
-                height: less(room.height, bars.vertical()),
-                fills_width: room.fills_width,
-            };
-            let wanted = self.scrolled_size(index, way, beside);
-            Size {
-                width: wanted.width + bars.horizontal(),
-                height: wanted.height + bars.vertical(),
+        let needed = |tree: &Tree, wanted: Size| match way.direction {
+            Direction::Column => tree.bar_room(index, false, past(wanted.height, room.height)),
+            Direction::Row => tree.bar_room(index, past(wanted.width, room.width), false),
+        };
+        let mut bars = self.bars_had(index);
+        let mut wanted = self.scrolled_size(index, way, beside(bars));
+        if bars != Insets::ZERO && needed(self.tree, wanted) != bars {
+            bars = Insets::ZERO;
+            wanted = self.scrolled_size(index, way, room);
+        }
+        if bars == Insets::ZERO {
+            bars = needed(self.tree, wanted);
+            if bars != Insets::ZERO {
+                wanted = self.scrolled_size(index, way, beside(bars));
             }
+        }
+        let wanted = Size {
+            width: wanted.width + bars.horizontal(),
+            height: wanted.height + bars.vertical(),
         };
         match way.direction {
             Direction::Column => Size {
@@ -289,6 +304,11 @@ impl Pass<'_> {
         let Some(&child) = self.tree.node(index).children.first() else {
             return;
         };
+        let had = self.bars_had(index);
+        let mut tries_had = had != Insets::ZERO;
+        if tries_had {
+            self.tree.set_bar_room(index, had);
+        }
         let (inner, size, content) = loop {
             let padding = self.tree.node(index).padding;
             let inner = view.inset(padding);
@@ -307,10 +327,14 @@ impl Pass<'_> {
                 width: size.width + padding.horizontal(),
                 height: size.height + padding.vertical(),
             };
-            if !self.tree.make_bar_room(index, content) {
+            if std::mem::take(&mut tries_had) && self.tree.bars_needed(index, content) != had {
+                self.tree.set_bar_room(index, Insets::ZERO);
+            } else if !self.tree.make_bar_room(index, content) {
                 break (inner, size, content);
             }
         };
+        let scroll = &mut self.tree.node_mut(index).scroll;
+        scroll.had_bars = scroll.bar_room;
         self.settle_scroll(index, content, view);
         let offset = self.tree.node(index).scroll.offset;
         let frame = Rect::new(

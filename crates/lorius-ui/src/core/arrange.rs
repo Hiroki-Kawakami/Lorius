@@ -45,6 +45,8 @@ pub struct Children<'a, 'b> {
     pub(crate) content: Rect,
     /// Whether the box is as wide as what it is offered.
     pub(crate) fills_width: bool,
+    /// Whether it is as high as that.
+    pub(crate) fills_height: bool,
     /// Takes where children go in place of the children themselves, to find out about that alone.
     pub(crate) frames: Option<Vec<(usize, Rect, Reach)>>,
 }
@@ -80,9 +82,33 @@ impl Children<'_, '_> {
         let offer = Offer {
             width,
             height,
-            fills_width: false,
+            ..Offer::UNLIMITED
         };
         self.pass.measure_alone(node, offer, reach)
+    }
+
+    /// As [`measure`](Self::measure), for a child aligned by `align` in a room as large as the
+    /// box.
+    pub(crate) fn measure_over(
+        &mut self,
+        index: usize,
+        width: Option<f32>,
+        height: Option<f32>,
+        align: (Align, Align),
+    ) -> Size {
+        let (node, reach) = self.nodes[index];
+        let fills = align.0 == Align::Stretch;
+        let offer = Offer {
+            width,
+            height,
+            fills_width: fills && self.fills_width && width.is_some(),
+            fills_height: align.1 == Align::Stretch && self.fills_height && height.is_some(),
+        };
+        if fills {
+            self.pass.measure(node, offer, reach)
+        } else {
+            self.pass.measure_alone(node, offer, reach)
+        }
     }
 
     /// As [`measure`](Self::measure), for a child that is `width` wide once the box has its width.
@@ -97,6 +123,7 @@ impl Children<'_, '_> {
             width,
             height,
             fills_width: self.fills_width && width.is_some(),
+            fills_height: false,
         };
         self.pass.measure(node, offer, reach)
     }
@@ -235,10 +262,17 @@ impl Children<'_, '_> {
             height: height.unwrap_or(0.0),
         };
         let whole = stretched(room, self.layout(index));
+        let (node, reach) = self.nodes[index];
         let width = if fills_x {
             whole.width
         } else {
-            let wanted = self.measure(index, Some(width), height).width;
+            let offer = Offer {
+                width: Some(width),
+                height,
+                fills_width: false,
+                fills_height: fills_y && height.is_some(),
+            };
+            let wanted = self.pass.measure_alone(node, offer, reach).width;
             let room = Size {
                 width: wanted.min(width),
                 ..room
@@ -248,11 +282,11 @@ impl Children<'_, '_> {
         if fills_y && height.is_some() {
             return Size { width, ..whole };
         }
-        let (node, reach) = self.nodes[index];
         let offer = Offer {
             width: Some(width),
             height,
             fills_width: true,
+            fills_height: false,
         };
         let wanted = self.pass.measure(node, offer, reach).height;
         let room = Size {

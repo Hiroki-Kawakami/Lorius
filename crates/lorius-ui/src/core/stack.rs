@@ -92,11 +92,8 @@ impl Arrange for Layers {
     fn measure(&self, width: Option<f32>, height: Option<f32>, children: &mut Children) -> Size {
         let mut largest = Size::default();
         for at in 0..children.len() {
-            let size = if settle(at, children).0 == Align::Stretch {
-                children.measure_filling(at, width, height)
-            } else {
-                children.measure(at, width, height)
-            };
+            let align = settle(at, children);
+            let size = children.measure_over(at, width, height, align);
             largest.width = largest.width.max(size.width);
             largest.height = largest.height.max(size.height);
         }

@@ -1228,8 +1228,8 @@ impl Pass<'_> {
         }
         let offer = Offer {
             width: Some(inner.width + bar),
-            height: None,
             fills_width: true,
+            ..Offer::UNLIMITED
         };
         let height = self.measure(header, offer, Reach::default()).height;
         let node = self.tree.node_mut(index);
@@ -1366,16 +1366,16 @@ impl Pass<'_> {
                 Direction::Column => {
                     let offer = Offer {
                         width: Some(frame.width),
-                        height: None,
                         fills_width: true,
+                        ..Offer::UNLIMITED
                     };
                     self.measure(node, offer, Reach::default()).height
                 }
                 Direction::Row => {
                     let offer = Offer {
-                        width: None,
                         height: Some(frame.height),
-                        fills_width: false,
+                        fills_height: true,
+                        ..Offer::UNLIMITED
                     };
                     self.measure(node, offer, Reach::default()).width
                 }

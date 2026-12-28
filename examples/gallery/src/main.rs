@@ -158,6 +158,23 @@ fn fitted(colors: Colors) -> Element {
     .label("fitted")
 }
 
+/// Boxes in as many columns as there is room for.
+fn cards(colors: Colors) -> Element {
+    sized(SizedBy::WIDTH, move |width: f32, _: &mut ViewCx| {
+        let columns = ((width / 120.0) as usize).clamp(1, 6);
+        let names: Vec<_> = (1..=6).map(|i| format!("{i} of {columns}")).collect();
+        let lines = names.chunks(columns).map(|line| {
+            let cards = line.iter().map(|name| boxed(name, colors));
+            grid_row([]).cells(cards)
+        });
+        grid([])
+            .rows(lines)
+            .columns(vec![GridTrack::share(1.0); columns])
+            .gap(6.0)
+    })
+    .label("cards")
+}
+
 /// A few pixels, each of another color.
 fn swatches() -> Image {
     const SIDE: u32 = 8;
@@ -347,6 +364,7 @@ impl Gallery {
             tags(colors),
             facts(colors),
             fitted(colors),
+            cards(colors),
             heading("Drawing", colors),
             self.slider(s, colors, cx),
             canvas(move |painter, size| draw_wave(painter, size, colors))
