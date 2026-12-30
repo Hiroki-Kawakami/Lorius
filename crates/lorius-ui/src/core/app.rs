@@ -19,6 +19,7 @@ use crate::core::element::hash_of;
 use crate::core::events::CloseRequest;
 use crate::core::keymap::Keymap;
 use crate::core::language;
+use crate::core::transfer::{DataOffer, Outgoing};
 use crate::core::window::{Drawing, Shared, Window};
 use crate::files::FileHandle;
 use crate::files::work::{Answer, FileWork};
@@ -33,7 +34,7 @@ enum Request {
     Open(NewWindow, WindowHandle, Token),
     Activate(Token),
     Close(Token),
-    Copy(String),
+    Copy(DataOffer),
     Language(Option<String>),
     Quit { ask: bool },
 }
@@ -58,8 +59,8 @@ pub(crate) fn request_close(token: Token) {
     request(Request::Close(token));
 }
 
-pub(crate) fn request_copy(text: String) {
-    request(Request::Copy(text));
+pub(crate) fn request_copy(offer: DataOffer) {
+    request(Request::Copy(offer));
 }
 
 pub(crate) fn request_language(language: Option<&str>) {
@@ -533,7 +534,10 @@ impl Runtime {
                     }
                     Request::Activate(token) => self.activate(platform, &token),
                     Request::Close(token) => self.close_named(platform, &token),
-                    Request::Copy(text) => platform.write_clipboard(&text),
+                    Request::Copy(offer) => platform.write_clipboard(Outgoing {
+                        offer,
+                        decoders: self.drawing.images.decoders(),
+                    }),
                     Request::Language(language) => {
                         self.language = language;
                         self.choose_language(platform);

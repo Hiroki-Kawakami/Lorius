@@ -3,14 +3,11 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
-use std::any::{Any, TypeId};
 use std::hash::Hash;
 use std::rc::Rc;
 
-use lorius_gfx::Color;
-
 use crate::behavior::choose::{Choose, ChooseExt};
-use crate::core::carry::Receive;
+use crate::core::carry::{DropAt, DropEffect};
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{
     Built, Common, Element, ElementExt, Interact, InteractExt, Interaction, Paint, Unshare, Widget,
@@ -19,6 +16,7 @@ use crate::core::element::{
 use crate::core::scroll::scroll;
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::{Align, Condition, Direction, Look, PaintExt};
+use crate::core::transfer::DataOffer;
 use crate::platform::Button;
 
 type Handler = Rc<dyn Fn(&mut EventCx)>;
@@ -61,7 +59,6 @@ pub struct TabStrip<K> {
     sides: [Vec<Element>; 3],
     on_change: Option<ChangeHandler<K>>,
     on_reorder: Option<ReorderHandler<K>>,
-    line: (f32, Color),
     mark: Option<Element>,
 }
 
@@ -86,7 +83,6 @@ pub fn tab_strip<K: Clone + Eq + Hash + 'static>(
         sides: Default::default(),
         on_change: None,
         on_reorder: None,
-        line: (2.0, Color::rgb(0x3d7eff)),
         mark: None,
     })
 }
@@ -107,12 +103,6 @@ impl<K: Clone> TabStrip<K> {
         handler: impl Fn(K, Option<K>, &mut EventCx) + 'static,
     ) -> Rc<Self> {
         Rc::make_mut(&mut self).on_reorder = Some(Rc::new(handler));
-        self
-    }
-
-    /// How thick the line is that shows where a dragged tab would go, and its color.
-    pub fn drop_line(mut self: Rc<Self>, width: f32, color: Color) -> Rc<Self> {
-        Rc::make_mut(&mut self).line = (width, color);
         self
     }
 
@@ -154,31 +144,38 @@ impl<K: Clone + Eq + Hash + 'static> Interact for TabStrip<K> {
     }
 }
 
-/// Whether putting the one of `ids` at `from` before `before` moves it.
-fn moves<K: PartialEq>(ids: &[K], from: usize, before: Option<&K>) -> bool {
-    before != ids.get(from) && before != ids.get(from + 1)
+/// The place among its slots that something dragged from them would move to, if it is another.
+pub(crate) fn moved_to(at: &DropAt) -> Option<usize> {
+    let (from, to) = at.from.zip(at.index)?;
+    (to != from && to != from + 1).then_some(to)
 }
 
-/// Takes one of `ids`, which are side by side, to put it elsewhere among them.
-pub(crate) fn receive<K: Clone + Eq + 'static>(
+/// Has what `on` is of put one of `ids`, which its slots are, elsewhere among them. What comes from
+/// elsewhere is left to what `on` had for drops.
+pub(crate) fn reorders<K: Clone + 'static>(
+    on: &mut Interaction,
     ids: Rc<[K]>,
-    line: (f32, Color),
     handler: ReorderHandler<K>,
-) -> Receive {
-    let on_drop = move |tab: &dyn Any, before: Option<&dyn Any>, cx: &mut EventCx| {
-        let before = before.and_then(<dyn Any>::downcast_ref::<K>);
-        let from = ids.iter().position(|id| Some(id) == tab.downcast_ref());
-        if let Some(from) = from.filter(|&from| moves(&ids, from, before)) {
-            handler(ids[from].clone(), before.cloned(), cx);
+) {
+    let (effect, others) = (on.drop_effect.take(), on.on_drop.take());
+    let takes_others = others.is_some();
+    on.drop_effect = Some(Rc::new(move |data, at| {
+        if at.from.is_none() && !takes_others {
+            return DropEffect::Refuse;
         }
-    };
-    Receive {
-        takes: TypeId::of::<K>(),
-        own: true,
-        direction: Direction::Row,
-        line,
-        on_drop: Box::new(on_drop),
-    }
+        effect.as_ref().map_or(at.effect, |effect| effect(data, at))
+    }));
+    on.on_drop = Some(Rc::new(move |data, at, cx| {
+        let Some(from) = at.from else {
+            if let Some(others) = &others {
+                others(data, at, cx);
+            }
+            return;
+        };
+        if let Some(to) = moved_to(at) {
+            handler(ids[from].clone(), ids.get(to).cloned(), cx);
+        }
+    }));
 }
 
 impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
@@ -232,12 +229,13 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
             on.on_down = Some(Rc::new(move |_, cx| tell(at, cx)));
             on.shows_selected = true;
             if self.on_reorder.is_some() {
-                on.gives = Some(Rc::new(tab.id.clone()));
-                on.slot = Some(Rc::new(tab.id));
+                let id = tab.id;
+                on.gives
+                    .get_or_insert_with(|| Rc::new(move |_| DataOffer::new().value(id.clone())));
             }
             tabs.push(element);
         }
-        let mut tabs = row([]).children(tabs);
+        let mut tabs = row([]).children(tabs).drop_slots(Direction::Row);
         if let Some((chosen, mark)) = choose.chosen.zip(parts.mark) {
             tabs = tabs.mark(chosen, mark);
         }
@@ -254,8 +252,7 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
             .sides
             .map(|elements| row([]).children(elements).align(Align::Center));
         if let Some(handler) = parts.on_reorder {
-            let receive = receive(ids, self.line, handler);
-            parts.interaction.receives = Some(Rc::new(receive));
+            reorders(&mut parts.interaction, ids, handler);
         }
         let mut strip = row([leading, line, after, spacer(), trailing]).look(parts.look);
         *Rc::make_mut(&mut strip).interaction_mut() = parts.interaction;
@@ -267,7 +264,7 @@ impl<K: Clone + Eq + Hash + 'static> Widget for TabStrip<K> {
 mod tests {
     use std::time::Duration;
 
-    use lorius_gfx::Point;
+    use lorius_gfx::{Color, Point};
 
     use super::*;
     use crate::automation::{TestApp, open};

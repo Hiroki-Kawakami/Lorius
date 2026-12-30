@@ -21,6 +21,7 @@ pub(crate) use windows::run;
 
 use std::any::Any;
 use std::cell::Cell;
+use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -32,11 +33,13 @@ use lorius_gfx::{Area, Canvas, Color, Corners, Device, Point, Rect, Result, Size
 use crate::behavior::edit::EditCommand;
 use crate::behavior::menu::FilledMenu;
 use crate::core::action;
+use crate::core::carry::DropEffect;
 use crate::core::cursor::Cursor;
 use crate::core::events::DragPhase;
 use crate::core::geometry::{RectExt, SafeArea};
 use crate::core::scrollbar::Scrollbars;
 use crate::core::style::Icon;
+use crate::core::transfer::{DataOffer, Format, Outgoing};
 use crate::core::transform::Mapping;
 use crate::files::picker::PickerOptions;
 use crate::text::lines::{Lines, Spot};
@@ -390,6 +393,12 @@ pub(crate) enum WindowEvent {
     /// makes it one, but before the finger lifts.
     #[cfg_attr(not(windows), allow(dead_code))]
     Gesture(Gesture),
+    /// The system drags something over the window. It is told again while that stays there.
+    DragOver(Dragged),
+    DragLeft,
+    Dropped(Dragged),
+    /// What [`Platform::lend`] got from the window was let go of, somewhere that did this.
+    DragEnded(DropEffect),
     /// The mouse is over neither the window nor any panel of it.
     PointerLeft,
     KeyDown(KeyEvent),
@@ -645,6 +654,71 @@ pub(crate) struct Frame<'a> {
     pub(crate) record: &'a mut dyn FnMut(&mut Commands, &Texture, u64) -> Result<()>,
 }
 
+/// Something the system drags over a window, from another app or from this one.
+#[derive(Clone)]
+pub(crate) struct Dragged {
+    pub(crate) position: Point,
+    pub(crate) modifiers: Modifiers,
+    pub(crate) board: Rc<dyn Board>,
+    /// The window tells here what dropping it does, or did.
+    pub(crate) effect: Rc<Cell<DropEffect>>,
+}
+
+impl PartialEq for Dragged {
+    fn eq(&self, other: &Self) -> bool {
+        self.position == other.position
+            && self.modifiers == other.modifiers
+            && Rc::ptr_eq(&self.effect, &other.effect)
+    }
+}
+
+impl fmt::Debug for Dragged {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Dragged")
+            .field("position", &self.position)
+            .field("modifiers", &self.modifiers)
+            .field("effect", &self.effect)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an app hands to the system to drag. What is private is only for windows of the app.
+pub(crate) struct Lending {
+    pub(crate) outgoing: Outgoing,
+    /// Whether other apps may move it, and not only copy it.
+    pub(crate) moves: bool,
+    /// How it looks, in pixels as BGRA, premultiplied, and their width and height.
+    pub(crate) picture: Option<(u32, u32, Vec<u8>)>,
+    /// Where the picture is, in the window.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) frame: Rect,
+    /// Where the pointer is from the top left of the picture, in pixels of that.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) hold: Point,
+}
+
+/// Where the system keeps data on its way between apps. It tells what is there at the time it is
+/// asked.
+pub(crate) trait Board {
+    /// What this app put there, if that is what is there.
+    fn own(&self) -> Option<DataOffer>;
+
+    fn has(&self, format: Format) -> bool;
+
+    fn text(&self) -> Option<String>;
+
+    fn url(&self) -> Option<String>;
+
+    fn html(&self) -> Option<String>;
+
+    fn files(&self) -> Option<Vec<PathBuf>>;
+
+    /// As a file of any kind the system decodes.
+    fn image(&self) -> Option<Vec<u8>>;
+
+    fn custom(&self, name: &'static str) -> Option<Vec<u8>>;
+}
+
 /// What the system does for the app. Windows are named by the ids it hands out; one that is
 /// closed does nothing.
 pub(crate) trait Platform {
@@ -769,9 +843,14 @@ pub(crate) trait Platform {
     /// place for them.
     fn set_menu_bar(&self, window: WindowId, menus: &[MenuEntry]);
 
-    fn read_clipboard(&self) -> Option<String>;
+    fn clipboard(&self) -> Rc<dyn Board>;
 
-    fn write_clipboard(&self, text: &str);
+    /// Puts `outgoing` in the clipboard, in place of what is there.
+    fn write_clipboard(&self, outgoing: Outgoing);
+
+    /// Has the system go on with a drag of the mouse that `window` began. No event of the mouse
+    /// comes from then on until [`WindowEvent::DragEnded`].
+    fn lend(&self, window: WindowId, lending: Lending);
 
     /// Ends the app once the handler returns.
     fn quit(&self);

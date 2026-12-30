@@ -67,6 +67,7 @@ windows = { workspace = true, features = [
     "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_System_WinRT",
@@ -88,6 +89,10 @@ required-features = ["automation"]
 
 [[test]]
 name = "dialogs"
+required-features = ["automation"]
+
+[[test]]
+name = "dragging"
 required-features = ["automation"]
 
 [[test]]

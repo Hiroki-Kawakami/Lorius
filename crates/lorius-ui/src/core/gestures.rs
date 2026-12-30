@@ -26,7 +26,7 @@ pub(super) struct Gestures {
     /// What the pointer is on that wants to know.
     over: Option<Place>,
     last: Point,
-    modifiers: Modifiers,
+    pub(super) modifiers: Modifiers,
     keys: Vec<HeldKey>,
     /// A key that was offered already, and comes again as nothing took it.
     offered: Option<KeyEvent>,
@@ -735,6 +735,7 @@ impl Window {
         if std::mem::replace(&mut self.gestures.modifiers, modifiers) == modifiers {
             return;
         }
+        self.carry_with(modifiers);
         let mut told = match (&self.gestures.session, self.pointer) {
             (Some(session), _) => session.members.clone(),
             (None, Some(at)) => {

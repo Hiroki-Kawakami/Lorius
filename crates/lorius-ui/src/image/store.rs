@@ -28,7 +28,7 @@ const KEPT: u64 = 120;
 const MOST_THREADS: usize = 4;
 
 /// What draws a picture. A thread that draws it has it meanwhile.
-enum Source {
+pub(super) enum Source {
     Picture(Box<dyn Picture>),
     Pixels(Arc<Pixels>),
 }
@@ -257,6 +257,10 @@ impl Images {
         self.0.decoders.borrow_mut().register(decoder);
     }
 
+    pub(crate) fn decoders(&self) -> Decoders {
+        self.0.decoders.borrow().clone()
+    }
+
     pub(crate) fn changes(&self) -> Changes {
         self.0.changes.get()
     }
@@ -466,7 +470,7 @@ impl Images {
     }
 }
 
-fn open(origin: &Origin, decoders: &Decoders) -> Result<(Source, Extent), String> {
+pub(super) fn open(origin: &Origin, decoders: &Decoders) -> Result<(Source, Extent), String> {
     let (data, path): (_, Option<&Path>) = match origin {
         Origin::File(path) => {
             let data = std::fs::read(path).map_err(|e| e.to_string())?;

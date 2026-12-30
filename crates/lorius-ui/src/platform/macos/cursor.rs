@@ -28,6 +28,8 @@ fn system_cursor(cursor: Cursor) -> Retained<NSCursor> {
         ),
         Cursor::Grab => NSCursor::openHandCursor(),
         Cursor::Grabbing => NSCursor::closedHandCursor(),
+        Cursor::DragCopy => NSCursor::dragCopyCursor(),
+        Cursor::DragLink => NSCursor::dragLinkCursor(),
     }
 }
 

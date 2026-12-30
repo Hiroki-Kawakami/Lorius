@@ -9,26 +9,27 @@ use std::cell::RefCell;
 use std::hash::Hash;
 use std::rc::Rc;
 
-use lorius_gfx::{Color, Rect, Size};
+use lorius_gfx::{Rect, Size};
 
 use crate::behavior::menu::{MenuItem, item};
 use crate::behavior::open::OpenExt;
 use crate::behavior::press::PressExt;
 use crate::behavior::select::Selection;
-use crate::behavior::tabs::receive;
+use crate::behavior::tabs::{moved_to, reorders};
 use crate::core::arrange::{Arrange, Arranged, Children, arranged};
 use crate::core::collection::{Collection, ListLayout, collection_of};
 use crate::core::component::{Component, EventCx, InitCx, ViewCx, component};
 use crate::core::cursor::Cursor;
 use crate::core::element::{
-    Built, Common, Element, ElementExt, Interact, InteractExt, Interaction, IntoElement, Paint,
-    Unshare, Widget, row, text,
+    Built, Common, Element, ElementExt, Flex, Interact, InteractExt, Interaction, IntoElement,
+    Paint, Unshare, Widget, row, text,
 };
 use crate::core::events::{Drag, DragPhase};
 use crate::core::flyout::Flyout;
 use crate::core::items::KeyedItems;
 use crate::core::state::{State, state};
 use crate::core::style::{Align, Direction, Justify, Look, PaintExt, Style};
+use crate::core::transfer::DataOffer;
 use crate::platform::Button;
 use crate::text::content::{IntoText, SharedText};
 
@@ -228,7 +229,7 @@ pub struct Table<T, K, C> {
     styles: Styles,
     handle: Option<Element>,
     pinned_line: Option<(f32, Element)>,
-    drop_line: (f32, Color),
+    drop_line: Option<(f32, Element)>,
 }
 
 #[derive(Clone, Default)]
@@ -260,7 +261,7 @@ impl<T, K, C: Clone> Clone for Table<T, K, C> {
             styles: self.styles.clone(),
             handle: self.handle.clone(),
             pinned_line: self.pinned_line.clone(),
-            drop_line: self.drop_line,
+            drop_line: self.drop_line.clone(),
         }
     }
 }
@@ -299,7 +300,7 @@ pub fn table<S: KeyedItems, C: Clone + Eq + Hash + 'static>(
         styles: Styles::default(),
         handle: None,
         pinned_line: None,
-        drop_line: (2.0, Color::rgb(0x3d7eff)),
+        drop_line: None,
     })
 }
 
@@ -455,9 +456,9 @@ impl<T, K: 'static, C: Clone> Table<T, K, C> {
         self
     }
 
-    /// How thick the line is that shows where a dragged column would go, and its color.
-    pub fn drop_line(mut self: Rc<Self>, width: f32, color: Color) -> Rc<Self> {
-        Rc::make_mut(&mut self).drop_line = (width, color);
+    /// Shows `element`, `width` points wide, among the headings where a dragged column would go.
+    pub fn drop_line(mut self: Rc<Self>, width: f32, element: impl IntoElement) -> Rc<Self> {
+        Rc::make_mut(&mut self).drop_line = Some((width.max(0.0), element.into_element()));
         self
     }
 }
@@ -493,6 +494,8 @@ struct View<T, K, C>(Table<T, K, C>);
 struct ViewState<C> {
     held: Rc<RefCell<Option<Held<C>>>>,
     dragging: State<bool>,
+    /// Before which of the headings beside each other a dragged one would go.
+    gap: State<Option<(Side, usize)>>,
 }
 
 /// A column whose width is dragged.
@@ -516,6 +519,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Component for View<
         ViewState {
             held: Rc::default(),
             dragging: state(false),
+            gap: state(None),
         }
     }
 
@@ -538,7 +542,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Component for View<
                 let pinned = cells(cx, &plan.pinned);
                 let others = cells(cx, &plan.others);
                 let groups = [(Side::Pinned, pinned), (Side::Others, others)]
-                    .map(|(side, cells)| group(&plan, side, false, cells));
+                    .map(|(side, cells)| group(&plan, side, false, None, cells));
                 let sides = Sides {
                     plan: Rc::clone(&plan),
                     line: None,
@@ -563,7 +567,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Component for View<
         });
         let wide = Rc::clone(&plan);
         let mut rows = rows
-            .header(table.header(&plan, mover.as_ref(), cx))
+            .header(table.header(&plan, mover.as_ref(), &own.gap, cx))
             .across(Rc::new(move |room| wide.extent(room)))
             .role("table")
             .look(table.look.clone());
@@ -585,11 +589,24 @@ fn cell<T, C: Hash>(column: &TableColumn<T, C>, mut shown: Element, style: &Styl
         .key(&column.id)
 }
 
-fn group(plan: &Rc<Plan>, side: Side, handles: bool, children: Vec<Element>) -> Rc<Arranged> {
+/// Has nothing be dropped before or after `element` for it.
+fn no_slot(mut element: Rc<Flex>) -> Rc<Flex> {
+    Rc::make_mut(&mut element).interaction_mut().no_slot = true;
+    element
+}
+
+fn group(
+    plan: &Rc<Plan>,
+    side: Side,
+    handles: bool,
+    line: Option<(usize, f32)>,
+    children: Vec<Element>,
+) -> Rc<Arranged> {
     let cells = Cells {
         plan: Rc::clone(plan),
         side,
         handles,
+        line,
     };
     arranged(cells, []).children(children).clip()
 }
@@ -629,8 +646,10 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Table<T, K, C> {
         &self,
         plan: &Rc<Plan>,
         mover: Option<&Mover<T, C>>,
+        gap: &State<Option<(Side, usize)>>,
         cx: &mut ViewCx,
     ) -> Rc<Arranged> {
+        let shown = cx.read(gap);
         let mut group = |side: Side| {
             let tracks = plan.tracks(side);
             let mut children: Vec<Element> = tracks
@@ -645,17 +664,28 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Table<T, K, C> {
                 });
                 children.extend(handles);
             }
-            let mut group = group(plan, side, mover.is_some(), children);
+            let line = self.drop_line.as_ref().zip(shown);
+            let line = line.filter(|(_, (of, _))| *of == side);
+            let line = line.map(|((width, line), (_, before))| {
+                children.push(no_slot(row([Rc::clone(line).grow(1.0)])));
+                (before, *width)
+            });
+            let mut group = group(plan, side, mover.is_some(), line, children);
             if let Some(mover) = mover {
+                group = group.drop_slots(Direction::Row);
                 let ids = tracks.iter().map(|t| self.columns[t.column].id.clone());
                 let ids: Rc<[C]> = ids.collect();
                 let (mover, all) = (mover.clone(), Rc::clone(&ids));
-                let receive = receive(
+                let gap = gap.clone();
+                group = group.drop_effect(move |_, at| {
+                    at.show(&gap, moved_to(at).map(|to| (side, to)));
+                    at.effect
+                });
+                reorders(
+                    Rc::make_mut(&mut group).interaction_mut(),
                     ids,
-                    self.drop_line,
                     Rc::new(move |id, before, cx| mover.put(&id, before.as_ref(), &all, cx)),
                 );
-                Rc::make_mut(&mut group).interaction_mut().receives = Some(Rc::new(receive));
             }
             group
         };
@@ -717,10 +747,8 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Table<T, K, C> {
         }
         if moves {
             let on = Rc::make_mut(&mut element).interaction_mut();
-            // Only what takes presses can be picked up.
-            on.on_down = Some(Rc::new(|_, _| {}));
-            on.gives = Some(Rc::new(column.id.clone()));
-            on.slot = Some(Rc::new(column.id.clone()));
+            let id = column.id.clone();
+            on.gives = Some(Rc::new(move |_| DataOffer::new().value(id.clone())));
         }
         element
     }
@@ -728,8 +756,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Table<T, K, C> {
     fn handle_of(&self, track: &Track, is_last: bool, mover: &Mover<T, C>) -> Element {
         let column = track.column;
         let (dragged, clicked) = (mover.clone(), mover.clone());
-        row([])
-            .children(self.handle.clone())
+        no_slot(row([]).children(self.handle.clone()))
             .justify(if is_last {
                 Justify::End
             } else {
@@ -1057,6 +1084,8 @@ struct Cells {
     plan: Rc<Plan>,
     side: Side,
     handles: bool,
+    /// Before which column the last child goes, and how wide that is.
+    line: Option<(usize, f32)>,
 }
 
 impl Arrange for Cells {
@@ -1088,6 +1117,12 @@ impl Arrange for Cells {
                 let handle = Rect::new(handle, 0.0, GRAB, size.height);
                 children.place(widths.len() + at, handle);
             }
+        }
+        if let Some((before, width)) = self.line {
+            let at = start - from + widths[..before.min(widths.len())].iter().sum::<f32>();
+            let at = (at - width / 2.0).min(size.width - width).max(0.0);
+            let last = widths.len() * if self.handles { 2 } else { 1 };
+            children.place(last, Rect::new(at, 0.0, width, size.height));
         }
     }
 }

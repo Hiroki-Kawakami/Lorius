@@ -32,6 +32,10 @@ pub enum Cursor {
     Grab,
     /// While such content moves.
     Grabbing,
+    /// While something is dragged that is copied where it is dropped. It shows by itself.
+    DragCopy,
+    /// The same for something that is linked to.
+    DragLink,
 }
 
 /// Where a box is taken hold of to change its size.

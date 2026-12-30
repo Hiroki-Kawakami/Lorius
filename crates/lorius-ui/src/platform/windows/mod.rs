@@ -7,6 +7,7 @@
 
 mod buttons;
 mod cursor;
+mod drag;
 mod gesture;
 mod keys;
 mod picker;
@@ -15,33 +16,29 @@ mod screen_keyboard;
 mod scrollbars;
 mod stage;
 mod text_store;
+mod transfer;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use lorius_gfx::{Canvas, Color, Device, Rect, Result};
+use transfer::Clipboard;
 use window::{OpenWindow, native, window_changed};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, SetConsoleCtrlHandler,
 };
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
-};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -52,11 +49,12 @@ use windows::core::{BOOL, HSTRING, PWSTR, w};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Panel, PanelPose, PickerId, Platform,
-    SystemAction, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
+    Board, Controls, Event, Frame, Hold, KeyEvent, Lending, MenuEntry, Panel, PanelPose, PickerId,
+    Platform, SystemAction, TextEvent, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::behavior::edit::EditCommand;
 use crate::core::cursor::Cursor;
+use crate::core::transfer::Outgoing;
 use crate::files::picker::PickerOptions;
 
 type Work = Box<dyn FnOnce() + Send>;
@@ -288,6 +286,7 @@ impl Platform for System {
         unsafe {
             screen_keyboard::forget(window);
             drop(open.stage);
+            drag::unregister(open.hwnd);
             // Fails for a panel that went with the one that owned it.
             let _ = DestroyWindow(open.hwnd);
         }
@@ -395,75 +394,20 @@ impl Platform for System {
 
     fn set_menu_bar(&self, _: WindowId, _: &[MenuEntry]) {}
 
-    fn read_clipboard(&self) -> Option<String> {
-        let _open = Clipboard::open()?;
-        unsafe {
-            let data = GetClipboardData(u32::from(CF_UNICODETEXT.0)).ok()?;
-            let memory = HGLOBAL(data.0);
-            let units = GlobalLock(memory).cast::<u16>();
-            if units.is_null() {
-                return None;
-            }
-            let units = std::slice::from_raw_parts(units, GlobalSize(memory) / 2);
-            let text = units.split(|&unit| unit == 0).next().unwrap_or_default();
-            let text = String::from_utf16_lossy(text);
-            let _ = GlobalUnlock(memory);
-            Some(text)
-        }
+    fn clipboard(&self) -> Rc<dyn Board> {
+        Rc::new(Clipboard)
     }
 
-    fn write_clipboard(&self, text: &str) {
-        let Some(_open) = Clipboard::open() else {
-            return;
-        };
-        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
-        let write = || -> windows::core::Result<()> {
-            unsafe {
-                EmptyClipboard()?;
-                let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(&units[..]))?;
-                let to = GlobalLock(memory).cast::<u16>();
-                if to.is_null() {
-                    return Err(windows::core::Error::from_thread());
-                }
-                to.copy_from_nonoverlapping(units.as_ptr(), units.len());
-                let _ = GlobalUnlock(memory);
-                // From then on the memory is the system's.
-                SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0)))?;
-            }
-            Ok(())
-        };
-        if let Err(e) = write() {
-            eprintln!("[lorius] writing the clipboard: {e}");
-        }
+    fn write_clipboard(&self, outgoing: Outgoing) {
+        transfer::write_clipboard(outgoing);
+    }
+
+    fn lend(&self, window: WindowId, lending: Lending) {
+        after_handler(move || drag::lend(window, lending));
     }
 
     fn quit(&self) {
         unsafe { PostQuitMessage(0) };
-    }
-}
-
-struct Clipboard;
-
-impl Clipboard {
-    fn open() -> Option<Self> {
-        const TRIES: u32 = 5;
-        // Another app may have it open for a moment.
-        for _ in 0..TRIES {
-            if unsafe { OpenClipboard(Some(messages())) }.is_ok() {
-                return Some(Self);
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        let e = windows::core::Error::from_thread();
-        eprintln!("[lorius] opening the clipboard: {e}");
-        None
-    }
-}
-
-impl Drop for Clipboard {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseClipboard() };
     }
 }
 
@@ -607,8 +551,8 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
         }
     }
     // Never undone: objects of the app may still use it as the process ends.
-    if let Err(e) = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok() {
-        eprintln!("[lorius] CoInitializeEx: {e}");
+    if let Err(e) = unsafe { OleInitialize(None) } {
+        eprintln!("[lorius] OleInitialize: {e}");
     }
     text_store::start();
     scrollbars::watch();
@@ -627,7 +571,12 @@ pub(crate) fn run(handler: impl FnMut(&dyn Platform, Event) + 'static) {
     text_store::stop();
     screen_keyboard::stop();
     scrollbars::stop();
+    transfer::stop();
     queue::drop_handler();
-    drop(WINDOWS.with_borrow_mut(|windows| std::mem::take(&mut **windows)));
+    let windows = WINDOWS.with_borrow_mut(|windows| std::mem::take(&mut **windows));
+    for open in windows.values() {
+        drag::unregister(open.hwnd);
+    }
+    drop(windows);
     buttons::forget_symbols();
 }

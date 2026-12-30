@@ -17,7 +17,7 @@ use lorius_gfx::{Point, Size};
 use crate::behavior::field::FieldSpec;
 use crate::behavior::menu::MenuItem;
 use crate::core::arrange::Arrange;
-use crate::core::carry::Receive;
+use crate::core::carry::{DropAt, DropEffect, DropHandler, EffectHandler, GiveHandler};
 use crate::core::collection::CollectionSpec;
 use crate::core::component::{AnyComponent, EventCx, ViewCx};
 use crate::core::cursor::Cursor;
@@ -39,6 +39,7 @@ use crate::core::state::{ComponentId, State, Uses};
 use crate::core::style::{
     Align, Condition, Direction, Edges, Icon, Justify, Layout, Look, Style, TextStyle,
 };
+use crate::core::transfer::{DataOffer, DataReceived, Format, PasteHandler};
 use crate::core::transform::{Fitting, Transform};
 use crate::image::{Fit, Image, Placing};
 use crate::render::Painter;
@@ -288,11 +289,18 @@ pub struct Interaction {
     pub(crate) on_drag: Option<DragHandler>,
     pub(crate) drag_along: Option<Direction>,
     pub(crate) gestures: Option<Rc<dyn AnyRecognizer>>,
-    /// What the pointer carries once it moves away with the element pressed.
-    pub(crate) gives: Option<Rc<dyn Any>>,
-    /// Tells the element from the others before which something can be put.
-    pub(crate) slot: Option<Rc<dyn Any>>,
-    pub(crate) receives: Option<Rc<Receive>>,
+    /// Makes what the pointer carries once it moves away with the element pressed.
+    pub(crate) gives: Option<GiveHandler>,
+    pub(crate) copyable: bool,
+    pub(crate) moves_out: bool,
+    pub(crate) on_taken: Option<EventHandler>,
+    pub(crate) drop_effect: Option<EffectHandler>,
+    pub(crate) on_drop: Option<DropHandler>,
+    /// The way the elements right in it follow each other, between which something can be put.
+    pub(crate) slots: Option<Direction>,
+    /// It is none of those, though it is among them.
+    pub(crate) no_slot: bool,
+    pub(crate) on_paste: Option<(Rc<[Format]>, PasteHandler)>,
     pub(crate) on_focus: Option<EventHandler>,
     pub(crate) on_blur: Option<EventHandler>,
     pub(crate) on_scroll: Option<ScrollHandler>,
@@ -512,6 +520,34 @@ interact_methods! {
     /// Leaves a finger that starts out across `direction` to what scrolls that way around the
     /// element. [`on_drag`](Self::on_drag) hears of a finger only once it is the element's.
     fn drag_along(direction: Direction) => |on| on.drag_along = Some(direction);
+    /// Lets the user drag the element to one with [`on_drop`](Self::on_drop), in any window of the
+    /// app, or to another app that takes a format in the offer. `offer` runs once, as the drag
+    /// begins. A finger holds the element first. Escape gives up.
+    fn draggable(offer: impl Fn(&mut EventCx) -> DataOffer + 'static) => |on| on.gives = Some(Rc::new(offer));
+    /// Has a drag of the element copy instead of move while Option, or Control on Windows, is
+    /// held.
+    fn copyable() => |on| on.copyable = true;
+    /// Lets other apps move what is dragged, and not only copy it. See
+    /// [`on_taken`](Self::on_taken).
+    fn moves_out() => |on| on.moves_out = true;
+    /// Runs after the element was dragged somewhere that [moves](DropEffect::Move) it, to take
+    /// it away here. It does not run when it only went to another of the same
+    /// [`drop_slots`](Self::drop_slots).
+    fn on_taken(handler: impl Fn(&mut EventCx) + 'static) => |on| on.on_taken = Some(Rc::new(handler));
+    /// Takes what is dropped on the element, where nothing inside does.
+    fn on_drop(handler: impl Fn(&DataReceived, &DropAt, &mut EventCx) + 'static) => |on| on.on_drop = Some(Rc::new(handler));
+    /// Tells what dropping what is held over the element would do there. It is asked again as
+    /// the pointer moves. Without it, anything is taken, with the [`effect`](DropAt::effect)
+    /// given. It does nothing without [`on_drop`](Self::on_drop).
+    fn drop_effect(effect: impl Fn(&DataReceived, &DropAt) -> DropEffect + 'static) => |on| on.drop_effect = Some(Rc::new(effect));
+    /// Has [`DropAt`] tell between which of the elements right in this one something is held,
+    /// which follow each other in `direction`. It works for an [`on_drop`](Self::on_drop) on the
+    /// element and around it. Those that are [`absolute`](ElementExt::absolute) do not count. A
+    /// collection has its items for that by itself.
+    fn drop_slots(direction: Direction) => |on| on.slots = Some(direction);
+    /// Takes what is pasted while the focus is on the element or inside it, if that is in one of
+    /// `formats` and nothing closer to the focus takes it.
+    fn on_paste(formats: impl IntoIterator<Item = Format>, handler: impl Fn(&DataReceived, &mut EventCx) + 'static) => |on| on.on_paste = Some((formats.into_iter().collect(), Rc::new(handler)));
     /// Hands the input that `recognizer` wants to it, before clicks and drags of the element, what
     /// scrolls around it and what keys are bound to. For several, give a tuple. See
     /// [`gesture`](crate::gesture) for those there are.

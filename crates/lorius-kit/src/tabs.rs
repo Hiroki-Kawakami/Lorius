@@ -9,10 +9,10 @@ use std::rc::Rc;
 use lorius_gfx::Color;
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
-    Align, Animated, Built, Button, Common, Condition, Edges, Element, ElementExt, EventCx, Icon,
-    Insets, Interact, InteractExt, Interaction, IntoText, Justify, Look, Paint, PaintExt,
-    PointerKind, SharedText, Style, TextStyle, ViewCx, Visual, Widget, column, icon, row,
-    strip_tab, style, tab_strip, text, transition,
+    Align, Animated, Built, Button, Common, Component, Condition, Edges, Element, ElementExt,
+    EventCx, Icon, InitCx, Insets, Interact, InteractExt, Interaction, IntoText, Justify, Look,
+    Paint, PaintExt, PointerKind, SharedText, State, Style, TextStyle, ViewCx, Visual, Widget,
+    column, component, icon, row, state, strip_tab, style, tab_strip, text, transition,
 };
 
 use crate::made::{Part, made};
@@ -27,6 +27,8 @@ type ReorderHandler<K> = Rc<dyn Fn(K, Option<K>, &mut EventCx)>;
 const CLOSE: f32 = 16.0;
 const UNSAVED: f32 = 6.0;
 const GAP: f32 = 5.0;
+/// How wide the line is where what is dragged would go.
+pub(crate) const DROP_LINE: f32 = 2.0;
 /// How much farther in the name starts where the dot can show before it.
 const MARKED: f32 = 8.0;
 
@@ -185,6 +187,14 @@ pub struct Tab<K> {
     kind: Kind,
     /// Goes to the tab.
     choose: Option<Handler>,
+    /// The end at which a dragged tab would go.
+    gap: Option<End>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    Left,
+    Right,
 }
 
 /// One of the [`tabs`], which stands for `id` and says `name`. It is as wide as what is in it, up
@@ -202,6 +212,7 @@ pub fn tab<K>(id: K, name: impl IntoText) -> Rc<Tab<K>> {
         on_close: None,
         kind: Kind::Joined,
         choose: None,
+        gap: None,
     })
 }
 
@@ -310,6 +321,20 @@ impl<K: Clone + 'static> Widget for Tab<K> {
             layers.push(line.absolute(Edges {
                 left: None,
                 ..edges(0.0, 0.0)
+            }));
+        }
+
+        if let Some(end) = self.gap {
+            let line = row([]).width(DROP_LINE).background(theme.colors.accent);
+            layers.push(line.absolute(match end {
+                End::Left => Edges {
+                    right: None,
+                    ..edges(0.0, 0.0)
+                },
+                End::Right => Edges {
+                    left: None,
+                    ..edges(0.0, 0.0)
+                },
             }));
         }
 
@@ -470,14 +495,36 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
         &mut self.common
     }
 
-    fn build(&self, cx: &mut ViewCx) -> Built {
+    fn build(&self, _: &mut ViewCx) -> Built {
+        component(View(self.clone())).into()
+    }
+}
+
+struct View<K>(Tabs<K>);
+
+impl<K: Clone + Eq + Hash + 'static> Component for View<K> {
+    /// Before which tab a dragged one would go.
+    type State = State<Option<usize>>;
+
+    fn init(&self, _: &mut InitCx) -> Self::State {
+        state(None)
+    }
+
+    fn view(&self, gap: &Self::State, cx: &mut ViewCx) -> Element {
+        let this = &self.0;
         let theme = theme(cx);
-        let kind = self.kind;
-        let disabled = self.interaction.condition().contains(Condition::DISABLED);
-        let on_change = self.on_change.clone();
-        let tabs = self.tabs.iter().cloned().map(|mut tab| {
+        let kind = this.kind;
+        let disabled = this.interaction.condition().contains(Condition::DISABLED);
+        let on_change = this.on_change.clone();
+        let (shown, count) = (cx.read(gap), this.tabs.len());
+        let tabs = this.tabs.iter().cloned().enumerate().map(|(at, mut tab)| {
             let own = Rc::make_mut(&mut tab);
             own.kind = kind;
+            own.gap = match shown {
+                Some(before) if before == at => Some(End::Left),
+                Some(before) if before == count && at + 1 == count => Some(End::Right),
+                _ => None,
+            };
             own.choose = on_change.clone().map(|handler| -> Handler {
                 let id = own.id.clone();
                 Rc::new(move |cx| handler(id.clone(), cx))
@@ -494,16 +541,21 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
             }
         });
         let dress = Dress::of_tabs(&theme, kind);
-        let mut strip = tab_strip(self.active.clone(), tabs)
-            .drop_line(2.0, theme.colors.accent)
-            .mark(dress.mark());
+        let gap = gap.clone();
+        let mut strip = tab_strip(this.active.clone(), tabs)
+            .mark(dress.mark())
+            .drop_effect(move |_, at| {
+                let moves = |&to: &usize| at.from.is_none_or(|from| to != from && to != from + 1);
+                at.show(&gap, at.index.filter(moves));
+                at.effect
+            });
         if let Some(handler) = on_change.clone() {
             strip = strip.on_change(move |id, cx| handler(id, cx));
         }
-        if let Some(handler) = self.on_reorder.clone() {
+        if let Some(handler) = this.on_reorder.clone() {
             strip = strip.on_reorder(move |id, before, cx| handler(id, before, cx));
         }
-        let [leading, after, trailing] = self.placed.clone().map(|elements| -> Element {
+        let [leading, after, trailing] = this.placed.clone().map(|elements| -> Element {
             if elements.is_empty() {
                 return row([]);
             }
@@ -527,8 +579,8 @@ impl<K: Clone + Eq + Hash + 'static> Widget for Tabs<K> {
         });
         let mut element = column([line, strip])
             .style(dress.whole.clone())
-            .look(self.look.clone());
-        *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();
-        element.into()
+            .look(this.look.clone());
+        *Rc::make_mut(&mut element).interaction_mut() = this.interaction.clone();
+        element
     }
 }

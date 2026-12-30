@@ -16,7 +16,7 @@ use crate::core::action::{
     Activate, Blur, CloseSubmenu, CloseWindow, Confirm, Copy, Dismiss, ExtendDown, ExtendLeft,
     ExtendRight, ExtendUp, FocusDown, FocusFirst, FocusLast, FocusLeft, FocusMenuBar, FocusNext,
     FocusPageDown, FocusPageUp, FocusPrevious, FocusRight, FocusUp, NextMenu, OpenItem, OpenMenu,
-    OpenSubmenu, PreviousMenu, Quit, SelectAll,
+    OpenSubmenu, Paste, PreviousMenu, Quit, SelectAll,
 };
 use crate::core::app::request_quit;
 use crate::core::collection::{Toward, Travel};
@@ -53,8 +53,8 @@ pub(crate) struct Requests {
     pub(crate) actions: RefCell<Vec<(NodeHandle, Rc<dyn AnyAction>)>>,
     /// Text for the clipboard, from the field with the focus.
     pub(crate) copied: RefCell<Option<String>>,
-    /// The field with the focus wants what is in the clipboard.
-    pub(crate) paste: Cell<bool>,
+    /// The nodes that may take what is in the clipboard, the last of them first.
+    pub(crate) paste: RefCell<Option<Vec<usize>>>,
     pub(crate) system: RefCell<Vec<SystemAction>>,
 }
 
@@ -543,7 +543,9 @@ impl Tree {
         }
         let known = SystemAction::of(any);
         let holds = |holds: &dyn Fn(usize) -> bool| path.iter().any(|&i| holds(i));
-        if any.is::<SelectAll>() {
+        if any.is::<Paste>() {
+            self.can_paste(path)
+        } else if any.is::<SelectAll>() {
             holds(&|i| self.takes_items(i)) || self.can_select_text(path)
         } else if any.is::<Copy>() {
             let selection = self.text_selection.as_ref();
@@ -569,6 +571,9 @@ impl Tree {
 
     fn act_builtin(&mut self, path: &[usize], action: &dyn AnyAction, cx: &mut EventCx) -> bool {
         let any = action.as_any();
+        if any.is::<Paste>() {
+            return self.ask_to_paste(path);
+        }
         if let Some(&field) = path.last().filter(|&&f| self.is_field(f))
             && self.field_action(field, any, cx)
         {

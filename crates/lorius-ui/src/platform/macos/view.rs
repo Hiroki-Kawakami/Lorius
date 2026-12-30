@@ -11,11 +11,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSEvent, NSEventModifierFlags, NSEventPhase, NSTextInputClient, NSTrackingArea,
-    NSTrackingAreaOptions, NSView,
+    NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingSession,
+    NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventPhase, NSTextInputClient,
+    NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRect, NSSize,
@@ -26,7 +27,7 @@ use objc2_quartz_core::CADisplayLink;
 use super::keys::{edit_command, key_of, modifiers_of};
 use super::{
     KEY_DOWN, MOUSE_DOWN, TEXT_FROM_SYSTEM, TEXT_STATES, WITH_COMMAND, cover, cursor, dispatch,
-    tell_modifiers, window_changed,
+    drag, tell_modifiers, window_changed,
 };
 use crate::core::events::DragPhase;
 use crate::platform::queue::is_busy;
@@ -44,6 +45,55 @@ define_class!(
     pub(super) struct View;
 
     unsafe impl NSObjectProtocol for View {}
+
+    unsafe impl NSDraggingDestination for View {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            drag::tell(self, info, WindowEvent::DragOver)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            drag::tell(self, info, WindowEvent::DragOver)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.send(WindowEvent::DragLeft);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            !drag::tell(self, info, WindowEvent::Dropped).is_empty()
+        }
+    }
+
+    unsafe impl NSDraggingSource for View {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn dragging_allows(
+            &self,
+            _session: &NSDraggingSession,
+            context: NSDraggingContext,
+        ) -> NSDragOperation {
+            drag::allowed(context == NSDraggingContext::WithinApplication)
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn dragging_ended(
+            &self,
+            _session: &NSDraggingSession,
+            _at: NSPoint,
+            operation: NSDragOperation,
+        ) {
+            drag::ended(self, operation);
+        }
+
+        // What the keys mean is up to the element.
+        #[unsafe(method(ignoreModifierKeysForDraggingSession:))]
+        fn dragging_ignores_modifiers(&self, _session: &NSDraggingSession) -> bool {
+            true
+        }
+    }
 
     impl View {
         #[unsafe(method(tick:))]
@@ -106,7 +156,7 @@ define_class!(
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
-            self.tell_modifiers(event);
+            self.tell_modifiers(event.modifierFlags());
             if let Some(key) = key_of(event) {
                 WITH_COMMAND.with_borrow_mut(|keys| keys.retain(|other| !other.is_of(&key)));
                 self.send(WindowEvent::KeyUp(key));
@@ -115,7 +165,7 @@ define_class!(
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
-            self.tell_modifiers(event);
+            self.tell_modifiers(event.modifierFlags());
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -125,6 +175,7 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
+            drag::moved(event);
             self.send(WindowEvent::PointerMoved(self.pointer(event)));
         }
 
@@ -179,7 +230,7 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            self.tell_modifiers(event);
+            self.tell_modifiers(event.modifierFlags());
             let precise = event.hasPreciseScrollingDeltas();
             // Wheels report lines, which AppKit scales by about this much.
             let scale = if precise { 1.0 } else { 10.0 };
@@ -197,7 +248,7 @@ define_class!(
 
         #[unsafe(method(magnifyWithEvent:))]
         fn magnify(&self, event: &NSEvent) {
-            self.tell_modifiers(event);
+            self.tell_modifiers(event.modifierFlags());
             let phase = match event.phase() {
                 NSEventPhase::Began => DragPhase::Start,
                 NSEventPhase::Ended => DragPhase::End,
@@ -387,6 +438,7 @@ impl View {
             };
             view.addTrackingArea(&area);
         }
+        drag::register(&view);
         view
     }
 
@@ -399,13 +451,12 @@ impl View {
     }
 
     fn pointer(&self, event: &NSEvent) -> Pointer {
-        self.tell_modifiers(event);
+        self.tell_modifiers(event.modifierFlags());
         Pointer::mouse(self.location(event))
     }
 
-    fn tell_modifiers(&self, event: &NSEvent) {
-        let held = modifiers_of(event.modifierFlags());
-        tell_modifiers(self.mtm(), *self.ivars(), held);
+    pub(super) fn tell_modifiers(&self, flags: NSEventModifierFlags) {
+        tell_modifiers(self.mtm(), *self.ivars(), modifiers_of(flags));
     }
 
     fn key_goes_down(&self, key: &KeyEvent) {
@@ -437,7 +488,7 @@ impl View {
         }
     }
 
-    fn send(&self, event: WindowEvent) {
+    pub(super) fn send(&self, event: WindowEvent) {
         let window = *self.ivars();
         dispatch(self.mtm(), Event::Window { window, event });
     }

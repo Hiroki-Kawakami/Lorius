@@ -205,6 +205,11 @@ impl<T: 'static> State<T> {
         self.0.set(value);
     }
 
+    /// Tells it from others for as long as it is there.
+    pub(crate) fn address(&self) -> *const () {
+        Rc::as_ptr(&self.0).cast()
+    }
+
     /// Returns what ends the subscription.
     pub(crate) fn subscribe(&self, subscriber: Subscriber) -> Box<dyn FnOnce()> {
         self.0.subscribe(subscriber.clone());

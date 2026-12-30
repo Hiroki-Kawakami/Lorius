@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use lorius_gfx::{Point, Rect};
 
-use crate::core::action::{Copy, SelectAll};
+use crate::core::action::{Copy, Paste, SelectAll};
 use crate::core::component::{EventCx, ViewCx};
 use crate::core::element::{Element, IntoElement, Widget};
 use crate::core::focus::Focusable;
@@ -387,12 +387,19 @@ impl Tree {
         true
     }
 
-    /// Whether the text field or the text a context menu is being made for can do `action`.
+    /// Whether what a context menu is being made for can do `action`.
     pub(crate) fn opener_can(&self, action: &dyn AnyAction) -> bool {
         let Some(opener) = self.opening else {
             return false;
         };
+        let path = self.path_to(opener);
+        if self.handler_on(&path, action).is_some() {
+            return true;
+        }
         let action = action.as_any();
+        if action.is::<Paste>() && self.can_paste(&path) {
+            return true;
+        }
         if self.is_field(opener) {
             return self.field_can(opener, action).unwrap_or(false);
         }

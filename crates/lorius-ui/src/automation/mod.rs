@@ -9,7 +9,6 @@
 mod client;
 mod connection;
 mod operation;
-mod png;
 pub(crate) mod server;
 mod test_app;
 

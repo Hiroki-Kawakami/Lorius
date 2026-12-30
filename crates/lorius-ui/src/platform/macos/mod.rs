@@ -7,8 +7,10 @@
 
 mod cover;
 mod cursor;
+mod drag;
 mod keys;
 mod menu;
+mod pasteboard;
 mod picker;
 mod signals;
 mod stage;
@@ -17,6 +19,7 @@ mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -26,7 +29,7 @@ use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{ClassType, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent, NSEventType, NSPasteboard, NSPasteboardTypeString,
+    NSApplicationTerminateReply, NSEvent, NSEventType, NSPasteboard,
     NSPreferredScrollerStyleDidChangeNotification, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
@@ -35,14 +38,16 @@ use objc2_foundation::{
     MainThreadMarker, NSLocale, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString,
     NSUserDefaults,
 };
+use pasteboard::Pasteboard;
 use window::{OpenWindow, native, rect_of, window_changed};
 
 use super::queue::{self, after_handler, automated, next_window};
 use super::{
-    Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Modifiers, Panel, PanelPose, PickerId,
-    Platform, SystemAction, TextState, WindowEvent, WindowId, WindowOptions,
+    Board, Controls, Event, Frame, Hold, KeyEvent, Lending, MenuEntry, Modifiers, Panel, PanelPose,
+    PickerId, Platform, SystemAction, TextState, WindowEvent, WindowId, WindowOptions,
 };
 use crate::core::cursor::Cursor;
+use crate::core::transfer::Outgoing;
 use crate::files::picker::PickerOptions;
 
 thread_local! {
@@ -402,16 +407,17 @@ impl Platform for System {
         menu::set(self.mtm, window, menus);
     }
 
-    fn read_clipboard(&self) -> Option<String> {
-        let board = NSPasteboard::generalPasteboard();
-        let text = board.stringForType(unsafe { NSPasteboardTypeString });
-        text.map(|text| text.to_string())
+    fn clipboard(&self) -> Rc<dyn Board> {
+        Rc::new(Pasteboard(NSPasteboard::generalPasteboard()))
     }
 
-    fn write_clipboard(&self, text: &str) {
-        let board = NSPasteboard::generalPasteboard();
-        board.clearContents();
-        board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    fn write_clipboard(&self, outgoing: Outgoing) {
+        pasteboard::write(&NSPasteboard::generalPasteboard(), &outgoing);
+    }
+
+    fn lend(&self, window: WindowId, lending: Lending) {
+        let mtm = self.mtm;
+        after_handler(move || drag::lend(mtm, window, &lending));
     }
 
     fn quit(&self) {

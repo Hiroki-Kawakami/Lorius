@@ -35,7 +35,7 @@ pub(crate) struct Ask {
 }
 
 impl Ask {
-    pub(super) fn new<T: Send + 'static>(
+    pub(crate) fn new<T: Send + 'static>(
         paths: Vec<PathBuf>,
         writes: bool,
         run: impl FnOnce() -> io::Result<T> + Send + 'static,

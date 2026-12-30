@@ -20,7 +20,7 @@ use crate::behavior::text_select::TextSelection;
 use crate::core::animation::Moving;
 use crate::core::app::Token;
 use crate::core::arrange::Arrange;
-use crate::core::carry::Carried;
+use crate::core::carry::{Carried, Lent};
 use crate::core::collection::CollectionNode;
 use crate::core::component::{AnyComponent, EventCx, InitCx, ViewCx, WindowInfo};
 use crate::core::dialogs::{Back, Bound, OpenDialog};
@@ -50,7 +50,7 @@ use crate::core::transform::{Mapping, TransformedNode};
 use crate::files::work::FileWork;
 use crate::image::store::{Changes, Entry, Images, Progress, Showing};
 use crate::image::{Image, Placing, Surroundings};
-use crate::platform::{Appearance, Controls, Metrics, PickerId, SystemAction};
+use crate::platform::{Appearance, Board, Controls, Metrics, PickerId, SystemAction};
 use crate::surface::SurfaceNode;
 use crate::text::content::{self, Ink, SharedText};
 use crate::text::lines::Lines;
@@ -363,6 +363,7 @@ impl Node {
         self.on.on_click.is_some()
             || self.on.on_down.is_some()
             || self.on.on_drag.is_some()
+            || self.on.gives.is_some()
             || self.on.opens.is_some()
             || matches!(self.kind, NodeKind::Field(_))
     }
@@ -543,6 +544,9 @@ pub(crate) struct Tree {
     /// Those with an `on_scroll` that may have to be told where they are.
     pub(crate) placed_scrollers: Vec<usize>,
     pub(crate) carried: Option<Carried>,
+    /// What was picked up here and is with the system.
+    pub(crate) lent: Option<Lent>,
+    pub(crate) clipboard: Option<Rc<dyn Board>>,
     pub(crate) bars: Bars,
     /// When the caret last moved, which its blinking starts from.
     pub(crate) caret_since: Duration,
@@ -641,6 +645,8 @@ impl Tree {
             scrolling: Vec::new(),
             placed_scrollers: Vec::new(),
             carried: None,
+            lent: None,
+            clipboard: None,
             bars: Bars::default(),
             caret_since: Duration::ZERO,
             touch_last: false,
@@ -1082,7 +1088,7 @@ impl Tree {
         self.text_selection.take_if(|s| s.involves(index));
         self.reveal.take_if(|shown| *shown == index);
         self.newly_selected.retain(|&selected| selected != index);
-        self.carried.take_if(|carried| carried.source == index);
+        self.drop_from(index);
         self.menu_return.take_if(|back| *back == index);
         self.window_bar.take_if(|bar| *bar == index);
         self.lowered.retain(|&bar| bar != index);

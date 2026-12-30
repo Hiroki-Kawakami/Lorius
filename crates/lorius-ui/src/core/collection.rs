@@ -586,6 +586,8 @@ pub(crate) struct CollectionNode {
     /// The item the focus is in, or was in last, by key and index: where Tab comes back to. It
     /// stays built wherever the collection scrolls.
     pub(crate) cursor: Option<(u64, usize)>,
+    /// The item being dragged, by key and index, which stays built as well.
+    dragged: Option<(u64, usize)>,
     /// Whether it told that items share a key.
     pub(crate) told: bool,
     fitting: Option<Fitting>,
@@ -640,6 +642,7 @@ impl CollectionNode {
             before: None,
             origin: Point::default(),
             cursor: None,
+            dragged: None,
             told: false,
             fitting,
             follows_end: spec.follows_end,
@@ -663,6 +666,7 @@ impl CollectionNode {
     pub(crate) fn replace(&mut self, old: &mut Self) {
         self.built = std::mem::take(&mut old.built);
         self.cursor = old.cursor;
+        self.dragged = old.dragged;
         self.told = old.told;
         let shown = (old.count, Rc::clone(&old.key));
         self.before = old.before.take().or((!old.stale).then_some(shown));
@@ -779,7 +783,7 @@ pub(crate) struct Goes {
 const NEAR: f32 = 4.0;
 
 impl Tree {
-    fn collection_of(&self, index: usize) -> Option<&CollectionNode> {
+    pub(crate) fn collection_of(&self, index: usize) -> Option<&CollectionNode> {
         match &self.node(index).kind {
             NodeKind::Collection(collection) => Some(collection),
             _ => None,
@@ -903,6 +907,22 @@ impl Tree {
         node.condition = node
             .condition
             .with(Condition::SELECTED, node.is_selected_by_view());
+    }
+
+    /// Keeps the items that node `index` is in, and lets go of those kept for the drag before.
+    pub(crate) fn keep_built(&mut self, index: usize) {
+        for node in self.nodes.iter_mut().flatten() {
+            if let NodeKind::Collection(collection) = &mut node.kind {
+                collection.dragged = None;
+            }
+        }
+        for pair in self.path_to(index).windows(2) {
+            if let Some(collection) = self.collection_mut(pair[0]) {
+                let mut built = collection.built.iter();
+                let item = built.find(|(_, (_, node))| *node == pair[1]);
+                collection.dragged = item.map(|(&key, &(i, _))| (key, i));
+            }
+        }
     }
 
     /// The innermost item on `path` that a collection takes as a whole, as the collection and
@@ -1494,15 +1514,17 @@ impl Making {
 }
 
 impl CollectionNode {
-    /// The items in `around` and the one that keeps the cursor, with their frames.
+    /// The items in `around`, the one that keeps the cursor and the one that is dragged, with
+    /// their frames.
     fn items_to_place(&self, around: Rect, making: &Making) -> Vec<(usize, Rect)> {
         let mut items = self.layout.items_in(around);
-        if let Some((key, i)) = self.cursor
-            && (making.previous.contains_key(&key) || making.made.contains_key(&i))
-            && !items.iter().any(|(item, _)| *item == i)
-            && let Some(frame) = self.layout.frame_of(i)
-        {
-            items.push((i, frame));
+        for (key, i) in self.cursor.into_iter().chain(self.dragged) {
+            if (making.previous.contains_key(&key) || making.made.contains_key(&i))
+                && !items.iter().any(|(item, _)| *item == i)
+                && let Some(frame) = self.layout.frame_of(i)
+            {
+                items.push((i, frame));
+            }
         }
         items
     }

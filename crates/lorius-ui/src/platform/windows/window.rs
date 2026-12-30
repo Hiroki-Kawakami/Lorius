@@ -26,7 +26,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use super::buttons::{self, Button, Look};
 use super::stage::Stage;
-use super::{WINDOWS, dispatch, proc, screen_keyboard, scrollbars};
+use super::{WINDOWS, dispatch, drag, proc, screen_keyboard, scrollbars};
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
 use crate::platform::{
@@ -179,6 +179,7 @@ fn create(
             }
         }
         set_dark(hwnd, appearance());
+        drag::register(id, hwnd);
         Ok(OpenWindow {
             hwnd,
             kind,

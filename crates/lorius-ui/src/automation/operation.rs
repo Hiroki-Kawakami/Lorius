@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use lorius_gfx::Point;
 use serde::{Deserialize, Serialize};
 
-use super::png;
 use crate::core::app::Runtime;
 use crate::core::cursor::Cursor;
 use crate::core::events::DragPhase;
@@ -16,6 +15,7 @@ use crate::core::geometry::RectExt;
 use crate::core::keymap::Keystroke;
 use crate::core::semantics::{Item, Query};
 use crate::core::window::Window;
+use crate::image::png;
 use crate::platform::{
     Button, Event, KeyEvent, Modifiers, Platform, Pointer, PointerButton, PointerKind, TextEvent,
     WindowEvent, WindowId,
@@ -575,7 +575,11 @@ impl Operator<'_> {
 
     /// The middle of the part of `target` that shows, scrolled into view, where the pointer
     /// reaches it.
-    fn point_at(&mut self, target: &str, enabled: bool) -> Result<(WindowId, Point), String> {
+    pub(super) fn point_at(
+        &mut self,
+        target: &str,
+        enabled: bool,
+    ) -> Result<(WindowId, Point), String> {
         let (id, item) = self.find(target)?;
         if enabled && item.states.contains(&"disabled") {
             return Err(format!("{} is disabled", item.line()));

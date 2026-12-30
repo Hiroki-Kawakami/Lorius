@@ -6,7 +6,7 @@
 //! Writes pictures as PNG, compressing only runs, which UIs are mostly made of.
 
 /// `pixels` are BGRA, premultiplied.
-pub(super) fn encode(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+pub(crate) fn encode(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     let row = width as usize * 4;
     assert_eq!(pixels.len(), row * height as usize);
     let straight: Vec<u8> = pixels

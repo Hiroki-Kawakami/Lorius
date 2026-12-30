@@ -47,6 +47,7 @@ pub use core::animation::{
 pub use core::app::{App, NewWindow, WindowHandle, run, window};
 pub use core::arrange::{Arrange, Arranged, Children, arranged};
 pub use core::assets::{AssetFile, assets_dir};
+pub use core::carry::{DropAt, DropEffect};
 pub use core::collection::{
     Collection, CollectionLayout, GridLayout, ListLayout, Toward, collection,
 };
@@ -79,6 +80,7 @@ pub use core::style::{
     Align, Condition, Direction, Edges, Family, Icon, Justify, Layout, Look, Outline, PaintExt,
     Style, TextStyle, Visual, style,
 };
+pub use core::transfer::{DataOffer, DataReceived, Format};
 pub use core::transform::{Transformed, transformed};
 pub use files::picker::{
     FileFilter, FilePicker, SavePicker, any_file, extensions, file_picker, folders, save_picker,

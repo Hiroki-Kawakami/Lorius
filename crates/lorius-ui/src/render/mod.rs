@@ -23,7 +23,7 @@ use picture::{LayerKey, Log, Over, Who};
 use crate::behavior::field::Field;
 use crate::behavior::text_handles::HANDLE_RADIUS;
 use crate::core::animation::Drawn;
-use crate::core::carry::Carried;
+use crate::core::carry::{Carried, Source};
 use crate::core::geometry::RectExt;
 use crate::core::redraw::Redraw;
 use crate::core::style::{Condition, Direction, Visual};
@@ -135,6 +135,22 @@ impl Drawer<'_> {
         });
     }
 
+    /// Draws only node `index` with what is in it, as [`draw`](Self::draw) does.
+    pub(crate) fn draw_part(&mut self, canvas: &mut Canvas, index: usize, origin: Point) {
+        let tree = self.tree;
+        self.paint(canvas, None, |painter| {
+            painter.origin = origin;
+            let parent = tree.node(index).parent;
+            let from = Inherited {
+                opacity: 1.0,
+                foreground: foreground_from(tree, parent),
+                selection: selection_from(tree, parent),
+                source: Condition::NONE,
+            };
+            visit(tree, index, painter, from);
+        });
+    }
+
     fn paint(
         &mut self,
         canvas: &mut Canvas,
@@ -161,7 +177,6 @@ fn draw_over(tree: &Tree, root: usize, painter: &mut Painter) {
     let from = Inherited::outermost(tree);
     painter.open(Who::Handles, Redraw::NONE, from, Size::default());
     draw_handles(tree, root, painter);
-    draw_landing(tree, root, painter);
     painter.close();
     draw_carried(tree, root, painter);
 }
@@ -199,21 +214,11 @@ fn draw_lowered(tree: &Tree, root: usize, painter: &mut Painter) {
 }
 
 /// What the pointer carries, if that is from the window or popover `root`.
-fn carried_from(tree: &Tree, root: usize) -> Option<&Carried> {
-    let carried = tree.carried.as_ref();
-    carried.filter(|c| tree.is_live(c.source) && tree.root_of(c.source) == root)
-}
-
-/// The line where what the pointer carries would go.
-fn draw_landing(tree: &Tree, root: usize, painter: &mut Painter) {
-    if carried_from(tree, root).is_some()
-        && let Some((target, line, color)) = tree.landing_line()
-    {
-        painter.opacity = 1.0;
-        beside(tree, target, painter, &mut |painter| {
-            fill(painter, line, color);
-        });
-    }
+fn carried_from(tree: &Tree, root: usize) -> Option<(&Carried, Source)> {
+    let carried = tree.carried.as_ref()?;
+    let source = carried.source?;
+    let is_from = tree.is_live(source.node) && tree.root_of(source.node) == root;
+    is_from.then_some((carried, source))
 }
 
 /// Has `draw` draw where node `index` is, over all else.
@@ -266,11 +271,11 @@ fn draw_transformed(
 
 /// A copy of what the pointer carries, over all else in the window or popover `root`.
 fn draw_carried(tree: &Tree, root: usize, painter: &mut Painter) {
-    let Some(carried) = carried_from(tree, root) else {
+    let Some((carried, source)) = carried_from(tree, root) else {
         return;
     };
-    let source = carried.source;
-    let by = tree.carried_by(carried);
+    let by = tree.carried_by(carried, source);
+    let source = source.node;
     let from = Inherited {
         opacity: CARRIED,
         foreground: foreground_from(tree, tree.node(source).parent),

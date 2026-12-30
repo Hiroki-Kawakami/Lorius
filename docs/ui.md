@@ -292,7 +292,7 @@ The app keeps a `ColumnState` for each column: its ID, its width and whether it 
 
 - Dragging the end of a heading sizes that column, down to its `min`, and moves the ones after it. A double click brings back its `width`.
 - `grow` shares out the room that is left, among the columns that are at their own `width`. Once the user sizes one, all that show keep the widths they have. Where there is too little room, the table scrolls sideways.
-- Dragging a heading moves the column.
+- Dragging a heading moves the column. `drop_line` takes the element that shows where it would go.
 - A press on a heading that is `sortable` asks to sort by it, and another for the opposite order. `sortable_from` says which comes first. The app sorts the data, and tells with `sorted` what the heading shows.
 - `column_menu` makes the menu that a click of the secondary button on the headings opens, out of an item for each column that is `hideable`. Others always show, whatever their state says. The last column that shows cannot be hidden.
 - Columns that are `pinned` come first and stay as the others scroll sideways. They are moved only among themselves. Where they would leave hardly any room for the others, all scroll until there is more.
@@ -322,7 +322,8 @@ Each tab stands for an ID, and the IDs of all are of one type. What a tab stands
 - Where they lack room, tabs with a `min_width` shrink to that, and then all scroll, also with a wheel that turns up and down. The one chosen comes into view when that changes.
 - `leading`, `after` and `trailing` place elements before the tabs, right after them and at the end. Those do not scroll.
 - `mark` lays an element over the active tab, as `Flex::mark` does.
-- With `on_reorder`, a tab can be dragged. A copy of it follows the pointer, a line shows where it would go, and it goes there when it is let go. Near an end of the tabs, they scroll. Escape gives up. A finger scrolls the tabs, unless it holds one first.
+- With `on_reorder`, a tab can be dragged. A copy of it follows the pointer, and it goes to where it is let go. Near an end of the tabs, they scroll. Escape gives up. A finger scrolls the tabs, unless it holds one first.
+- The tabs are the [slots](#between-which) of the strip. A `drop_effect` on it shows where a dragged tab would go, and an `on_drop` takes what comes from elsewhere, such as a tab of another strip. A `draggable` on a tab says what it is there; `on_reorder` does not need one.
 
 The actions `NextTab` and `PreviousTab` are for going through tabs while the focus is elsewhere. An element around both the tabs and what they stand for handles them. They are bound to `ctrl-tab` and `ctrl-shift-tab`, and to `mod-}` and `mod-{` on macOS and `ctrl-pagedown` and `ctrl-pageup` elsewhere.
 
@@ -597,7 +598,7 @@ canvas(chart).cursor(Cursor::Crosshair)
 - The innermost element that has a shape decides. One that is set shows on a disabled element too.
 - While a button is held, the shape stays that of what was pressed, wherever the pointer goes.
 - `ResizeColumn` and `ResizeRow` are for a line between two regions, and `ResizeFrame` for an edge or a corner of a box, named by its `Grip`.
-- `Grab` and `Grabbing` are for content that is moved around in its view, such as a map. Windows has no such hand and shows arrows in four directions. For what is dragged somewhere else, keep the arrow.
+- `Grab` and `Grabbing` are for content that is moved around in its view, such as a map. Windows has no such hand and shows arrows in four directions. What is [dragged somewhere else](#drag-and-drop) needs no shape set: it shows the arrow, or that it is copied, linked or refused.
 - A finger shows no pointer and changes no shape.
 
 ### Fingers
@@ -726,11 +727,77 @@ column([text(&device.name), text(&device.address)]).selectable()
 - In a collection, what is selected stays in one item, and `mod-a` from outside leaves items out. The selection goes when its item is scrolled so far away that the collection drops it.
 - `selection` sets the color behind it, for all text inside the element it is set on.
 
-A handler puts text of its own in the clipboard with `cx.copy`:
+### Copy and paste
+
+A handler puts something in the clipboard with `cx.copy`. That is a text, or a `DataOffer` with one thing in several formats:
 
 ```rust
 button("Copy address").on_press(move |cx| cx.copy(&address))
+
+row([...])
+    .focusable(Focusable::Tab)
+    .on_action(&action::Copy, move |cx| {
+        let offer = DataOffer::new()
+            .value(clip.id)
+            .custom("com.example.clip", clip.to_bytes())
+            .text(&name);
+        cx.copy(offer)
+    })
+    .on_paste([Format::value::<ClipId>(), Format::Files], move |data, cx| {
+        if let Some(id) = data.value::<ClipId>() {
+            duplicate(*id);
+        } else if let Some(files) = data.files() {
+            import(files, cx);
+        }
+    })
 ```
+
+- The formats are `text`, `url`, `files`, `image`, `html`, bytes under a name of the app's own with `custom`, and `value`. Those that say the most go first: other apps may take the first they know.
+- A `value` is of any type and stays inside the app. Where it is large, offer an ID and look it up.
+- `image_with` and `custom_with` make what they offer only once something asks for it.
+- `on_paste` takes what is pasted while the focus is on the element or in it, if that is in one of its formats. Else what is around is asked. The formats also decide whether `cx.can(action::Paste)` says so, for the item of a menu.
+- `DataReceived` tells with `has` which formats there are. `value`, `text`, `url` and `files` are there at once. `image`, `html` and `custom` hand what they get to a closure, on systems that take time for it later.
+
+### Drag and drop
+
+`draggable` lets the user drag an element, and says in what formats, as for the clipboard. `on_drop` takes what is dropped on an element, from this app or another:
+
+```rust
+clip_row.draggable(move |_| DataOffer::new().value(id).text(&name))
+
+row([...])
+    .drop_effect(move |data, at| {
+        let takes = data.has(Format::value::<ClipId>()) || data.has(Format::Files);
+        at.show(&over, takes.then_some(()));
+        if takes { at.effect } else { DropEffect::Refuse }
+    })
+    .on_drop(move |data, at, cx| …)
+```
+
+- `draggable` runs once, as the drag begins. A copy of the element follows the pointer. A finger holds the element first. Escape gives up.
+- `drop_effect` is asked as the pointer moves, and says what a drop there would do: `Move`, `Copy`, `Link` or `Refuse`. What is refused is offered to what is around. Without it, all is taken, with `at.effect`.
+- `at.effect` is `Move` for what is from this app and `Copy` for what is from another. With `copyable` on what is dragged, it is `Copy` while Option, or Control on Windows, is held.
+- `at.show` sets a state for as long as `drop_effect` goes on saying so, to show where something would go. It is `None` again after the drop, and when the drag goes on elsewhere or ends.
+- `on_taken`, on what is dragged, runs after an `on_drop` that moved it, to take it away where it was.
+
+What is dragged out of the window can go to another window of the app, which gets the `value` too, or to other apps in the formats these know. With only a `value`, it stays in the app: others refuse it. They can copy the rest. With `moves_out` they can move it as well, and `on_taken` runs then.
+
+#### Between which
+
+With `drop_slots`, `at.index` tells between which of the elements right inside it something would go: 0 is before the first. `at.from` tells which of them is dragged, if one is. A `collection` and a `tab_strip` have such slots by themselves:
+
+```rust
+let gap = state(None);
+column(rows)
+    .drop_slots(Direction::Column)
+    .drop_effect(move |_, at| {
+        at.show(&gap, at.index);
+        at.effect
+    })
+    .on_drop(move |data, at, _| put(data.value(), at.index))
+```
+
+The view reads `gap` and draws a line there, or makes room. An element that is `absolute` is not one of the slots, so a line can be among them. The index counts what is dragged where it still is: `from` and `from + 1` both leave it in its place.
 
 ## Popovers and dialogs
 

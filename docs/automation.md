@@ -87,6 +87,8 @@ A click can be made with keys held down: `click_holding("shift")` in a test, `lo
 
 `drag` holds the button from the middle of an element on. In a test, `drag_off` starts at a distance from it, and from outside two more numbers do: `lorius drag "text 'Name'" -40 0 120 18`. `selected_text`, or `lorius selected`, tells what text is selected then, in the field with the focus or else [outside of fields](ui.md#selecting-text). `drag_with` holds another button, or modifiers: `lorius middle-drag "'map'" 40 0` from outside.
 
+What a drag takes [out of the window](ui.md#drag-and-drop) goes nowhere while an app is driven. In a test, `take_dragged(effect)` has another app take it and returns what that gets, and `drop_dragged` on an element drops it there, also in another window. `drop_from_outside(offer)` drops something from another app on an element and returns the effect. `set_clipboard(offer)` puts something in the clipboard as another app does, and `clipboard()` tells the text in it.
+
 `scroll` turns the wheel, `scroll_holding("mod", 0.0, 40.0)` with modifiers held, and `pinch` pinches on a touchpad. `hold_key("w")` leaves a key down until `release_key("w")`, or modifiers such as `shift`, for what goes on meanwhile.
 
 `cursor` tells the [shape of the mouse pointer](ui.md#the-shape-of-the-pointer) where it was moved last, which pictures do not show.

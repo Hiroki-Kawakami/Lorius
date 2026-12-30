@@ -7,6 +7,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use lorius_gfx::{Device, Rect, Result, Size};
@@ -14,18 +16,78 @@ use lorius_gfx::{Device, Rect, Result, Size};
 use lorius_gfx::{Texture, TextureFormat};
 
 use super::{
-    Appearance, Controls, Event, Frame, Hold, KeyEvent, MenuEntry, Metrics, Panel, PanelPose,
-    PickerId, Platform, SystemAction, TextEvent, TextState, Waker, WindowEvent, WindowId,
-    WindowOptions,
+    Appearance, Board, Controls, Event, Frame, Hold, KeyEvent, Lending, MenuEntry, Metrics, Panel,
+    PanelPose, PickerId, Platform, SystemAction, TextEvent, TextState, Waker, WindowEvent,
+    WindowId, WindowOptions,
 };
 use crate::core::cursor::Cursor;
 use crate::core::geometry::{Insets, SafeArea};
+use crate::core::transfer::{DataOffer, Format, Outgoing};
 use crate::files::picker::PickerOptions;
 
 const SCREEN: Size = Size {
     width: 1600.0,
     height: 1000.0,
 };
+
+/// Data on its way between apps, and whether it is from this one.
+#[derive(Default)]
+pub(crate) struct Held(RefCell<Option<(Outgoing, bool)>>);
+
+impl Held {
+    pub(crate) fn put(&self, outgoing: Outgoing, own: bool) {
+        *self.0.borrow_mut() = Some((outgoing, own));
+    }
+
+    fn read<T>(&self, read: impl FnOnce(&Outgoing) -> Option<T>) -> Option<T> {
+        self.0.borrow().as_ref().and_then(|(held, _)| read(held))
+    }
+
+    fn string(&self, format: Format) -> Option<String> {
+        self.read(|held| held.string(format).map(str::to_owned))
+    }
+}
+
+impl Board for Held {
+    fn own(&self) -> Option<DataOffer> {
+        let held = self.0.borrow();
+        let (held, _) = held.as_ref().filter(|(_, own)| *own)?;
+        Some(held.offer.clone())
+    }
+
+    fn has(&self, format: Format) -> bool {
+        self.read(|held| held.formats().contains(&format).then_some(()))
+            .is_some()
+    }
+
+    fn text(&self) -> Option<String> {
+        self.string(Format::Text)
+    }
+
+    fn url(&self) -> Option<String> {
+        self.string(Format::Url)
+    }
+
+    fn html(&self) -> Option<String> {
+        self.string(Format::Html)
+    }
+
+    fn files(&self) -> Option<Vec<PathBuf>> {
+        self.read(|held| {
+            let paths = held.files().iter().filter_map(|file| file.path());
+            let paths: Vec<_> = paths.map(PathBuf::from).collect();
+            (!paths.is_empty()).then_some(paths)
+        })
+    }
+
+    fn image(&self) -> Option<Vec<u8>> {
+        self.read(Outgoing::png)
+    }
+
+    fn custom(&self, name: &'static str) -> Option<Vec<u8>> {
+        self.read(|held| held.custom(name).map(<[u8]>::to_vec))
+    }
+}
 
 struct Opened {
     /// Of a panel, in its parent; of a window, at the origin.
@@ -42,7 +104,8 @@ pub(crate) struct Headless {
     windows: RefCell<BTreeMap<WindowId, Opened>>,
     next: Cell<u64>,
     events: RefCell<VecDeque<Event>>,
-    clipboard: RefCell<Option<String>>,
+    pub(crate) clipboard: Rc<Held>,
+    pub(crate) lent: RefCell<Option<(WindowId, Lending)>>,
     sends_gestures: Cell<bool>,
     followed: Cell<Option<Hold>>,
     stopped_gliding: Cell<bool>,
@@ -456,12 +519,16 @@ impl Platform for Headless {
         *self.menu_bar.borrow_mut() = menus.to_vec();
     }
 
-    fn read_clipboard(&self) -> Option<String> {
-        self.clipboard.borrow().clone()
+    fn clipboard(&self) -> Rc<dyn Board> {
+        Rc::clone(&self.clipboard) as _
     }
 
-    fn write_clipboard(&self, text: &str) {
-        *self.clipboard.borrow_mut() = Some(text.into());
+    fn write_clipboard(&self, outgoing: Outgoing) {
+        self.clipboard.put(outgoing, true);
+    }
+
+    fn lend(&self, window: WindowId, lending: Lending) {
+        *self.lent.borrow_mut() = Some((window, lending));
     }
 
     fn quit(&self) {}

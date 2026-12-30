@@ -4,8 +4,10 @@
  */
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
 
 use super::window::{Kind, part_at, update};
 use super::{WINDOWS, native};
@@ -13,7 +15,22 @@ use crate::core::cursor::{Cursor, Grip};
 use crate::platform::WindowId;
 
 fn show_shape(cursor: Cursor) {
+    // The shapes of drags are only in the library that carries those.
+    let shape_of_drag = |number: usize| unsafe {
+        let library = GetModuleHandleW(w!("ole32.dll")).ok()?;
+        LoadCursorW(Some(library.into()), PCWSTR(number as _)).ok()
+    };
+    let shape = match cursor {
+        Cursor::DragCopy => shape_of_drag(3),
+        Cursor::DragLink => shape_of_drag(4),
+        _ => None,
+    };
+    if shape.is_some() {
+        unsafe { SetCursor(shape) };
+        return;
+    }
     let name = match cursor {
+        Cursor::DragCopy | Cursor::DragLink => IDC_ARROW,
         Cursor::Arrow => IDC_ARROW,
         Cursor::Text => IDC_IBEAM,
         Cursor::Hand => IDC_HAND,

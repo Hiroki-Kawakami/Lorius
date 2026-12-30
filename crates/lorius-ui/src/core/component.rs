@@ -19,6 +19,7 @@ use crate::core::focus::NodeHandle;
 use crate::core::geometry::SafeArea;
 use crate::core::keymap::AnyAction;
 use crate::core::state::{ComponentId, State, Uses};
+use crate::core::transfer::DataOffer;
 use crate::core::tree::Tree;
 use crate::files::work::Ask;
 use crate::image::{Image, ImageStatus};
@@ -340,9 +341,10 @@ impl EventCx {
         app::request_quit(false);
     }
 
-    /// Puts `text` in the clipboard, in place of what is there, once the handler returns.
-    pub fn copy(&mut self, text: impl Into<String>) {
-        app::request_copy(text.into());
+    /// Puts `offer`, which may be just text, in the clipboard, in place of what is there, once the
+    /// handler returns.
+    pub fn copy(&mut self, offer: impl Into<DataOffer>) {
+        app::request_copy(offer.into());
     }
 
     /// Has the app be in `language`, or for `None` in the one the user has the system in, once the

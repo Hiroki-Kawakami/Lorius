@@ -18,6 +18,7 @@ use crate::list_row::highlighted;
 use crate::made::{Part, made};
 use crate::menu::menu;
 use crate::slider::part;
+use crate::tabs::DROP_LINE;
 use crate::theme::{Theme, rim, soft, theme};
 
 const LINE: f32 = 1.0;
@@ -219,7 +220,7 @@ impl<T: 'static, K: 'static, C: Clone + Eq + Hash + 'static> Widget for Table<T,
             .cell_style(dress.cell.clone())
             .handle(part(dress.handle.clone()))
             .pinned_line(line, part(dress.pinned_line.clone()))
-            .drop_line(2.0, theme.colors.accent)
+            .drop_line(DROP_LINE, row([]).background(theme.colors.accent))
             .scrollbar(theme.colors.ink_faint)
             .look(self.look.clone());
         *Rc::make_mut(&mut element).interaction_mut() = self.interaction.clone();

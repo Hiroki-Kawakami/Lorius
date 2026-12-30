@@ -6,9 +6,11 @@
 //! Pictures: where they come from, how they fit a box, and what decodes and keeps them.
 
 pub(crate) mod decode;
+mod export;
 #[cfg(target_os = "macos")]
 mod macos;
 pub(crate) mod pixels;
+pub(crate) mod png;
 pub(crate) mod store;
 mod svg;
 #[cfg(all(test, feature = "automation"))]

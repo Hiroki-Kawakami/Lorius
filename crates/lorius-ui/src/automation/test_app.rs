@@ -3,19 +3,27 @@
  * Copyright (c) 2026 Hiroki Kawakami
  */
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
-use lorius_gfx::{Rect, Size};
+use lorius_gfx::{Point, Rect, Size};
 
 use super::operation::{Found, Operation, Operator, Reply};
 use crate::core::app::{App, NewWindow, Runtime, window};
+use crate::core::carry::DropEffect;
 use crate::core::component::Component;
 use crate::core::cursor::Cursor;
 use crate::core::geometry::SafeArea;
 use crate::core::scrollbar::Scrollbars;
-use crate::platform::headless::Headless;
-use crate::platform::{Appearance, Button, Controls, Event, Metrics, Platform};
+use crate::core::transfer::{DataOffer, DataReceived, Outgoing};
+use crate::image::decode::Decoders;
+use crate::platform::headless::{Headless, Held};
+use crate::platform::{
+    Appearance, Board, Button, Controls, Dragged, Event, Metrics, Modifiers, Platform, WindowEvent,
+    WindowId,
+};
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -150,6 +158,16 @@ impl TestApp {
             Reply::Failed(why) => Err(why),
             reply => Ok(reply),
         }
+    }
+
+    /// The window or overlay with the middle of `query`, and where in it that is.
+    fn place_of(&mut self, query: &str) -> Result<(WindowId, Point), String> {
+        let mut operator = Operator {
+            runtime: &mut self.runtime,
+            platform: &self.platform,
+        };
+        let (window, at) = operator.point_at(query, false)?;
+        Ok(self.runtime.windows[&window].surface_at(at))
     }
 
     #[track_caller]
@@ -311,12 +329,38 @@ impl TestApp {
         self.advance(Duration::ZERO);
     }
 
+    /// The text in the clipboard.
     pub fn clipboard(&self) -> Option<String> {
-        self.platform.read_clipboard()
+        self.platform.clipboard().text()
     }
 
-    pub fn set_clipboard(&self, text: &str) {
-        self.platform.write_clipboard(text);
+    /// Has another app copy `offer`, which can be text as it is. It has no
+    /// [`value`](DataOffer::value).
+    pub fn set_clipboard(&self, offer: impl Into<DataOffer>) {
+        let outgoing = Outgoing {
+            offer: offer.into(),
+            decoders: Decoders::default(),
+        };
+        self.platform.clipboard.put(outgoing, false);
+    }
+
+    /// Has another app take what was dragged out of a window, with `effect`. Returns what that
+    /// app gets, or `None` if nothing was dragged out that other apps can take.
+    pub fn take_dragged(&mut self, effect: DropEffect) -> Option<DataReceived> {
+        let (window, lending) = self.platform.lent.take()?;
+        let is_private = lending.outgoing.is_private();
+        let held = Held::default();
+        held.put(lending.outgoing, false);
+        let board: Rc<dyn Board> = Rc::new(held);
+        let effect = match effect {
+            _ if is_private => DropEffect::Refuse,
+            DropEffect::Move if !lending.moves => DropEffect::Copy,
+            effect => effect,
+        };
+        let event = WindowEvent::DragEnded(effect);
+        self.platform.send(Event::Window { window, event });
+        self.advance(Duration::ZERO);
+        (!is_private).then(|| DataReceived::on_board(&board))
     }
 
     /// How many windows are open.
@@ -459,6 +503,70 @@ impl Target<'_> {
             button,
             held: held.into(),
         });
+    }
+
+    /// Has the user drop `offer` in its middle, from another app, and returns what that did.
+    #[track_caller]
+    pub fn drop_from_outside(self, offer: impl Into<DataOffer>) -> DropEffect {
+        let outgoing = Outgoing {
+            offer: offer.into(),
+            decoders: Decoders::default(),
+        };
+        if outgoing.is_private() {
+            return DropEffect::Refuse;
+        }
+        let held = Held::default();
+        held.put(outgoing, false);
+        self.drop_held(Rc::new(held))
+    }
+
+    /// Has the user go on over its middle with what was dragged out of a window, and drop it.
+    #[track_caller]
+    pub fn drop_dragged(self) -> DropEffect {
+        let Some((source, lending)) = self.app.platform.lent.take() else {
+            panic!("nothing was dragged out of a window");
+        };
+        let held = Held::default();
+        held.put(lending.outgoing, true);
+        let app = &mut *self.app;
+        let effect = Target {
+            app,
+            query: self.query,
+        }
+        .drop_held(Rc::new(held));
+        let event = WindowEvent::DragEnded(effect);
+        let window = source;
+        self.app.platform.send(Event::Window { window, event });
+        self.app.advance(Duration::ZERO);
+        effect
+    }
+
+    #[track_caller]
+    fn drop_held(self, board: Rc<dyn Board>) -> DropEffect {
+        let (window, position) = match self.app.place_of(&self.query) {
+            Ok(place) => place,
+            Err(why) => panic!("{why}"),
+        };
+        let dragged = Dragged {
+            position,
+            modifiers: Modifiers::default(),
+            board,
+            effect: Rc::new(Cell::new(DropEffect::Refuse)),
+        };
+        let effect = Rc::clone(&dragged.effect);
+        let over = WindowEvent::DragOver(dragged.clone());
+        self.app.platform.send(Event::Window {
+            window,
+            event: over,
+        });
+        self.app.advance(Duration::ZERO);
+        let event = match effect.get() {
+            DropEffect::Refuse => WindowEvent::DragLeft,
+            _ => WindowEvent::Dropped(dragged),
+        };
+        self.app.platform.send(Event::Window { window, event });
+        self.app.advance(Duration::ZERO);
+        effect.get()
     }
 
     /// Turns the wheel over it, to show what is `x` further right and `y` further down.

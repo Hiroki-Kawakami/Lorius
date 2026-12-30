@@ -21,7 +21,9 @@ use crate::core::layout::{Offer, Pass};
 use crate::core::safe_area::Reach;
 use crate::core::scrollbar::runs_past;
 use crate::core::style::TextStyle;
+use crate::core::transfer::{DataReceived, Outgoing};
 use crate::core::tree::{NodeKind, Tree};
+use crate::image::decode::Decoders;
 use crate::platform::{Platform, TextEvent, TextPlace, TextState};
 use crate::text::Shaper;
 use crate::text::content::{self, IntoText, SharedText, TextContent};
@@ -504,7 +506,7 @@ impl Tree {
                 }
             }
         } else if action.is::<Paste>() {
-            self.requests.paste.set(true);
+            return self.ask_to_paste(&self.path_to(index));
         } else if action.is::<SelectAll>() {
             self.edit_field(index, cx, TextEdit::select_all);
         } else if action.is::<Undo>() {
@@ -529,16 +531,21 @@ impl Tree {
         true
     }
 
-    /// Does what fields asked of the clipboard.
+    /// Does what was asked of the clipboard.
     pub(crate) fn exchange_clipboard(&mut self, platform: &dyn Platform, cx: &mut EventCx) {
         if let Some(text) = self.requests.copied.take() {
-            platform.write_clipboard(&text);
+            platform.write_clipboard(Outgoing {
+                offer: text.into(),
+                decoders: Decoders::default(),
+            });
         }
-        if self.requests.paste.take()
-            && let Some(index) = self.focused_field()
-            && let Some(text) = platform.read_clipboard()
-            && let Some(text) = self.field(index).map(|field| field.typed(&text))
-        {
+        if let Some(path) = self.requests.paste.take() {
+            self.paste(&path, &DataReceived::on_board(&platform.clipboard()), cx);
+        }
+    }
+
+    pub(crate) fn paste_text(&mut self, index: usize, text: &str, cx: &mut EventCx) {
+        if let Some(text) = self.field(index).map(|field| field.typed(text)) {
             self.edit_field(index, cx, |edit| edit.paste(&text));
         }
     }

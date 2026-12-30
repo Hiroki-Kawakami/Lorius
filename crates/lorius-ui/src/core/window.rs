@@ -17,7 +17,7 @@ use lorius_gfx::{Canvas, Color, Device, Point, Rect, Renderer, Result, Texture};
 
 use crate::behavior::menu::MenuItem;
 use crate::core::app::{NewWindow, Token};
-use crate::core::carry::away;
+use crate::core::carry::{DropEffect, away};
 use crate::core::component::{EventCx, Held};
 use crate::core::cursor::Cursor;
 use crate::core::events::{Click, CloseRequest, Drag, DragPhase};
@@ -190,7 +190,7 @@ pub(crate) struct Window {
     /// Those that the system was told take no input.
     blocked: Vec<WindowId>,
     /// Which of the window and its overlays the pointer was on last.
-    pointed: WindowId,
+    pub(super) pointed: WindowId,
     /// The innermost node under the pointer, or where it was as a button went down.
     over: Option<usize>,
     /// The shape the system was last told, and for which of the window and its overlays.
@@ -222,6 +222,7 @@ impl Window {
         tree.images = images;
         tree.token = token;
         tree.now = platform.now();
+        tree.clipboard = Some(platform.clipboard());
         tree.dialog_title_bar = platform.dialog_title_bar();
         tree.app_name = platform.app_name().into();
         let known = [
@@ -378,6 +379,7 @@ impl Window {
         }
         let open = self.take(surface, event, shared) && self.follow_gestures(shared.platform);
         if points {
+            self.lend(shared);
             self.sync_cursor(shared.platform);
         }
         for action in self.tree.requests.system.take() {
@@ -447,9 +449,18 @@ impl Window {
                 self.key_up(&key);
                 return true;
             }
+            WindowEvent::DragLeft => {
+                self.tree.drop_nowhere();
+                return true;
+            }
+            WindowEvent::DragEnded(effect) => return self.drag_ended(effect),
             _ => {}
         }
         if !self.takes_input(surface) {
+            if let WindowEvent::DragOver(dragged) | WindowEvent::Dropped(dragged) = &event {
+                self.tree.drop_nowhere();
+                dragged.effect.set(DropEffect::Refuse);
+            }
             if let WindowEvent::PointerMoved(_) | WindowEvent::PointerLeft = event {
                 self.pointer = None;
                 self.hover();
@@ -492,6 +503,14 @@ impl Window {
             WindowEvent::PointerCancelled(pointer) => {
                 let pointer = pointed(pointer);
                 self.pointer_cancelled(pointer)
+            }
+            WindowEvent::DragOver(dragged) => {
+                self.dragged_over(&dragged, at(dragged.position));
+                true
+            }
+            WindowEvent::Dropped(dragged) => {
+                self.dragged_over(&dragged, at(dragged.position));
+                self.let_go()
             }
             WindowEvent::PointerLeft => {
                 self.pointer = None;
@@ -583,7 +602,9 @@ impl Window {
             | WindowEvent::MenuChosen(_)
             | WindowEvent::AltHeld(_)
             | WindowEvent::ModifiersChanged(_)
-            | WindowEvent::KeyUp(_) => true,
+            | WindowEvent::KeyUp(_)
+            | WindowEvent::DragLeft
+            | WindowEvent::DragEnded(_) => true,
             #[cfg(feature = "automation")]
             WindowEvent::MenuPicked { .. } => true,
         }
@@ -758,10 +779,10 @@ impl Window {
         if !self.tree.is_live(press.node) {
             return true;
         }
-        if self.picks_up(press.node, &press.down, at) {
+        if let Some(giver) = self.picks_up(press.node, &press.down, at) {
             self.tree
                 .set_condition(press.node, Condition::PRESSED, false);
-            self.pick_up(press.node, press.down.pointer.position, pointer);
+            self.pick_up(giver, press.down.pointer.position, pointer);
             return true;
         }
         press.follow(at);
@@ -1733,7 +1754,11 @@ impl Window {
         let press = press.filter(|p| !p.down.pointer.is_touch() && self.tree.is_live(p.node));
         let press = press.map(|press| press.node).or(self.gesture_pressed());
         let cursor = match (press, self.pointer) {
-            _ if self.tree.carried.is_some() => Cursor::Arrow,
+            _ if self.tree.carried.is_some() => match self.carried_effect() {
+                DropEffect::Copy => Cursor::DragCopy,
+                DropEffect::Link => Cursor::DragLink,
+                DropEffect::Move | DropEffect::Refuse => Cursor::Arrow,
+            },
             (Some(press), _) => {
                 let over = self.over.filter(|&over| self.tree.is_live(over));
                 let inside = over.map(|over| self.tree.path_to(over));
@@ -1760,12 +1785,54 @@ impl Window {
     }
 
     /// `point` of `surface`, in the window's coordinates.
-    fn in_window(&self, surface: WindowId, point: Point) -> Point {
+    pub(super) fn in_window(&self, surface: WindowId, point: Point) -> Point {
         let overlay = self.overlays.values().find(|overlay| overlay.id == surface);
         overlay.map_or(point, |overlay| Point {
             x: point.x / overlay.pose.scale + overlay.frame.x,
             y: point.y / overlay.pose.scale + overlay.frame.y,
         })
+    }
+
+    /// Whether `at` of the window is in it or in one of its overlays.
+    pub(super) fn covers(&self, at: Point) -> bool {
+        let lorius_gfx::Size { width, height } = self.tree.metrics.size;
+        let mut overlays = self.overlays.values();
+        Rect::new(0.0, 0.0, width, height).contains(at)
+            || overlays.any(|overlay| !overlay.retired && overlay.frame.contains(at))
+    }
+
+    /// Node `index` as it shows, off screen, as [`picture`](Self::picture) has it.
+    pub(super) fn picture_of(
+        &self,
+        index: usize,
+        drawing: &mut Drawing,
+    ) -> Result<(u32, u32, Vec<u8>)> {
+        drawing.losses();
+        let (gpu, text) = drawing.open()?;
+        let finished = text.begin_frame();
+        let scale = self.tree.metrics.scale;
+        let frame = self.tree.node(index).frame;
+        let pixels = |length: f32| (length * scale).round().max(1.0) as u32;
+        let (wide, high) = (pixels(frame.width), pixels(frame.height));
+        let format = lorius_gfx::TextureFormat::Target;
+        let target = gpu.device.texture(wide, high, format)?;
+        let mut canvas = Canvas::new(scale);
+        let mut drawer = Drawer {
+            tree: &self.tree,
+            text,
+            device: &gpu.device,
+        };
+        let origin = Point {
+            x: -frame.x,
+            y: -frame.y,
+        };
+        drawer.draw_part(&mut canvas, index, origin);
+        let mut commands = gpu.device.commands()?;
+        let clear = Some(Color::TRANSPARENT);
+        gpu.renderer.draw(&mut commands, &target, clear, &canvas)?;
+        commands.commit_and_wait()?;
+        finished();
+        Ok((wide, high, target.read()))
     }
 
     /// Which of the window and its overlays takes the pointer at `at` of the window, and where

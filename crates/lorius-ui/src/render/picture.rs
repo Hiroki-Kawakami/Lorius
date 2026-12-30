@@ -33,7 +33,7 @@ pub(super) enum Who {
     Content(Place),
     /// What lies over all nodes in their places.
     Rest,
-    /// Of selected text, with the line where what is carried would go.
+    /// Of selected text.
     Handles,
 }
 

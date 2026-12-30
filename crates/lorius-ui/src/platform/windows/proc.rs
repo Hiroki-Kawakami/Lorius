@@ -94,10 +94,16 @@ fn id_of(hwnd: HWND) -> WindowId {
 }
 
 /// Tells window `id` which modifiers are held, unless it knows.
-fn tell_modifiers(id: WindowId, held: Modifiers) {
+pub(super) fn tell_modifiers(id: WindowId, held: Modifiers) {
     if MODIFIERS.replace(Some((id, held))) != Some((id, held)) {
         send(id, WindowEvent::ModifiersChanged(held));
     }
+}
+
+/// Leaves the buttons that are down, and the mouse, to something else.
+pub(super) fn let_go_of_mouse() {
+    MOUSE_HELD.set(0);
+    let _ = unsafe { ReleaseCapture() };
 }
 
 /// Tells of modifiers, and when Alt is pressed on its own. It looks at messages before input
