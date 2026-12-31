@@ -914,6 +914,67 @@ fn tabs_are_dragged_to_another_place() {
     assert_eq!((tabbed.active.get(), &*tabbed.said.get()), (2, "2 Some(0)"));
 }
 
+struct Exchange {
+    said: State<String>,
+}
+
+impl Component for Exchange {
+    type State = ();
+
+    fn init(&self, _: &mut InitCx) {}
+
+    fn view(&self, _: &(), cx: &mut ViewCx) -> Element {
+        cx.provide(Theme::light());
+        let strip = |ids: [i32; 2]| {
+            let (dropped, moved) = (self.said.clone(), self.said.clone());
+            let all = ids.map(|id| {
+                let taken = self.said.clone();
+                tab(id, format!("Tab {id}"))
+                    .draggable(move |_| DataOffer::new().value(id))
+                    .on_taken(move |_| taken.update(|said| said.push_str("taken ")))
+            });
+            tabs(ids[0], all)
+                .on_reorder(move |id, before, _| {
+                    moved.update(|said| said.push_str(&format!("{id} {before:?} ")));
+                })
+                .drop_effect(|data, at| match data.value::<i32>() {
+                    Some(4) | None => DropEffect::Refuse,
+                    Some(_) => at.effect,
+                })
+                .on_drop(move |data, at, _| {
+                    let id = data.value::<i32>().unwrap();
+                    dropped.update(|said| said.push_str(&format!("{id} at {:?} ", at.index)));
+                })
+        };
+        column([strip([1, 2]), strip([3, 4])])
+    }
+}
+
+#[test]
+fn tabs_take_those_of_others() {
+    let said = state(String::new());
+    let mut app = open(Exchange { said: said.clone() }, 300.0, 100.0);
+    let mut drag = |from: &str, to: &str, x: f32| {
+        let (from_at, to_at) = (app.find(from).frame(), app.find(to).frame());
+        let by = to_at.x + to_at.width / 2.0 + x - from_at.x - from_at.width / 2.0;
+        app.find(from).drag(by, to_at.y - from_at.y);
+        let heard = said.get();
+        said.set(String::new());
+        heard
+    };
+    assert_eq!(
+        drag("tab 'Tab 3'", "tab 'Tab 2'", -5.0),
+        "3 at Some(1) taken "
+    );
+    assert_eq!(
+        drag("tab 'Tab 1'", "tab 'Tab 4'", 150.0),
+        "1 at Some(2) taken "
+    );
+    assert_eq!(drag("tab 'Tab 1'", "tab 'Tab 2'", 5.0), "1 None ");
+    assert_eq!(drag("tab 'Tab 4'", "tab 'Tab 1'", 0.0), "");
+    assert_eq!(drag("tab 'Tab 4'", "tab 'Tab 3'", -5.0), "");
+}
+
 #[test]
 fn tabs_with_a_least_width_shrink_before_they_scroll() {
     let mut tabbed = Tabbed::new();

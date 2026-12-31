@@ -9,10 +9,11 @@ use std::rc::Rc;
 use lorius_gfx::Color;
 use lorius_ui::lorius_strings as strings;
 use lorius_ui::{
-    Align, Animated, Built, Button, Common, Component, Condition, Edges, Element, ElementExt,
-    EventCx, Icon, InitCx, Insets, Interact, InteractExt, Interaction, IntoText, Justify, Look,
-    Paint, PaintExt, PointerKind, SharedText, State, Style, TextStyle, ViewCx, Visual, Widget,
-    column, component, icon, row, state, strip_tab, style, tab_strip, text, transition,
+    Align, Animated, Built, Button, Common, Component, Condition, DataReceived, DropAt, DropEffect,
+    Edges, Element, ElementExt, EventCx, Icon, InitCx, Insets, Interact, InteractExt, Interaction,
+    IntoText, Justify, Look, Paint, PaintExt, PointerKind, SharedText, State, Style, TextStyle,
+    ViewCx, Visual, Widget, column, component, icon, row, state, strip_tab, style, tab_strip, text,
+    transition,
 };
 
 use crate::made::{Part, made};
@@ -22,6 +23,8 @@ use crate::theme::{TabStyles, Theme, off, rim, soft, theme};
 type Handler = Rc<dyn Fn(&mut EventCx)>;
 type ChangeHandler<K> = Rc<dyn Fn(K, &mut EventCx)>;
 type ReorderHandler<K> = Rc<dyn Fn(K, Option<K>, &mut EventCx)>;
+type EffectHandler = Rc<dyn Fn(&DataReceived, &DropAt) -> DropEffect>;
+type DropHandler = Rc<dyn Fn(&DataReceived, &DropAt, &mut EventCx)>;
 
 /// The sides of the button that closes a tab, and of the dot of what is not saved.
 const CLOSE: f32 = 16.0;
@@ -402,6 +405,8 @@ pub struct Tabs<K> {
     placed: [Vec<Element>; 3],
     on_change: Option<ChangeHandler<K>>,
     on_reorder: Option<ReorderHandler<K>>,
+    drop_effect: Option<EffectHandler>,
+    on_drop: Option<DropHandler>,
 }
 
 /// `tabs` side by side, of which the one for `active` is selected and joins what is below. No two
@@ -422,6 +427,8 @@ pub fn tabs<K: Clone + Eq + Hash + 'static>(
         placed: Default::default(),
         on_change: None,
         on_reorder: None,
+        drop_effect: None,
+        on_drop: None,
     })
 }
 
@@ -451,6 +458,26 @@ impl<K: Clone> Tabs<K> {
         handler: impl Fn(K, Option<K>, &mut EventCx) + 'static,
     ) -> Rc<Self> {
         Rc::make_mut(&mut self).on_reorder = Some(Rc::new(handler));
+        self
+    }
+
+    /// Takes what is dropped from elsewhere, such as a tab of other tabs. A line shows the place
+    /// that [`DropAt::index`] tells.
+    pub fn on_drop(
+        mut self: Rc<Self>,
+        handler: impl Fn(&DataReceived, &DropAt, &mut EventCx) + 'static,
+    ) -> Rc<Self> {
+        Rc::make_mut(&mut self).on_drop = Some(Rc::new(handler));
+        self
+    }
+
+    /// Tells what dropping what is held over the tabs would do, also for one of them that is to
+    /// go to another place. No line shows for what is refused.
+    pub fn drop_effect(
+        mut self: Rc<Self>,
+        effect: impl Fn(&DataReceived, &DropAt) -> DropEffect + 'static,
+    ) -> Rc<Self> {
+        Rc::make_mut(&mut self).drop_effect = Some(Rc::new(effect));
         self
     }
 
@@ -541,14 +568,21 @@ impl<K: Clone + Eq + Hash + 'static> Component for View<K> {
             }
         });
         let dress = Dress::of_tabs(&theme, kind);
-        let gap = gap.clone();
+        let (gap, asked) = (gap.clone(), this.drop_effect.clone());
         let mut strip = tab_strip(this.active.clone(), tabs)
             .mark(dress.mark())
-            .drop_effect(move |_, at| {
-                let moves = |&to: &usize| at.from.is_none_or(|from| to != from && to != from + 1);
-                at.show(&gap, at.index.filter(moves));
-                at.effect
+            .drop_effect(move |data, at| {
+                let effect = asked.as_ref().map_or(at.effect, |asked| asked(data, at));
+                if effect != DropEffect::Refuse {
+                    let moves =
+                        |&to: &usize| at.from.is_none_or(|from| to != from && to != from + 1);
+                    at.show(&gap, at.index.filter(moves));
+                }
+                effect
             });
+        if let Some(handler) = this.on_drop.clone() {
+            strip = strip.on_drop(move |data, at, cx| handler(data, at, cx));
+        }
         if let Some(handler) = on_change.clone() {
             strip = strip.on_change(move |id, cx| handler(id, cx));
         }

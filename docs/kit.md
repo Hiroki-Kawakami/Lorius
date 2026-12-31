@@ -148,7 +148,7 @@ The tab selected has the background `theme.colors.surface`, and so joins what is
 
 A tab is as wide as its name, which is cut at 176 points. `max_width` changes that, and `min_width` lets the tab shrink for want of room. `on_close` gives it a button, which shows while the tab is selected or hovered, and `unsaved(true)` a dot before the name. The room for both is kept while they do not show; `unsaved(false)` keeps it for the dot.
 
-A line shows where a dragged tab would go. How tabs are chosen, dragged and scrolled, and what the keys do, is in [ui.md](ui.md#tabs). For tabs of another look, `tab_strip` there takes any elements.
+A line shows where a dragged tab would go, and also what else the tabs take with `on_drop`, such as a tab of another window. `drop_effect` says what they refuse, and there no line shows. How tabs are chosen, dragged and scrolled, and what the keys do, is in [ui.md](ui.md#tabs). For tabs of another look, `tab_strip` there takes any elements.
 
 ## Dialogs
 
