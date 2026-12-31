@@ -10,7 +10,7 @@ A UI library for desktop apps in Rust. It draws everything itself, straight on t
 
 ```toml
 [dependencies]
-lorius = "0.1"
+lorius = "0.2"
 ```
 
 ```rust
@@ -61,8 +61,11 @@ In a copy of this repository, `cargo run -p kit` shows every part of the kit, `-
 - Menu bars, by the system on macOS and in the window on Windows, from one description
 - The system's dialogs to open and save files, with reading and writing on other threads
 - Components with state, which run again only where what they read changed
-- Text by the system, with input methods, selection and many lines
+- Layout in rows, columns, grids and stacks, with lines that wrap, splits to drag, and elements scaled or turned
+- Text by the system, with input methods, selection, many lines, and parts that look different
 - Mouse, keyboard, pen and touch
+- Drag and drop and the clipboard, within an app and with others, in several formats
+- Lines and curves, filled or stroked, for graphs and drawings of an app's own
 - Animations, scrollbars that follow the system's settings, and lists that build only what shows
 - Images, icons, fonts and translations defined in one file and checked when the app is built, and a command that makes the app to give away
 - Pictures an app draws on the GPU itself, amid everything else, and video from other processes without copying it
@@ -75,7 +78,7 @@ It runs on macOS 15 or later and on Windows 10 22H2 or later. Linux is planned. 
 
 `lorius` brings all of them but `lorius-build`, which is for build scripts.
 
-| | |
+| Crate | What it has |
 |---|---|
 | `lorius-kit` | parts with a look: [the parts, themes and icons](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/kit.md). The feature `kit`, on by default |
 | `lorius-ui` | [elements, state, layout, text, input and windows](https://github.com/Hiroki-Kawakami/Lorius/blob/main/docs/ui.md) |

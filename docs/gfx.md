@@ -65,7 +65,7 @@ canvas.stroke(&line, &Stroke::width(2.0).cap(Cap::Round), blue);
 
 A `Path` is made of `Path::from` a point with `line_to`, `quad_to`, `curve_to`, `arc_to` and `close`, or of these:
 
-| | |
+| Function | Path |
 |---|---|
 | `Path::lines` | straight from each point to the next |
 | `Path::smooth` | a curve through points that go from left to right, as in a graph. It does not go above or below the two points it is between |

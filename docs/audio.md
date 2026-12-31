@@ -61,7 +61,7 @@ On macOS an input needs `NSMicrophoneUsageDescription` in the `Info.plist` of th
 
 ## Nodes
 
-| | |
+| Node | What it does |
 |---|---|
 | `source` | what a closure makes |
 | `fifo` | what another thread writes, of any rate |

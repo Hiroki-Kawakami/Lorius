@@ -62,7 +62,7 @@ fn main() -> lorius::gfx::Result<()> {
 
 ## Elements
 
-| | |
+| Element | What it is |
 |---|---|
 | `row`, `column`, `spacer` | children in a line, or with `wrap` in [several](#lines-that-wrap) |
 | `stack` | children [over one another](#stacks) |
@@ -222,7 +222,7 @@ The key says which item is which. By it, an item keeps its state, focus and sele
 
 The layout is one of these, or a `CollectionLayout` of your own:
 
-| | |
+| Layout | Items |
 |---|---|
 | `ListLayout::rows(h)`, `columns(w)` | items of one length |
 | `ListLayout::fitted_rows()`, `fitted_columns()` | each item as long as what is in it |
@@ -249,7 +249,7 @@ A `Selection` holds the keys of what is selected: at most one with `Selection::s
 
 Items look selected by `Condition::SELECTED`, which the collection sets.
 
-| | |
+| Input | What it does |
 |---|---|
 | click, tap | selects only that item. Beside the items, it selects none |
 | `mod` and a click | adds the item or takes it away |
@@ -380,7 +380,7 @@ grid([
 
 A `GridTrack` says how wide a column is, or how high a row:
 
-| | |
+| Track | Size |
 |---|---|
 | `fitted()` | as large as the largest cell in it, where nothing else is said |
 | `fixed(80.0)` | that many points |
@@ -563,7 +563,7 @@ handle.scroll_to(ScrollTarget::key(&id).align(ScrollAlign::Center).animate(motio
 heading.reveal();
 ```
 
-| | |
+| Target | Where it goes |
 |---|---|
 | `start()`, `end()` | the ends |
 | `offset(x, y)`, `by(x, y)` | so far into the content, or so far from where it is |

@@ -41,7 +41,7 @@ fn main() -> lorius::gfx::Result<()> {
 
 What can be set on any element works on all of them too, with the same methods: `button("OK").radius(12.0)`.
 
-| | |
+| Part | What it is |
 |---|---|
 | `button` | `primary` for what is most likely wanted, `danger` for what cannot be undone, `quiet` for one without a box. `icon` shows one before the label; without a label, `button("")` is a square, and `label` has to name it. `on_press` runs on a click, a tap, Space and Enter. `selected` shows that what a plain or quiet one stands for is on |
 | `button_group` | buttons in one box, for what belongs together, with a `divider` where one is wanted. Each has a face only while it is hovered, pressed or selected |
@@ -278,7 +278,7 @@ if cx.read(&reduced) {
 }
 ```
 
-| | |
+| Field | Meaning |
 |---|---|
 | `colors` | by role. `set_accent` sets both accents from a hue of OKLCH in degrees, so that white text on them can be read at any |
 | `gloss` | the faces, lines and light that parts share |

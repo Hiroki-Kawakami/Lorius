@@ -9,6 +9,9 @@ description = "Assets, translations and bundles for apps made with Lorius"
 keywords = ["gui", "assets", "localization", "bundle", "desktop"]
 categories = ["development-tools::build-utils", "gui"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 bundle = ["dep:zip"]
 

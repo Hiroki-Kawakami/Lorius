@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "assets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lorius",
  "lorius-build",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "gallery"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lorius",
 ]
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "kit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lorius",
 ]
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "lorius"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lorius-audio",
  "lorius-build",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lorius-media-interposer",
  "objc2-audio-toolbox",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-build"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kurbo",
  "nickel-lang",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-gfx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2",
  "objc2",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-kit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lorius-gfx",
  "lorius-ui",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-media-interposer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom",
  "objc2-core-foundation",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "lorius-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2",
  "image-webp",

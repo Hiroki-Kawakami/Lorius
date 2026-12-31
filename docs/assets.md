@@ -4,10 +4,10 @@ An app says in one file which images, icons, fonts and strings it has, what it i
 
 ```toml
 [dependencies]
-lorius = "0.1"
+lorius = "0.2"
 
 [build-dependencies]
-lorius-build = "0.1"
+lorius-build = "0.2"
 ```
 
 ```rust
@@ -55,7 +55,7 @@ fn main() -> lorius::gfx::Result<()> {
 
 `lorius.ncl` is in [Nickel](https://nickel-lang.org), which is JSON with functions, imports and comments. Names are in lower case with digits and `_`, as in code; constants have them in upper case. Paths start at the directory of `lorius.ncl`, also those in files it imports.
 
-| | |
+| Field | Meaning |
 |---|---|
 | `app` | `name`, `id`, `icon`, and `language`, the one for who prefers none there is, "en" by default. The version is the one of `Cargo.toml` |
 | `images` | [images](#images) |
@@ -244,7 +244,7 @@ lorius bundle
 
 It builds the app and prints where it is, below `target/bundle`.
 
-| | | |
+| Format | System | What it makes |
 |---|---|---|
 | `app` | macOS | `Notes.app`, with assets in `Contents/Resources` and libraries in `Contents/Frameworks` |
 | `folder` | Windows, by default | `Notes.exe`, with `assets` and DLLs beside it |
